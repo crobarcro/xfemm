@@ -126,6 +126,18 @@ foreach(mode IN ITEMS sweep cold)
         LABELS "magnetics;solver;instanced;native;AGE;RNFoundry;issue81")
 endforeach()
 
+# Run each solver independently so a failure in one path or in a physical
+# comparator cannot hide the convergence status of the other path.
+foreach(path IN ITEMS materialized native)
+    add_test(NAME native_machine_issue81_coarse_${path}_convergence
+        COMMAND native_machine_g5_5_test
+          "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled_issue81_coarse.json"
+          --coarse-reproducer --${path}-only)
+    set_tests_properties(native_machine_issue81_coarse_${path}_convergence PROPERTIES
+        TIMEOUT 300
+        LABELS "magnetics;solver;instanced;native;AGE;RNFoundry;issue81")
+endforeach()
+
 add_executable(native_force_torque_equivalence_test native_force_torque_equivalence_test.cpp)
 target_link_libraries(native_force_torque_equivalence_test PRIVATE native_equivalence)
 add_test(NAME native_force_torque_equivalence
