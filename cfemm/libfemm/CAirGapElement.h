@@ -76,9 +76,15 @@ public:
     CComplex agc; ///< centre of the air gap element
     std::vector <femm::CQuadPoint> quadNode; ///< quad nodes that are part of the air gap element (was called 'qp' in FEMM)
     std::vector <int> nodeNums; ///< node numbers that are part of the air gap element (was called 'node' in FEMM)
-    /// Full, position-independent virtual rings (node, element position, periodic sign).
+    /// Position-independent rings (node, element position, periodic sign).
+    /// Conventional meshes store the virtual full annulus; tiled periodic
+    /// meshes can store only the unique nodes of one sector.
     std::vector <femm::CQuadPoint> innerRingTopology;
     std::vector <femm::CQuadPoint> outerRingTopology;
+
+    /// Set the absolute ring angles and rebuild quadrature when topology is available.
+    /// Returns whether quadrature was rebuilt.
+    bool positionRings(double innerAngle, double outerAngle);
 
     int nn; ///< number of harmonics in harmonic problem
     CComplex aco;

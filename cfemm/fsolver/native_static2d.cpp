@@ -102,67 +102,15 @@ buildAirGapElements(const femm::mesh::LogicalMeshView &view)
     return ages;
 }
 
-/**
- * Reposition AGE quadrature nodes for the requested inner/outer angles,
- * mirroring FSolverAnalysisBackend::positionAirGaps without touching the
- * stored mesh topology.
- */
+// Reposition the transient quadrature without touching the logical mesh.
 void applyAirGapPositions(
     std::vector<femmsolver::CAirGapElement> &ages,
     const std::map<std::string, std::pair<double, double>> &positions)
 {
     for (auto &age : ages) {
         const auto requested = positions.find(age.BdryName);
-        if (requested == positions.end())
-            continue;
-        const double innerAngle = requested->second.first;
-        const double outerAngle = requested->second.second;
-        if (age.InnerAngle == innerAngle && age.OuterAngle == outerAngle)
-            continue;
-        if (age.innerRingTopology.empty() || age.outerRingTopology.empty()) {
-            age.InnerAngle = innerAngle;
-            age.OuterAngle = outerAngle;
-            continue;
-        }
-        const double step = age.totalArcLength / age.totalArcElements;
-        const auto positioned = [step](const std::vector<femm::CQuadPoint> &topology,
-                                       double angle) {
-            auto ring = topology;
-            for (auto &point : ring) {
-                point.w0 = std::fmod(point.w0 * step + angle, 360.0);
-                if (point.w0 < 0)
-                    point.w0 += 360.0;
-                point.w0 /= step;
-            }
-            std::stable_sort(ring.begin(), ring.end(),
-                             [](const femm::CQuadPoint &left, const femm::CQuadPoint &right) {
-                                 return left.w0 < right.w0;
-                             });
-            return ring;
-        };
-        const auto inner = positioned(age.innerRingTopology, innerAngle);
-        const auto outer = positioned(age.outerRingTopology, outerAngle);
-        const int fullCount = static_cast<int>(inner.size());
-        age.InnerShift = inner.front().w0;
-        age.OuterShift = outer.front().w0;
-        age.quadNode.clear();
-        age.quadNode.reserve(age.totalArcElements + 1);
-        for (int i = 0; i <= age.totalArcElements; ++i) {
-            const int p1 = i == fullCount ? 0 : i;
-            const int p0 = p1 == 0 ? fullCount - 1 : p1 - 1;
-            femm::CQuadPoint q;
-            q.n0 = inner[p0].n0;
-            q.n1 = inner[p1].n0;
-            q.n2 = outer[p0].n0;
-            q.n3 = outer[p1].n0;
-            q.w0 = inner[p0].w1;
-            q.w1 = inner[p1].w1;
-            q.w2 = outer[p0].w1;
-            q.w3 = outer[p1].w1;
-            age.quadNode.push_back(q);
-        }
-        age.InnerAngle = innerAngle;
-        age.OuterAngle = outerAngle;
+        if (requested != positions.end())
+            age.positionRings(requested->second.first, requested->second.second);
     }
 }
 
