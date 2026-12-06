@@ -467,6 +467,124 @@ void compareIndependentMachine(
           std::to_string(difference) + " limit=" + std::to_string(limit));
 }
 
+// Issue #81: reproduce the original 1-degree, zero-current tiled sector,
+// with NO independent-mesh torque gate or in-memory refinement. Keep the
+// original 0 -> 5 -> 15 degree sequence; --single provides a cold 5 degree
+// control. Use the same native/materialized physics checks as G5.5.
+void runCoarseReproducer(const std::string &path, bool onePosition)
+{
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> diagnostics;
+    check(tiled::loadTiledModelJson(readFile(path), model, diagnostics),
+          "issue #81: cannot parse original tiled JSON");
+    check(model.tiles.size() == 2 && model.circuitProps.size() == 3,
+          "issue #81: unexpected fixture topology");
+    for (const auto &tile : model.tiles) {
+        const int airGap = tiled::boundaryIndexByName(model, tile.airGapBoundary);
+        check(airGap >= 0, "issue #81: missing AGE boundary");
+        bool found = false;
+        for (const auto &arc : tile.geometry.arcs) {
+            if (arc.boundary != airGap) continue;
+            found = true;
+            check(std::abs(arc.maxSegDegrees - 1.) < 1e-12,
+                  "issue #81: original 1-degree AGE cap was changed");
+        }
+        check(found, "issue #81: missing AGE arc");
+    }
+    sectorise(model, 6u);
+    const auto validation = tiled::validateTiledModel(model);
+    check(validation.succeeded(), "issue #81: invalid sector model");
+    fmesher::TangleMesherBackend mesher;
+    auto meshed = fmesher::meshTiledModel(model, mesher);
+    check(meshed.ok && meshed.instanced.templates.size() == 2 &&
+          meshed.instanced.instances.size() == 7,
+          "issue #81: coarse sector meshing failed");
+    Machine fixture(model, std::move(meshed.instanced));
+    fixture.reference.synchronize();
+    fixture.native.synchronize();
+    const auto expanded = fixture.reference.mesh();
+    const auto logical = fixture.native.logicalView();
+    check(expanded && logical && logical->valid() &&
+          expanded->airGaps.size() == 1 && logical->airGaps().size() == 1,
+          "issue #81: missing coarse AGE topology");
+    const auto intervals = expanded->airGaps.front().totalArcElements;
+    std::cout << "issue81 mesh nodes=" << expanded->nodes.size()
+              << " elements=" << expanded->elements.size()
+              << " AGE_intervals=" << intervals << std::endl;
+    // Permit the historical off-by-one ring in the controlled pre-fix run;
+    // reject accidental use of either refined fixture.
+    check(intervals == 60 || intervals == 61,
+          "issue #81: expected original coarse AGE ring (60 or historical 61 intervals)");
+    const auto rotorEnd = model.tiles[0].geometry.labels.size() *
+                          model.tiles[0].repeat.count;
+    auto rotor = indicesForBlock(fixture.reference, 1, 0, rotorEnd);
+    const auto steel = indicesForBlock(fixture.reference, 2, 0, rotorEnd);
+    check(!rotor.empty() && !steel.empty(), "issue #81: missing rotor regions");
+    rotor.insert(rotor.end(), steel.begin(), steel.end());
+    const auto gap = airGapName(model);
+    const std::vector<double> angles = onePosition ?
+        std::vector<double>{5.} : std::vector<double>{0., 5., 15.};
+    double maximumFlux = 0.;
+    for (double angle : angles) {
+        currents(fixture, {0., 0., 0.});
+        fixture.reference.setAirGapAngle(fixture.reference.model().airGap(gap), angle, 0.);
+        fixture.native.setAirGapAngle(fixture.native.model().airGap(gap), angle, 0.);
+        std::cout << "issue81 START angle_deg=" << angle
+                  << " currents_A=(0,0,0)" << std::endl;
+
+        xfemm_test::ForceTorqueOptions options;
+        options.airGapBoundary = gap;
+        options.baseline.field.compareH = false; // functional H checked below
+        options.baseline.field.nodal.absoluteTolerance = 1e-5;
+        options.baseline.field.nodal.relativeTolerance = 1e-5;
+        options.baseline.field.matrixRelativeTolerance = 1e-5;
+        options.baseline.field.rhsRelativeTolerance = 1e-5;
+        options.baseline.field.maximumRelativeResidual = 2e-2;
+        options.baseline.field.residualAgreementTolerance = 1e-4;
+        options.baseline.field.fieldRelativeTolerance = 1e-4;
+        options.baseline.fluxAbsoluteTolerance = 1e-8;
+        options.baseline.fluxRelativeTolerance = 1e-4;
+        options.baseline.energyRelativeTolerance = 1e-4;
+        options.relativeTorqueTolerance = 5e-3;
+        options.absoluteTorqueTolerance = 1e-5;
+        options.compareWeightedStress = true;
+        options.selectedLabels = rotor;
+        TrialSolution referenceTrial, nativeTrial;
+        const auto result = xfemm_test::compareForceTorqueSessions(
+            fixture.reference, *fixture.referenceBackend,
+            fixture.native, *fixture.nativeBackend, options,
+            &referenceTrial, &nativeTrial);
+        check(result.passed, "issue #81 angle=" + std::to_string(angle) +
+                             " degrees: " + result.message);
+        const auto &field = result.baseline.baseline;
+        check(field.comparedElements == expanded->elements.size() &&
+              field.matrix.numericNonzeros > 0 &&
+              field.nodal.matchedNodes == expanded->nodes.size(),
+              "issue #81: incomplete physics comparison");
+        const double hError = compareMachineH(
+            fixture.reference.model().problem(), fixture.referenceBackend->solvedSolver(),
+            fixture.nativeBackend->solvedSolver(), referenceTrial, nativeTrial,
+            options.baseline.field.nodal.coordinateTolerance);
+        check(result.baseline.reference.circuits.size() == 3,
+              "issue #81: missing winding comparison");
+        for (const auto &circuit : result.baseline.reference.circuits)
+            maximumFlux = std::max(maximumFlux, std::abs(circuit.fluxLinkage));
+        check(fixture.native.materializationCount() == 0,
+              "issue #81: native solver materialized its mesh");
+        std::cout << "issue81 PASS angle_deg=" << angle
+                  << " residual_ref=" << field.matrix.referenceRelativeResidual
+                  << " residual_native=" << field.matrix.nativeRelativeResidual
+                  << " H_max_delta_A_per_m=" << hError
+                  << " AGE_torque_Nm=" << result.reference.airGapTorque
+                  << " AGE_torque_delta_Nm=" << result.maximumTorqueDifference
+                  << std::endl;
+    }
+    check(maximumFlux > 1e-12, "issue #81: trivial winding field");
+    check(fixture.referenceBackend->solveCount() == angles.size() &&
+          fixture.nativeBackend->nativeSolveCount() == angles.size(),
+          "issue #81: missing or extra independent solves");
+}
+
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited)
 {
@@ -727,6 +845,19 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
+    if (argc >= 3 && std::string(argv[2]) == "--coarse-reproducer") {
+        if (argc > 4 || (argc == 4 && std::string(argv[3]) != "--single")) {
+            std::cerr << "usage: native_machine_g5_5_test coarse.json --coarse-reproducer [--single]\n";
+            return 2;
+        }
+        try {
+            runCoarseReproducer(argv[1], argc == 4);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "issue81 FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
     if (argc < 3 || argc > 6) {
         std::cerr << "usage: native_machine_g5_5_test tiled_machine.json original_sliding.fem [--full] [--single] [--excited]\n";
         return 2;
