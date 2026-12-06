@@ -232,3 +232,77 @@ now also tests a nonzero physical signal. Separate diagnostic runs with
 the residual is not monotone across every refinement, so these are numerical
 checks rather than a claim of exact mesh convergence. PETSc keeps its default
 solver configuration and is tested independently by CI.
+
+
+## Issue #81: preserved coarse PETSc convergence reproducer
+
+`data/radial_machine_tiled_issue81_coarse.json` is a byte-for-byte copy of
+`radial_machine_tiled.json` at pre-refinement commit
+`e5130a11079941b4910bb1e7fca94d0e29745caf` (also present at the PR #80 base
+`9a80b040b445e8e0297aa672b5dacf021aba0a49`). Git blob:
+`3bbb431f0b202faf9fe1b28250cbb663dec32197`. Do not regenerate or refine it.
+This preserves the original mesh *inputs*, not a serialized Tangle mesh.
+The CI Tangle revision remains pinned by the existing workflow.
+
+The dedicated CTests use the original 1-degree AGE arc caps, original area
+and minimum-angle controls, Tangle, the original 60-degree sector and
+zero phase currents. They bypass both `refineCoggingTileMesh` and the
+independently meshed sliding-model comparison. They retain the same
+native/materialized matrix, RHS, residual, field, flux, energy and torque
+checks as G5.5. The sweep is 0 -> 5 -> 15 degrees on reused sessions; the
+cold control starts at 5 degrees in a fresh process. The 60/61-interval
+guard permits the historical seam off-by-one only to allow an A/B diagnostic.
+
+Run both on a PETSc-enabled build (unset any diagnostic KSP/PC overrides):
+
+```sh
+ctest --test-dir build -R native_machine_issue81_coarse -V
+XFEMM_SOLVER_BACKEND=petsc ctest --test-dir build -R native_machine_issue81_coarse -V
+```
+
+No KSP override, fallback, expected-failure flag or relaxed physical
+tolerance is used. The CI PETSc job executes both tests with default PETSc
+and also with legacy. A failing coarse solve is a real failure even if the
+refined G5.5 test succeeds.
+
+### Controlled AGE A/B experiment (outstanding)
+
+The original zero-current PETSc failure at 5 degrees is documented in
+[issue #81](https://github.com/crobarcro/xfemm/issues/81) and
+[run 45246168188](https://github.com/crobarcro/xfemm/actions/runs/45246168188).
+The AGE correction is commit
+`5233272ff68cbc7d2b30dfd92c7fe88d44f53ace`. It removes the duplicate
+periodic endpoint from the quadrature and wraps the compact ring over its
+stored sector instead of 360 degrees.
+
+First run the coarse tests on this corrected revision and record the
+mesh counts, per-angle outcomes, KSP convergence reasons/iterations where
+available, residuals and torque. To isolate causation, repeat on a
+disposable worktree with only the five production-file changes from that
+commit reversed (do not reverse the regression tests or alter the fixture).
+For example, with the historical commit available locally:
+
+```sh
+fix=5233272ff68cbc7d2b30dfd92c7fe88d44f53ace
+git diff "$fix^" "$fix" -- \
+  cfemm/libfemm/mesh/InstancedMesh.cpp \
+  cfemm/libfemm/CAirGapElement.cpp cfemm/libfemm/CAirGapElement.h \
+  cfemm/fsolver/FSolverAnalysisBackend.cpp cfemm/fsolver/native_static2d.cpp \
+  | git apply --reverse --check
+# Only in the disposable worktree, if the check succeeds:
+git diff "$fix^" "$fix" -- \
+  cfemm/libfemm/mesh/InstancedMesh.cpp \
+  cfemm/libfemm/CAirGapElement.cpp cfemm/libfemm/CAirGapElement.h \
+  cfemm/fsolver/FSolverAnalysisBackend.cpp cfemm/fsolver/native_static2d.cpp \
+  | git apply --reverse
+```
+
+Build only the machine test target on the control worktree with the
+same toolchain, PETSc build and Tangle pin; run the same CTests. Do not
+merge or ship the reverted solver. If reverse application conflicts, use
+the immediate parent and corrected commit with the same test harness
+backported, or explicitly resolve the production-only inverse change.
+Verify all other inputs match. A corrected pass plus a reproduced
+pre-fix KSP failure is the causal evidence; green refined CI alone is not.
+The original CG+ILU suitability question is separate from this particular
+reproducer. Do not close #81 until the results are recorded.
