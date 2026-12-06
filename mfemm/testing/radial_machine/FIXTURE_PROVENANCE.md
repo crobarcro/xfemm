@@ -213,8 +213,22 @@ With the pinned fixtures and legacy solver, the 5-degree discrepancy fell
 from 0.44225 to 0.03430 N m (conventional +0.01647, tiled -0.01783 N m).
 That is still above the unchanged 0.00601 N m limit. At 0 degrees the
 conventional/tiled difference remains 0.02549 N m (limit 0.00551 N m).
-Matching the two AGE arc intervals to 0.5 and 0.25 degrees in temporary
-copies did not meet the zero-angle limit either. The original .fem and JSON
-fixtures and the comparison limits are unchanged. The remaining near-zero
-difference needs a separate convergence/symmetry investigation; it is not
-evidence that the G5.5 acceptance gate has passed.
+Matching only the AGE angular mesh controls in temporary copies did not
+meet the zero-angle limit either.
+
+The G5.5 CTest now uses an independently refined conventional input,
+`data/radial_machine_sliding_g5_5.fem`. Regenerate it with
+`python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py`. The checked-in
+source .fem and tiled JSON are unchanged. Both solve paths use the same
+0.125-degree arc cap near the air gap, including the coupling arcs, and a
+0.75 mm diameter-equivalent area cap on the adjacent region labels. The
+mesher subdivides the conventional arcs slightly further (500 intervals
+versus 480 for the tiled ring). This changes mesh controls only, not the
+geometry, currents, materials, or acceptance limits.
+
+The 0°, 5° and 15° checks are close to zero torque by symmetry. A 2.5° point
+now also tests a nonzero physical signal. Separate diagnostic runs with
+0.4 mm and 0.3 mm region caps also passed the three original symmetry points;
+the residual is not monotone across every refinement, so these are numerical
+checks rather than a claim of exact mesh convergence. PETSc keeps its default
+solver configuration and is tested independently by CI.

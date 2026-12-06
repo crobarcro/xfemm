@@ -2,7 +2,7 @@
  * G5.5: checked-in RNFoundry machine, native vs materialized.
  *
  * Fast CI: one 60-degree sector (one rotor pole-pair and six stator slots),
- * at three relative rotor angles with the pinned fixture's zero-current windings.
+ * at several relative rotor angles with the pinned fixture's zero-current windings.
  * Extended: --full retains the complete 6-rotor/36-stator model. Do not
  * assume a redraw model is pointwise comparable with an AGE motion model.
  * Fixture provenance: mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md
@@ -75,6 +75,36 @@ std::unique_ptr<FemmProblem> readConventional(const std::string &path)
     if (reader.parse(path) != F_FILE_OK)
         throw std::runtime_error("could not parse original, independent .fem machine: " + path);
     return problem;
+}
+
+// Match the independent refined .fem fixture's meshing controls without
+// deriving either mesh from the other or changing the pinned geometry.
+void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle)
+{
+    constexpr double maximumArcDegrees = 0.125;
+    constexpr double maximumDiameterMetres = 0.00075;
+    constexpr double pi = 3.141592653589793238462643383279502884;
+    constexpr double maximumArea =
+        pi * (maximumDiameterMetres / 2.) * (maximumDiameterMetres / 2.);
+    model.minAngle = minimumAngle;
+    for (auto &tile : model.tiles) {
+        const int airGap = tiled::boundaryIndexByName(model, tile.airGapBoundary);
+        check(airGap >= 0, "missing tiled AGE mesh control");
+        for (auto &arc : tile.geometry.arcs) {
+            const auto &node = tile.geometry.nodes.at(arc.n0);
+            const double radius = std::hypot(node.x, node.y);
+            if (arc.boundary == airGap)
+                arc.maxSegDegrees = maximumArcDegrees;
+            else if (radius > 0.049 && radius < 0.061)
+                arc.maxSegDegrees = std::min(arc.maxSegDegrees, maximumArcDegrees);
+        }
+        for (auto &label : tile.geometry.labels) {
+            const double radius = std::hypot(label.x, label.y);
+            if (!label.hole && radius > 0.048 && radius < 0.060)
+                label.maxArea = label.maxArea > 0. ? std::min(label.maxArea, maximumArea)
+                                                  : maximumArea;
+        }
+    }
 }
 
 std::unique_ptr<FemmProblem> sessionProblem(const tiled::TiledModel &model)
@@ -335,7 +365,9 @@ GapFluxDiagnostic inspectGapFlux(FPProc &post, const std::string &gap)
     const double radius = (age.ri + age.ro) / 2.;
     check(std::isfinite(radius) && radius > 0. && std::isfinite(post.Depth) &&
           post.Depth > 0., "G5.5 gap diagnostic has invalid radius/depth");
-    constexpr int samples = 1440;
+    // The refined sector rings have full-annulus Fourier orders up to
+    // 1500; oversample the product so it cannot alias into DC torque.
+    constexpr int samples = 5760;
     const double pi = std::acos(-1.);
     GapFluxDiagnostic result;
     result.arcDegrees = age.totalArcLength;
@@ -445,6 +477,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
           (diagnostics.empty() ? std::string() : ": " + diagnostics.front().message));
     check(model.tiles.size() == 2, "expected rotor and stator machine tiles");
     check(model.circuitProps.size() == 3, "expected three machine phase circuits");
+    auto conventional = readConventional(originalPath);
+    if (!full && !excited)
+        refineCoggingTileMesh(model, conventional->MinAngle);
     // Same deterministic 60-degree reduction as instanced_solver_benchmark.
     sectorise(model, full ? 1u : 6u);
     const auto validation = tiled::validateTiledModel(model);
@@ -467,7 +502,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
     // The conventional model is independently drawn in RNFoundry and meshed
     // through Tangle, not expanded from the instanced templates.
     auto originalBackend = std::make_shared<FSolverAnalysisBackend>();
-    AnalysisSession original(ModelDefinition(readConventional(originalPath)),
+    AnalysisSession original(ModelDefinition(std::move(conventional)),
                              std::make_shared<fmesher::TangleMesherBackend>(),
                              originalBackend);
     const auto originalGap = [&]() {
@@ -492,6 +527,14 @@ void runMachine(const std::string &path, const std::string &originalPath,
           "machine topology counts mismatch before solve");
     check(expanded->airGaps.size() == 1 && logical->airGaps().size() == 1,
           "machine needs one coupled AGE");
+    if (!full && !excited) {
+        constexpr std::size_t minimumSectorIntervals = 480; // 60 / 0.125 degrees
+        check(originalMesh->airGaps.front().totalArcElements >= minimumSectorIntervals &&
+              expanded->airGaps.front().totalArcElements >= minimumSectorIntervals,
+              "G5.5 requires refined conventional and tiled AGE rings (at least 480 intervals); got " +
+              std::to_string(originalMesh->airGaps.front().totalArcElements) + " and " +
+              std::to_string(expanded->airGaps.front().totalArcElements));
+    }
     check(logical->storedByteCount() < logical->expandedByteCount(),
           "machine compressed view does not save stored mesh memory");
     check(fixture.native.materializationCount() == 0,
@@ -528,9 +571,13 @@ void runMachine(const std::string &path, const std::string &originalPath,
         excited ? std::vector<State>{{0., 0., 0., 0.},
                                       {5., 1.25, -0.625, -0.625},
                                       {15., -1.25, 0.625, 0.625}} :
-                  std::vector<State>{{0., 0., 0., 0.},
-                                      {5., 0., 0., 0.},
-                                      {15., 0., 0., 0.}};
+        full ? std::vector<State>{{0., 0., 0., 0.},
+                                   {5., 0., 0., 0.},
+                                   {15., 0., 0., 0.}} :
+               std::vector<State>{{0., 0., 0., 0.},
+                                  {2.5, 0., 0., 0.},
+                                  {5., 0., 0., 0.},
+                                  {15., 0., 0., 0.}};
 
     double maximumTorque = 0.;
     double maximumFlux = 0.;
@@ -659,7 +706,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
     }
     check(solvedElements > 0 && maximumFlux > 1e-12,
           "machine fixture compared a trivial field/circuit linkage");
-    check(maximumTorque > 1e-8, "machine AGE torque was trivial across all positions");
+    const double nontrivialTorque = !onePosition && !full && !excited ? 0.1 : 1e-8;
+    check(maximumTorque > nontrivialTorque,
+          "machine AGE torque was trivial across all positions");
     check(fixture.nativeBackend->nativeSolveCount() == states.size() &&
           fixture.referenceBackend->solveCount() == states.size() &&
           originalBackend->solveCount() == states.size(),

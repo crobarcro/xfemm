@@ -100,7 +100,7 @@ target_link_libraries(native_machine_g5_5_test PRIVATE native_equivalence)
 add_test(NAME native_machine_g5_5
     COMMAND native_machine_g5_5_test
       "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json"
-      "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_sliding.fem")
+      "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_sliding_g5_5.fem")
 # Fail under the configured production solver, including the default PETSc
 # path: no LU override, fallback, relaxed tolerance or CTest WILL_FAIL bypass.
 # Independent conventional mesh and instanced machine must *both* converge.
