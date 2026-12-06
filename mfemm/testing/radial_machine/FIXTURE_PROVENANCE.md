@@ -250,7 +250,10 @@ zero phase currents. They bypass both `refineCoggingTileMesh` and the
 independently meshed sliding-model comparison. They retain the same
 native/materialized matrix, RHS, residual, field, flux, energy and torque
 checks as G5.5. The sweep is 0 -> 5 -> 15 degrees on reused sessions; the
-cold control starts at 5 degrees in a fresh process. The 60/61-interval
+cold control starts at 5 degrees in a fresh process. Independent materialized-only and native-only sweep CTests also record
+solve completion and nonlinear assembly counts without running equivalence
+or post-processing assertions, so one path cannot hide the other's failure.
+The 60/61-interval
 guard permits the historical seam off-by-one only to allow an A/B diagnostic.
 
 Run both on a PETSc-enabled build (unset any diagnostic KSP/PC overrides):
