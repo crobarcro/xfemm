@@ -449,8 +449,15 @@ bool remapTopology(const InstancedMesh &instanced,
         gap.innerShift = coupling.innerShift;
         gap.outerShift = coupling.outerShift;
 
+        if (!(gap.totalArcLengthDegrees > 0.)) {
+            addDiagnostic(diagnostics,
+                          MaterializationDiagnosticCategory::InvalidAirGapCoupling, c, 0, 0,
+                          "air-gap coupling has a non-positive angular span");
+            continue;
+        }
+
         const auto collectRing = [&](std::size_t templateIndex, std::size_t seamIndex,
-                                     std::vector<SolverMesh::AirGapRingPoint> &ring) {
+                                     double radius, std::vector<SolverMesh::AirGapRingPoint> &ring) {
             const auto &seam = templates[templateIndex].seams[seamIndex];
             for (std::size_t i = 0; i < instances.size(); ++i) {
                 if (instances[i].templateIndex != templateIndex)
@@ -467,22 +474,64 @@ bool remapTopology(const InstancedMesh &instanced,
                     ring.push_back({global, angle, 1.0});
                 }
             }
+            // A welded inter-tile join contributes the same node twice.
+            std::map<MeshIndex, double> angles;
+            for (const auto &point : ring)
+                angles.emplace(point.node, point.elementPosition);
+
+            const double arc = coupling.totalArcLengthDegrees;
+            // Meshed seam coordinates can differ by the same positional
+            // tolerance already allowed for joining adjacent tile seams.
+            const double angleTolerance = 2. * std::atan2(
+                InstancedMeshWeldToleranceMetres, radius) * 180. / Pi;
+            if (arc < 360. - 1e-8) {
+                // Unlike a weld, a periodic closure has two different node IDs.
+                // Retain the FEM constraint, but use just the leading endpoint
+                // as an AGE sample. Counting both ends changes the element
+                // spacing and produces a duplicate sample at the sector seam.
+                auto trail = angles.end();
+                for (const auto &constraint : out.periodicConstraints) {
+                    if (constraint.periodicity != coupling.periodicity)
+                        continue;
+                    const auto a = angles.find(constraint.first);
+                    const auto b = angles.find(constraint.second);
+                    if (a == angles.end() || b == angles.end())
+                        continue;
+                    if (std::abs(wrapDegrees(a->second - b->second) - arc) < angleTolerance)
+                        trail = a;
+                    else if (std::abs(wrapDegrees(b->second - a->second) - arc) < angleTolerance)
+                        trail = b;
+                    else
+                        continue;
+                    break;
+                }
+                if (trail == angles.end())
+                    return false;
+                angles.erase(trail);
+            }
+
+            ring.clear();
+            ring.reserve(angles.size());
+            for (const auto &entry : angles) {
+                double angle = std::fmod(entry.second, arc);
+                if (arc - angle < angleTolerance || angle < angleTolerance)
+                    angle = 0.;
+                ring.push_back({entry.first, angle, 1.0});
+            }
             std::stable_sort(ring.begin(), ring.end(),
                              [](const SolverMesh::AirGapRingPoint &left,
                                 const SolverMesh::AirGapRingPoint &right) {
                                  return left.elementPosition < right.elementPosition;
                              });
-            // Adjacent welded instances contribute the same boundary node
-            // twice; keep one ring entry per global node.
-            std::vector<SolverMesh::AirGapRingPoint> unique;
-            unique.reserve(ring.size());
-            for (const auto &point : ring)
-                if (unique.empty() || unique.back().node != point.node)
-                    unique.push_back(point);
-            ring = std::move(unique);
+            return true;
         };
-        collectRing(coupling.innerTemplate, coupling.innerSeam, gap.innerRing);
-        collectRing(coupling.outerTemplate, coupling.outerSeam, gap.outerRing);
+        if (!collectRing(coupling.innerTemplate, coupling.innerSeam, gap.innerRadius, gap.innerRing) ||
+            !collectRing(coupling.outerTemplate, coupling.outerSeam, gap.outerRadius, gap.outerRing)) {
+            addDiagnostic(diagnostics,
+                          MaterializationDiagnosticCategory::InvalidAirGapCoupling, c, 0, 0,
+                          "sector air-gap ring lacks a matching periodic endpoint pair");
+            continue;
+        }
 
         if (gap.innerRing.empty() || gap.innerRing.size() != gap.outerRing.size()) {
             addDiagnostic(diagnostics,

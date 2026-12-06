@@ -85,7 +85,8 @@ InstancedMesh makeSector()
 {
     InstancedMesh instanced;
     // Rotor pole tile (30 degrees) and stator slot tile (10 degrees) both
-    // discretise the air-gap arc into 7 nodes over the 60-degree sector.
+    // discretise the 60-degree sector into six 10-degree elements and
+    // seven geometric nodes (including both periodic endpoints).
     instanced.templates.push_back(annularTemplate(0.04, 0.05, 30.0, 3, false));
     instanced.templates.push_back(annularTemplate(0.06, 0.08, 10.0, 1, true));
     addSectorRing(instanced, 0, 2, 60.0);
@@ -127,12 +128,17 @@ bool testSectorClosure()
 
     REQUIRE(result.mesh.airGaps.size() == 1);
     const auto &gap = result.mesh.airGaps.front();
-    REQUIRE(gap.innerRing.size() == 7);
-    REQUIRE(gap.outerRing.size() == 7);
-    REQUIRE(gap.totalArcElements == 7);
+    REQUIRE(gap.innerRing.size() == 6);
+    REQUIRE(gap.outerRing.size() == 6);
+    REQUIRE(gap.totalArcElements == 6);
+    REQUIRE(gap.quadraturePoints.size() == 7);
+    for (std::size_t i = 0; i < gap.totalArcElements; ++i) {
+        REQUIRE(std::abs(gap.innerRing[i].elementPosition - i) < 1e-12);
+        REQUIRE(std::abs(gap.outerRing[i].elementPosition - i) < 1e-12);
+    }
 
-    // The end ring nodes are not welded: every inner ring node is distinct
-    // from every other, and likewise for the outer ring.
+    // Ring samples are unique; the separate FEM constraints above still
+    // retain the two physical seam nodes.
     std::set<MeshIndex> inner;
     for (const auto &point : gap.innerRing)
         REQUIRE(inner.insert(point.node).second);

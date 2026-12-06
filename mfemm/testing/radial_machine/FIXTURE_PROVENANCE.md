@@ -199,3 +199,22 @@ tiled-versus-reference residual (`~1.6e-6`). Coil flux density remains the
 primary field observable and is compared relatively (3%). A more robust
 winding-flux-linkage metric (for example a coil line integral rather than the
 difference of block averages) is deferred to a future change.
+
+## G5.5: periodic air-gap ring corrections
+
+The compact 60-degree ring previously included both distinct, periodically
+constrained seam nodes in its quadrature. It therefore used 121 elements for a
+120-interval ring, and the rotation path also wrapped its stored samples at
+360 degrees. The compact quadrature now uses one representative of the seam
+pair while retaining the FEM periodic constraint. Both solver paths position
+the ring over the period represented by the stored topology.
+
+With the pinned fixtures and legacy solver, the 5-degree discrepancy fell
+from 0.44225 to 0.03430 N m (conventional +0.01647, tiled -0.01783 N m).
+That is still above the unchanged 0.00601 N m limit. At 0 degrees the
+conventional/tiled difference remains 0.02549 N m (limit 0.00551 N m).
+Matching the two AGE arc intervals to 0.5 and 0.25 degrees in temporary
+copies did not meet the zero-angle limit either. The original .fem and JSON
+fixtures and the comparison limits are unchanged. The remaining near-zero
+difference needs a separate convergence/symmetry investigation; it is not
+evidence that the G5.5 acceptance gate has passed.

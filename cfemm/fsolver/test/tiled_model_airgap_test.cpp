@@ -1,4 +1,5 @@
 #include "AnalysisSession.h"
+#include "CAirGapElement.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
 #include "NativeMatrixFieldEquivalence.h"
@@ -103,6 +104,53 @@ femm::tiled::TiledModel makeTwoTileModel()
     return model;
 }
 
+// Compare the exact stencil from compact stored rings with the virtual
+// 360-degree rings used by conventional meshing. Native/materialized parity
+// alone would miss a bug shared by both tiled solver paths.
+int checkCompactRingPositioning()
+{
+    for (const int format : {0, 1}) {
+        const auto makeGap = [format](int copies) {
+            femmsolver::CAirGapElement gap;
+            gap.BdryFormat = format;
+            gap.totalArcLength = 60.;
+            gap.totalArcElements = 4;
+            for (int copy = 0; copy < copies; ++copy) {
+                for (int i = 0; i < gap.totalArcElements; ++i) {
+                    femm::CQuadPoint point;
+                    point.n0 = i;
+                    point.w0 = copy * gap.totalArcElements + i;
+                    point.w1 = format == 1 && copy % 2 ? -1. : 1.;
+                    gap.innerRingTopology.push_back(point);
+                    point.n0 += gap.totalArcElements;
+                    gap.outerRingTopology.push_back(point);
+                }
+            }
+            return gap;
+        };
+        auto compact = makeGap(1);
+        auto full = makeGap(6);
+        for (const double angle : {5., 15., -5., -15., 60., 65., 365., 0.}) {
+            if (!compact.positionRings(angle, -2.5) ||
+                !full.positionRings(angle, -2.5))
+                return fail("expected rotated AGE quadrature");
+            if (std::abs(compact.InnerShift - full.InnerShift) > 1e-12 ||
+                std::abs(compact.OuterShift - full.OuterShift) > 1e-12 ||
+                compact.InnerShift < 0. || compact.InnerShift >= 1. ||
+                compact.OuterShift < 0. || compact.OuterShift >= 1.)
+                return fail("compact sector loses the fractional AGE shift");
+            for (std::size_t i = 0; i < compact.quadNode.size(); ++i) {
+                const auto &a = compact.quadNode[i];
+                const auto &b = full.quadNode[i];
+                if (a.n0 != b.n0 || a.n1 != b.n1 || a.n2 != b.n2 || a.n3 != b.n3 ||
+                    a.w0 != b.w0 || a.w1 != b.w1 || a.w2 != b.w2 || a.w3 != b.w3)
+                    return fail("compact sector AGE stencil differs from the virtual full ring");
+            }
+        }
+    }
+    return 0;
+}
+
 int runPipelineChecks(femm::mesh::InstancedMesh &instanced)
 {
     if (instanced.templates.size() != 2)
@@ -173,6 +221,8 @@ int compareNative(femm::AnalysisSession &materialized,
 
 int main()
 {
+    if (const int status = checkCompactRingPositioning())
+        return status;
     femm::tiled::TiledModel model = makeTwoTileModel();
     fmesher::TangleMesherBackend backend;
     fmesher::TiledMeshResult meshed = fmesher::meshTiledModel(model, backend);
