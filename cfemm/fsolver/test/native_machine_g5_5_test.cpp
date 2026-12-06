@@ -471,7 +471,8 @@ void compareIndependentMachine(
 // with NO independent-mesh torque gate or in-memory refinement. Keep the
 // original 0 -> 5 -> 15 degree sequence; --single provides a cold 5 degree
 // control. Use the same native/materialized physics checks as G5.5.
-void runCoarseReproducer(const std::string &path, bool onePosition)
+void runCoarseReproducer(const std::string &path, bool onePosition,
+                         const std::string &solveOnly)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -524,6 +525,37 @@ void runCoarseReproducer(const std::string &path, bool onePosition)
     const auto gap = airGapName(model);
     const std::vector<double> angles = onePosition ?
         std::vector<double>{5.} : std::vector<double>{0., 5., 15.};
+    if (!solveOnly.empty()) {
+        auto &session = solveOnly == "--materialized-only" ? fixture.reference : fixture.native;
+        auto &backend = solveOnly == "--materialized-only" ?
+            *fixture.referenceBackend : *fixture.nativeBackend;
+        backend.setStaticAssemblyCapture(true);
+        for (double angle : angles) {
+            currents(fixture, {0., 0., 0.});
+            session.setAirGapAngle(session.model().airGap(gap), angle, 0.);
+            std::cout << "issue81 START path=" << solveOnly
+                      << " angle_deg=" << angle << " currents_A=(0,0,0)" << std::endl;
+            const auto trial = session.solve();
+            check(trial.real &&
+                  trial.real->nodal.magneticVectorPotential.size() == expanded->nodes.size(),
+                  "issue #81: missing nodal solution");
+            const auto &potential = trial.real->nodal.magneticVectorPotential;
+            check(std::all_of(potential.begin(), potential.end(),
+                              [](double a) { return std::isfinite(a); }),
+                  "issue #81: nonfinite nodal solution");
+            const auto &assembly = backend.staticAssemblySnapshot();
+            check(assembly.capturedIterations > 0 &&
+                  assembly.dimension == static_cast<int>(expanded->nodes.size()),
+                  "issue #81: missing final nonlinear assembly");
+            std::cout << "issue81 SOLVED path=" << solveOnly
+                      << " angle_deg=" << angle
+                      << " captured_iterations=" << assembly.capturedIterations
+                      << std::endl;
+        }
+        check(fixture.native.materializationCount() == 0,
+              "issue #81: native solver materialized its mesh");
+        return;
+    }
     double maximumFlux = 0.;
     for (double angle : angles) {
         currents(fixture, {0., 0., 0.});
@@ -846,12 +878,20 @@ void runMachine(const std::string &path, const std::string &originalPath,
 int main(int argc, char **argv)
 {
     if (argc >= 3 && std::string(argv[2]) == "--coarse-reproducer") {
-        if (argc > 4 || (argc == 4 && std::string(argv[3]) != "--single")) {
-            std::cerr << "usage: native_machine_g5_5_test coarse.json --coarse-reproducer [--single]\n";
-            return 2;
+        bool single = false;
+        std::string solveOnly;
+        for (int i = 3; i < argc; ++i) {
+            const std::string arg(argv[i]);
+            if (arg == "--single" && !single) single = true;
+            else if ((arg == "--materialized-only" || arg == "--native-only") &&
+                     solveOnly.empty()) solveOnly = arg;
+            else {
+                std::cerr << "usage: native_machine_g5_5_test coarse.json --coarse-reproducer [--single] [--materialized-only|--native-only]\n";
+                return 2;
+            }
         }
         try {
-            runCoarseReproducer(argv[1], argc == 4);
+            runCoarseReproducer(argv[1], single, solveOnly);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "issue81 FAILED: " << e.what() << "\n";
