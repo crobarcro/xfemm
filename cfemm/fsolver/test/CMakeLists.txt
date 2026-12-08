@@ -109,6 +109,35 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.5")
 
+# The original issue #81 mesh is intentionally NOT refined. Keep it separate
+# from cross-mesh torque acceptance and exercise both a reused session and
+# a cold shifted-angle session under the selected backend (including PETSc).
+foreach(mode IN ITEMS sweep cold)
+    set(coarse_args)
+    if(mode STREQUAL "cold")
+        set(coarse_args --single)
+    endif()
+    add_test(NAME native_machine_issue81_coarse_${mode}
+        COMMAND native_machine_g5_5_test
+          "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled_issue81_coarse.json"
+          --coarse-reproducer ${coarse_args})
+    set_tests_properties(native_machine_issue81_coarse_${mode} PROPERTIES
+        TIMEOUT 300
+        LABELS "magnetics;solver;instanced;native;AGE;RNFoundry;issue81")
+endforeach()
+
+# Run each solver independently so a failure in one path or in a physical
+# comparator cannot hide the convergence status of the other path.
+foreach(path IN ITEMS materialized native)
+    add_test(NAME native_machine_issue81_coarse_${path}_convergence
+        COMMAND native_machine_g5_5_test
+          "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled_issue81_coarse.json"
+          --coarse-reproducer --${path}-only)
+    set_tests_properties(native_machine_issue81_coarse_${path}_convergence PROPERTIES
+        TIMEOUT 300
+        LABELS "magnetics;solver;instanced;native;AGE;RNFoundry;issue81")
+endforeach()
+
 add_executable(native_force_torque_equivalence_test native_force_torque_equivalence_test.cpp)
 target_link_libraries(native_force_torque_equivalence_test PRIVATE native_equivalence)
 add_test(NAME native_force_torque_equivalence
