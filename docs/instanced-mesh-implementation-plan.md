@@ -434,6 +434,25 @@ See the [G5 checklist](instanced-mesh-task-breakdown.md) for sector CI and
 remaining qualification. This closes the zero-current legacy full-ring
 native/materialised comparison, not all Stage 5 exit criteria.
 
+#### Default PETSc full-ring check (2026-12-08): blocked by allocation
+
+On [`bddca82`](https://github.com/crobarcro/xfemm/commit/bddca82af199debc50a2c8acc2218527e7a3d15c),
+the same zero-current fixture was tested with pinned Tangle and PETSc 3.19.6
+(complex double, MPIUNI), using default xfemm CG + ILU(3). The local harness
+limited the warm sweep to 0° and 5° without changing the checks or tolerances.
+The independent sliding `.fem` solver converged at 0°, but the materialised
+instanced solver aborted while preallocating its sparse matrix. A separate
+cold 5° run (`--full --single`) also completed the independent solve and
+aborted at the same materialised allocation. In both runs PETSc requested
+15,231,040,960 bytes in `MatSeqAIJSetPreallocation_SeqAIJ`, reported out of
+memory, then exited with a segmentation fault/abort.
+
+The warm 5° step, native solve and native/materialised comparisons were not
+reached. This is an allocation failure, not evidence of PETSc nonconvergence
+at either angle. No solver fallback or settings changes were used. Investigate
+sparsity-based preallocation (rather than budgeting the bandwidth for every
+row) and propagate allocation errors before rerunning qualification.
+
 ### Stage 6 — Repeated-element optimisation and persistence
 
 **Goal:** optimise only after the representation and solver path are proven.
