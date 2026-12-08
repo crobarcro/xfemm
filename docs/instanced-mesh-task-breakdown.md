@@ -462,9 +462,14 @@ expanded mesh, with the materialized path retained as an oracle.
     5.83e-12 T in B. See the [run details and scope](instanced-mesh-implementation-plan.md#g55-validation-evidence-2026-12-08).
     This is same-mesh equivalence, not full-ring agreement with the independent
     `.fem` reference. Keep the full sweep out of every-build CI due to runtime.
-  - [ ] **Remaining qualification:** full-ring PETSc and nonzero three-phase
-    excitation. The historical coarse-sector PETSc convergence investigation
-    remains separate ([#81](https://github.com/crobarcro/xfemm/issues/81)).
+  - [ ] **G5.5 full ring: default PETSc.** Blocked at materialized sparse
+    matrix preallocation: the 0° sweep start and a separate cold 5° run
+    both requested 15.23 GB and aborted before native/materialized comparison.
+    The warm 5° step was not reached. See the
+    [PETSc run details](instanced-mesh-implementation-plan.md#default-petsc-full-ring-check-2026-12-08-blocked-by-allocation).
+    The historical coarse-sector convergence issue was resolved separately in
+    [#81](https://github.com/crobarcro/xfemm/issues/81).
+  - [ ] **Remaining qualification:** nonzero three-phase excitation.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
     can be verified independently of the full G5 equivalence suite, which
