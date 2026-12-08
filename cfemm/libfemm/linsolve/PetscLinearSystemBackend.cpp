@@ -95,7 +95,6 @@ struct PetscImpl
     std::vector<PetscScalar> solBuf;
 
     int n = 0;
-    int bandwidth = 0;
     double precision = 1e-8;
     bool assembled = false;
     bool auxTouched = false;
@@ -103,40 +102,37 @@ struct PetscImpl
 
 namespace {
 
-/** Preallocation estimate for a row of the sparse matrix. */
-PetscInt nnz_estimate(const PetscImpl &impl)
+bool create_matrix(const PetscImpl &impl, Mat &mat)
 {
-    const PetscInt n = impl.n;
-    if (n <= 0) return 0;
-    PetscInt est = impl.bandwidth > 0 ? 2 * impl.bandwidth + 1 : n;
-    if (est > n) est = n;
-    return est;
+    // Bandwidth measures the index span, not the number of neighbours.
+    // A distant periodic or air-gap coupling can make the band very wide.
+    // Reserve a modest stencil per row and allow growth without adding
+    // structural zeros (periodic constraints traverse the stored entries).
+    const PetscInt initial_nnz = std::min<PetscInt>(impl.n, 16);
+    Mat created = nullptr;
+    const PetscErrorCode ierr =
+        MatCreateSeqAIJ(PETSC_COMM_SELF, impl.n, impl.n, initial_nnz, nullptr, &created);
+    if (ierr || MatSetOption(created, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE))
+    {
+        if (created) MatDestroy(&created);
+        return false;
+    }
+    mat = created;
+    return true;
 }
 
-void create_matrix(PetscImpl &impl, Mat &mat)
+Mat select_matrix(PetscImpl &impl, int matrix)
 {
-    std::vector<PetscInt> nnz(impl.n, nnz_estimate(impl));
-    MatCreateSeqAIJ(PETSC_COMM_SELF, impl.n, impl.n, PETSC_DEFAULT,
-                    impl.n > 0 ? nnz.data() : nullptr, &mat);
-    MatSetOption(mat, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE);
-}
-
-Mat &select_matrix(PetscImpl &impl, int matrix)
-{
+    Mat *slot = nullptr;
     switch (matrix)
     {
-    case 1:
-        if (!impl.Ah) create_matrix(impl, impl.Ah);
-        return impl.Ah;
-    case 2:
-        if (!impl.As) create_matrix(impl, impl.As);
-        return impl.As;
-    case 3:
-        if (!impl.Aa) create_matrix(impl, impl.Aa);
-        return impl.Aa;
-    default:
-        return impl.A;
+    case 1: slot = &impl.Ah; break;
+    case 2: slot = &impl.As; break;
+    case 3: slot = &impl.Aa; break;
+    default: return impl.A;
     }
+    if (!*slot && !create_matrix(impl, *slot)) return nullptr;
+    return *slot;
 }
 
 /** Flush any pending MatSetValue buffers. */
@@ -176,12 +172,11 @@ ScalarType PetscLinearSystemBackend<Scalar>::scalar_type() const
 }
 
 template <typename Scalar>
-bool PetscLinearSystemBackend<Scalar>::create(int dimension, int bandwidth,
+bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
                                               int /*node_count*/)
 {
     PetscImpl &impl = *m_impl;
     impl.n = dimension;
-    impl.bandwidth = bandwidth;
     impl.precision = 1e-8;
     impl.assembled = false;
     impl.auxTouched = false;
@@ -198,10 +193,8 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int bandwidth,
     impl.rhsBuf.assign(dimension, PetscScalar(0));
     impl.solBuf.assign(dimension, PetscScalar(0));
 
-    if (!impl.A)
-        create_matrix(impl, impl.A);
-    else
-        MatZeroEntries(impl.A);
+    if (impl.A ? MatZeroEntries(impl.A) != 0 : !create_matrix(impl, impl.A))
+        return false;
 
     if (!impl.rhs)
         VecCreateSeqWithArray(PETSC_COMM_SELF, 1, dimension,
@@ -270,7 +263,8 @@ void PetscLinearSystemBackend<Scalar>::put(Scalar value, int row, int col,
 {
     PetscImpl &impl = *m_impl;
     if (matrix > 0) impl.auxTouched = true;
-    Mat &mat = select_matrix(impl, matrix);
+    Mat mat = select_matrix(impl, matrix);
+    if (!mat) return;
     MatSetValue(mat, row, col, to_petsc<Scalar>(value), INSERT_VALUES);
     if (row != col)
         MatSetValue(mat, col, row, symmetric_partner<Scalar>(value, matrix), INSERT_VALUES);
@@ -283,7 +277,8 @@ void PetscLinearSystemBackend<Scalar>::add_to(Scalar value, int row, int col,
 {
     PetscImpl &impl = *m_impl;
     if (matrix > 0) impl.auxTouched = true;
-    Mat &mat = select_matrix(impl, matrix);
+    Mat mat = select_matrix(impl, matrix);
+    if (!mat) return;
     MatSetValue(mat, row, col, to_petsc<Scalar>(value), ADD_VALUES);
     if (row != col)
         MatSetValue(mat, col, row, symmetric_partner<Scalar>(value, matrix), ADD_VALUES);
@@ -296,7 +291,8 @@ Scalar PetscLinearSystemBackend<Scalar>::get(int row, int col, int matrix)
     PetscImpl &impl = *m_impl;
     if (matrix > 0 && !impl.auxTouched) return Scalar(0);
     if (matrix > 0) impl.auxTouched = true;
-    Mat &mat = select_matrix(impl, matrix);
+    Mat mat = select_matrix(impl, matrix);
+    if (!mat) return Scalar(0);
     assemble(impl);
     PetscScalar v(0);
     MatGetValue(mat, row, col, &v);
