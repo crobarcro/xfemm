@@ -408,6 +408,32 @@ Exit criteria:
 - The materialised compatibility path remains available behind a test/debug
   option for at least one release cycle.
 
+#### G5.5 validation evidence (2026-12-08)
+
+The `native_machine_g5_5_test --full` sweep passed locally on Linux on
+[`584bafb`](https://github.com/crobarcro/xfemm/commit/584bafbe22feff7c884d87e41fb5ae5cc122df2a)
+on 2026-12-08. It used Tangle and the legacy conjugate-gradient solver at rotor
+angles 0°, 5°, and 15°, with all three phase currents zero. The full ring had six
+rotor and 36 stator instances, 240,906 nodes, and 478,500 elements.
+
+| Rotor angle | AGE torque (N·m) | Max. native/materialised torque difference (N·m) | Max. B difference (T) |
+| --- | ---: | ---: | ---: |
+| 0° | 0.0109697 | 2.35e-13 | 1.67e-12 |
+| 5° | -0.0178468 | 5.36e-13 | 5.83e-12 |
+| 15° | -0.0178549 | 2.66e-12 | 5.72e-12 |
+
+The native path did not materialise the mesh, and neither path rebuilt topology
+during the sweep. The logical view stored 2,127,622 bytes versus 38,452,048 bytes
+for its expanded equivalent (mesh storage, not peak process memory). Total test
+time was 22m 51s, including the conventional solves and comparisons within the
+instanced pair. The independently meshed sliding `.fem` reference converged at
+all three angles, but `--full` does not compare its fields or torque with the
+full ring. This run does not qualify full-ring PETSc or nonzero-current cases.
+
+See the [G5 checklist](instanced-mesh-task-breakdown.md) for sector CI and
+remaining qualification. This closes the zero-current legacy full-ring
+native/materialised comparison, not all Stage 5 exit criteria.
+
 ### Stage 6 — Repeated-element optimisation and persistence
 
 **Goal:** optimise only after the representation and solver path are proven.
