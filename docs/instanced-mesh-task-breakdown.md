@@ -15,8 +15,10 @@ AGE/per-instance source integration, and compressed-memory scaling have their
 respective focused checks.
 
 **G5 validation:** G5.1–G5.4 and the G5.5 sector regression are merged.
-The extended 360° zero-current legacy-solver comparison passed locally
-(2026-12-08). Full-ring PETSc and nonzero-current qualification remain open.
+The 360° zero-current same-mesh comparison passed locally at 0°, 5°, and 15°
+with the legacy solver (2026-12-08), and at 0° and warm 5° with default PETSc
+after #85 (2026-12-09). Independent full-ring comparison and nonzero-current
+qualification remain open.
 **Milestone G is not complete**; G6 memory scaling is independently verified.
 Milestone H remains future work.
 
@@ -462,14 +464,18 @@ expanded mesh, with the materialized path retained as an oracle.
     5.83e-12 T in B. See the [run details and scope](instanced-mesh-implementation-plan.md#g55-validation-evidence-2026-12-08).
     This is same-mesh equivalence, not full-ring agreement with the independent
     `.fem` reference. Keep the full sweep out of every-build CI due to runtime.
-  - [ ] **G5.5 full ring: default PETSc.** Blocked at materialized sparse
-    matrix preallocation: the 0° sweep start and a separate cold 5° run
-    both requested 15.23 GB and aborted before native/materialized comparison.
-    The warm 5° step was not reached. See the
-    [PETSc run details](instanced-mesh-implementation-plan.md#default-petsc-full-ring-check-2026-12-08-blocked-by-allocation).
-    The historical coarse-sector convergence issue was resolved separately in
-    [#81](https://github.com/crobarcro/xfemm/issues/81).
-  - [ ] **Remaining qualification:** nonzero three-phase excitation.
+  - [x] **G5.5 full ring: default PETSc, zero-current 0° to 5° sweep.**
+    Passed locally after #85 fixed preallocation and batched magnetic mask
+    assembly. Maximum native/materialized differences were 1.96e-12 N·m in
+    torque and 3.20e-10 T in B. See the
+    [PETSc run details](instanced-mesh-implementation-plan.md#default-petsc-full-ring-check-2026-12-09-0-to-5-passed).
+    PETSc at 15° and at a fresh 5° start was not rerun with both fixes.
+    The coarse-sector convergence issue [#81](https://github.com/crobarcro/xfemm/issues/81)
+    was closed separately after #83.
+  - [ ] **G5.5 independent full-ring comparison:** verify fields and torque
+    against a separately generated and meshed 360° sliding `.fem`.
+  - [ ] **G5.5 nonzero three-phase excitation:** qualify balanced and asymmetric
+    currents.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
     can be verified independently of the full G5 equivalence suite, which
@@ -492,8 +498,8 @@ the full physics-equivalence requirement has not (G5).
 covers tested planar magnetostatic cases, including nonlinear materials,
 functional magnetisation, per-instance sources and AGE coupling. Merged G5.1–G5.4 cover nodal A, matrix/residual, element B/H, circuit
 linkage, energy/coenergy and force/torque. G5.5 adds machine-wide integrated
-coverage. The opt-in 360° zero-current legacy run has passed; see the remaining
-qualification above. Axisymmetric and harmonic cases continue to use the
+coverage. The opt-in 360° zero-current legacy and two-angle PETSc runs have
+passed within the scopes above; independent and driven checks remain open. Axisymmetric and harmonic cases continue to use the
 materialized path, not the native path.
 
 **Performance harness.** `cfemm/fsolver/test/instanced_solver_benchmark.cpp`

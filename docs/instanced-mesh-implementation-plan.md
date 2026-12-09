@@ -434,7 +434,7 @@ See the [G5 checklist](instanced-mesh-task-breakdown.md) for sector CI and
 remaining qualification. This closes the zero-current legacy full-ring
 native/materialised comparison, not all Stage 5 exit criteria.
 
-#### Default PETSc full-ring check (2026-12-08): blocked by allocation
+#### Default PETSc full-ring check (2026-12-08): initial allocation failure
 
 On [`bddca82`](https://github.com/crobarcro/xfemm/commit/bddca82af199debc50a2c8acc2218527e7a3d15c),
 the same zero-current fixture was tested with pinned Tangle and PETSc 3.19.6
@@ -449,9 +449,37 @@ memory, then exited with a segmentation fault/abort.
 
 The warm 5° step, native solve and native/materialised comparisons were not
 reached. This is an allocation failure, not evidence of PETSc nonconvergence
-at either angle. No solver fallback or settings changes were used. Investigate
-sparsity-based preallocation (rather than budgeting the bandwidth for every
-row) and propagate allocation errors before rerunning qualification.
+at either angle. No solver fallback or settings changes were used.
+
+#### Default PETSc full-ring check (2026-12-09): 0° to 5° passed
+
+[PR #85](https://github.com/crobarcro/xfemm/pull/85), merged as
+[`e85c956`](https://github.com/crobarcro/xfemm/commit/e85c9569676041df1308eba0d18cab6bef91c00a),
+bounds initial sparse row allocation and batches magnetic weighted-stress mask
+assembly. The allocation fix alone got past the crash, but the 0° materialised
+torque post-processing stage still took 874 seconds. With mask batching it took
+about 2 seconds; this is a post-processing improvement, not a speedup of the
+magnetic linear solve.
+
+With both fixes, the local sweep passed at 0° and 5° (same session), with the same
+fine mesh, zero currents, default PETSc CG + ILU(3), and unchanged tolerances.
+The 240,906-node, 478,500-element, 42-instance run took 596.8 seconds and
+1.18 GiB peak RSS. The matched legacy two-angle run took 838.42 seconds and
+0.80 GiB. These are single runs; the legacy three-angle run above is separate.
+
+| Rotor angle | Max. native/materialised torque difference (N·m) | Max. B difference (T) |
+| --- | ---: | ---: |
+| 0° | 1.96e-12 | 1.59e-10 |
+| 5° (same session) | 7.19e-13 | 3.20e-10 |
+
+This is same-mesh equivalence. The conventional sliding `.fem` input
+converged at both angles, but `--full` does not expand that reference to
+360° or compare its fields and torque with the full ring. The PETSc run did not
+cover 15°, a fresh 5° start, or nonzero currents. A separately generated
+360° reference comparison and nonzero-current qualification remain open.
+The historical coarse-sector convergence issue
+[#81](https://github.com/crobarcro/xfemm/issues/81) was closed separately after
+[PR #83](https://github.com/crobarcro/xfemm/pull/83).
 
 ### Stage 6 — Repeated-element optimisation and persistence
 
