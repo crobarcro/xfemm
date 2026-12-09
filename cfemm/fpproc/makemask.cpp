@@ -334,7 +334,8 @@ bool FPProc::MakeMask()
 		for (j=0;j<3;j++)
 		{
 			for (k=j;k<3;k++)
-				if(Me[j][k]!=0)	L->put(L->get(n[j],n[k])-Me[j][k],n[j],n[k]);
+				// Accumulate directly: PETSc get() assembles the matrix.
+				if(Me[j][k]!=0)	L->add_to(-Me[j][k],n[j],n[k]);
 			L->rhs()[n[j]]-=be[j];
 		}
 	}
