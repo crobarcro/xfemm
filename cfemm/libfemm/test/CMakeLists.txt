@@ -70,3 +70,12 @@ target_link_libraries(copy_transform_test PRIVATE femm)
 
 add_test(NAME copy_transform COMMAND copy_transform_test)
 set_tests_properties(copy_transform PROPERTIES LABELS "libfemm;geometry;unit;regression")
+
+if(XFEMM_USE_PETSc)
+    add_executable(petsc_sparse_preallocation_test petsc_sparse_preallocation_test.cpp)
+    target_include_directories(petsc_sparse_preallocation_test PRIVATE ${PETSC_INCLUDE_DIRS})
+    target_link_libraries(petsc_sparse_preallocation_test PRIVATE femm)
+    add_test(NAME petsc_sparse_preallocation COMMAND petsc_sparse_preallocation_test -malloc_debug)
+    set_tests_properties(petsc_sparse_preallocation PROPERTIES
+        LABELS "libfemm;solver;petsc;unit;regression")
+endif()
