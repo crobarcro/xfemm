@@ -8,7 +8,7 @@ on:
       suite:
         description: Full-ring validation suite
         type: choice
-        options: [zero-current, balanced, asymmetric, independent, independent-refined, independent-fine-cogging, independent-quality-control, independent-fine-full, independent-guided-full, independent-matched-quality-full]
+        options: [zero-current, balanced, asymmetric, independent, independent-refined, independent-fine-cogging, independent-quality-control, independent-fine-full, independent-guided-full, independent-matched-quality-full, independent-rotor-air-full]
         default: zero-current
   push:
     branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   full-ring:
-    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
+    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full') || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -26,7 +26,7 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
-      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
+      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full') || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -50,7 +50,7 @@ jobs:
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
               "$data/radial_machine_sliding_full.fem" "$refined" --arc-degrees 0.25
             fixture_args=(-DXFEMM_G58_REFINED_FIXTURE="$refined")
-          elif [ "$VALIDATION_SUITE" = independent-fine-cogging ] || [ "$VALIDATION_SUITE" = independent-quality-control ] || [ "$VALIDATION_SUITE" = independent-fine-full ] || [ "$VALIDATION_SUITE" = independent-guided-full ] || [ "$VALIDATION_SUITE" = independent-matched-quality-full ]; then
+          elif [ "$VALIDATION_SUITE" = independent-fine-cogging ] || [ "$VALIDATION_SUITE" = independent-quality-control ] || [ "$VALIDATION_SUITE" = independent-fine-full ] || [ "$VALIDATION_SUITE" = independent-guided-full ] || [ "$VALIDATION_SUITE" = independent-matched-quality-full ] || [ "$VALIDATION_SUITE" = independent-rotor-air-full ]; then
             data=mfemm/testing/radial_machine/data
             refined="$PWD/radial_machine_sliding_full_fine.fem"
             mesh_args=()
@@ -58,6 +58,8 @@ jobs:
               mesh_args=(--rotor-air-guide-phase 0.7)
             elif [ "$VALIDATION_SUITE" = independent-matched-quality-full ]; then
               mesh_args=(--minimum-angle-deg 30)
+            elif [ "$VALIDATION_SUITE" = independent-rotor-air-full ]; then
+              mesh_args=(--rotor-air-diameter-m 0.0001)
             fi
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
               "$data/radial_machine_sliding_full.fem" "$refined" --arc-degrees 0.125 --diameter-m 0.0004 "${mesh_args[@]}"
@@ -100,7 +102,7 @@ jobs:
             independent-refined) test_name=native_machine_g5_8_independent_refined ;;
             independent-fine-cogging) test_name=native_machine_g5_8_independent_fine_cogging ;;
             independent-quality-control) test_name=native_machine_g5_8_independent_quality_control ;;
-            independent-fine-full|independent-guided-full|independent-matched-quality-full) test_name=native_machine_g5_8_independent_fine_full ;;
+            independent-fine-full|independent-guided-full|independent-matched-quality-full|independent-rotor-air-full) test_name=native_machine_g5_8_independent_fine_full ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \
