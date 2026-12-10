@@ -592,3 +592,66 @@ absolute gate with a difference. A follow-up should vary the
 conventional mesh realization and stress integration on the same
 solutions, then rerun the four-state suite. The fine control only
 covered cogging. G5.8 and Stage 5 remain open.
+
+### Separating field error from stress integration
+
+The opt-in `--probe-full-force` command solves only the independent
+conventional model, then compares force estimators on that one field.
+It does not change the main four-state pass/fail checks. The reconstructed
+AGE field is integrated directly over a full circle using explicit
+Cartesian Maxwell traction, independently of the harmonic force formula.
+The same solve also supplies circular contours in the meshed rotor and
+stator air and the default and two continuous FEMM weighting masks.
+The [FEMM weighted-stress derivation](https://femm.info/doku/doku.php?id=weightedstresstensor)
+explains why the default rounded mask integrates across a narrow row of
+mesh elements instead of averaging the full air region.
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_full_fine.fem --arc-degrees 0.125 --diameter-m 0.0004
+XFEMM_SOLVER_BACKEND=petsc cfemm/bin/native_machine_g5_5_test \
+  "$data/radial_machine_tiled.json" --probe-full-force /tmp/radial_machine_full_fine.fem 2.5 0
+# Add --triangle to independently change the conventional triangulator.
+```
+
+For the 133,497-node fine conventional model at 2.5°, default complex
+PETSc 3.15.5 converged. Direct integration and the harmonic API agreed
+to better than 1e-10 N in both force components, at (+0.02579, −0.02234) N.
+An unsmoothed meshed-air circle at r = 57.05 mm gave (+0.02627, −0.02318) N.
+At r = 56.90 mm the same procedure gave (+0.2164, −0.2974) N. The
+default mask gave (−0.2689, +0.2153) N while the continuous Laplace mask
+gave (−0.1600, −0.0568) N. None of these post-processing choices changes
+the nonlinear solution. The small harmonic/quadrature difference
+rules out a force-harmonic sign or scale error for this operating point.
+
+Keeping the 3,000 conventional AGE intervals and refining only the
+rotor-side air labels from 0.40 to 0.25 mm increased the mesh to 142,056
+nodes. The default weighted-stress force became (+0.13393, −0.03789) N.
+It still misses the original 0.12009 N maximum-component limit at
+2.5° relative to a near-zero resultant. Direct AGE and the unsmoothed
+57.05 mm circle stayed much closer to zero, at (+0.04949, −0.02762)
+and (+0.04744, −0.03486) N respectively. The independently changed
+Triangle mesh (172,118 nodes) gave (+0.2927, −0.3147) N by the default
+mask and (−0.01692, +0.05708) N from AGE. It only produced 550 AGE
+intervals and is not a controlled alternative at the same gap
+resolution. These data isolate important mesh and contour effects.
+They do not justify replacing the default force gate.
+
+Further 2.5° zero-current controls under default complex PETSc used
+the same AGE angles and 3,000 conventional intervals:
+
+| Conventional mesh control | Nodes | Default mask Fx, Fy (N) | Harmonic AGE Fx, Fy (N) |
+| --- | ---: | ---: | ---: |
+| Fine, 15° minimum | 133,497 | −0.269, +0.215 | +0.0258, −0.0223 |
+| Rotor air 0.25 mm | 142,056 | +0.134, −0.038 | +0.0495, −0.0276 |
+| Rotor air 0.20 mm | 149,993 | +0.087, −0.297 | +0.0301, −0.0296 |
+| Two unmarked concentric air-mesh guides | 137,661 | +0.041, +0.258 | +0.0593, −0.0373 |
+| Fine, 30° minimum | 334,027 | −0.112, +0.071 | +0.0157, −0.0236 |
+
+Changing the default mask's support changes even the sign of the
+cancellation residual. The finer rotor-air size is not monotonically
+better. The 30° conventional minimum meets the existing component
+limit at this one location (0.112 N versus 0.117 N) using the **default**
+mask. Its independent four-state run is the qualification, not this
+single reference solve.

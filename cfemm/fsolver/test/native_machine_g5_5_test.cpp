@@ -14,6 +14,7 @@
 #include "fpproc.h"
 #include "NativeEquivalence.h"
 #include "TangleMesherBackend.h"
+#include "TriangleMesherBackend.h"
 #include "TiledModel.h"
 #include "TiledModelJson.h"
 #include "TiledModelMesher.h"
@@ -516,6 +517,65 @@ struct FullRingMeasurements {
     double ageTorque = 0., rotorTorque = 0., rotorFx = 0., rotorFy = 0.;
 };
 
+struct FullRingTraction {
+    double fx = 0., fy = 0., torque = 0.;
+};
+
+// Integrate T*n in Cartesian axes on the full air circle. Sampling the
+// reconstructed AGE field evaluates the same stress as the harmonic API,
+// but does not use any of that API's force/torque formulas.
+FullRingTraction integrateFullRingTraction(FPProc &post, const std::string &gap,
+                                         double radius, int samples, bool inAge)
+{
+    constexpr double pi = 3.14159265358979323846;
+    constexpr double mu0 = 4. * pi * 1e-7;
+    const double factor = 2. * pi * radius * post.Depth / (mu0 * samples);
+    FullRingTraction force;
+    for (int j = 0; j < samples; ++j) {
+        const auto degrees = (j + .5) * 360. / samples;
+        const double angle = degrees * pi / 180.;
+        const double c = std::cos(angle), s = std::sin(angle);
+        double br, bt;
+        if (inAge) {
+            CComplex radial, tangent;
+            check(post.getAGEflux(gap, degrees, radial, tangent) == FPProcError::NoError,
+                  "AGE force quadrature has no field");
+            br = radial.re;
+            bt = tangent.re;
+        } else {
+            CMPointVals point;
+            check(post.GetPointValues(radius * c, radius * s, point),
+                  "force diagnostic contour is outside the mesh");
+            br = c * point.B1.re + s * point.B2.re;
+            bt = c * point.B2.re - s * point.B1.re;
+        }
+        const double normal = (br * br - bt * bt) / 2.;
+        const double tangent = br * bt;
+        force.fx += factor * (normal * c - tangent * s);
+        force.fy += factor * (normal * s + tangent * c);
+        force.torque += factor * radius * tangent;
+    }
+    return force;
+}
+
+void selectFullRingRotor(FPProc &post, const std::string &gap)
+{
+    int bound = -1;
+    check(post.AGEBoundNumFromName(gap, bound), "full-ring AGE not found");
+    const auto innerRadius = post.agelist.at(bound).ri;
+    std::size_t rotor = 0;
+    for (auto &label : post.blocklist) {
+        label.IsSelected = false;
+        if (std::hypot(label.x, label.y) >= innerRadius)
+            continue;
+        const auto &material = post.blockproplist.at(label.BlockType);
+        label.IsSelected = material.H_c != 0. || material.BHpoints > 0;
+        rotor += label.IsSelected;
+    }
+    check(rotor > 0, "full-ring rotor selection is empty");
+    post.bHasMask = false;
+}
+
 FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &model,
                                      const std::string &gap)
 {
@@ -525,9 +585,12 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
         // Both samples are in the *meshed* air-gap halves, not in the AGE.
         for (int i = 0; i < 144; ++i) {
             const auto theta = (i + 0.5) * 2. * pi / 144.;
+            const double x = radius * std::cos(theta), y = radius * std::sin(theta);
+            const int element = post.InTriangle(x, y);
             CMPointVals point;
-            check(post.GetPointValues(radius * std::cos(theta), radius * std::sin(theta), point),
-                  "invalid independent full-ring field sample");
+            check(element >= 0 && post.blockproplist.at(post.meshelem.at(element).blk).BlockName == "Air" &&
+                  post.GetPointValues(x, y, element, point),
+                  "independent full-ring field sample is not inside meshed air");
             value.potential.push_back(point.A.re);
             value.field.push_back(point.B1.re);
             value.field.push_back(point.B2.re);
@@ -542,10 +605,11 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
     for (std::size_t k = 0; k < post.circproplist.size(); ++k)
         value.circuits.push_back(post.GetFluxLinkage(static_cast<int>(k)).re);
     value.winding.assign(post.circproplist.size(), 0.);
-    for (int slot = 0; slot < 36; ++slot) {
+    const auto &stator = model.tiles.at(1);
+    for (std::size_t slot = 0; slot < stator.repeat.count; ++slot) {
         const auto angle = slot * pi / 18.;
         const CComplex rotation(std::cos(angle), std::sin(angle));
-        for (const auto &prototype : model.tiles.at(1).geometry.labels) {
+        for (const auto &prototype : stator.geometry.labels) {
             if (prototype.name != "coil1" && prototype.name != "coil2") continue;
             const auto location = rotation * CComplex(prototype.x, prototype.y);
             const int element = post.InTriangle(location.re, location.im);
@@ -554,6 +618,12 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
             const auto &label = post.blocklist.at(labelIndex);
             check(label.Turns == prototype.turns && label.InCircuit >= 0 &&
                   regionRms.at(labelIndex) > 0., "full-ring sample has wrong coil label");
+            const auto assignment = std::find_if(model.overrides.begin(), model.overrides.end(),
+                [&](const auto &entry) { return entry.tile == stator.name && entry.label == prototype.name; });
+            check(assignment != model.overrides.end() &&
+                  post.circproplist.at(label.InCircuit).CircName ==
+                      model.circuitProps.at(assignment->circuit.at(slot))->CircName,
+                  "full-ring coil label has the wrong phase or auxiliary circuit");
             value.coilRms.push_back(regionRms.at(labelIndex));
             selectAll(false);
             post.blocklist.at(labelIndex).IsSelected = true;
@@ -575,25 +645,39 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
     value.energy += gapEnergy.re;
     value.coenergy += gapEnergy.re;
 
-    selectAll(false);
-    int bound = -1;
-    check(post.AGEBoundNumFromName(gap, bound), "full-ring AGE not found");
-    const auto innerRadius = post.agelist.at(bound).ri;
-    std::size_t rotor = 0;
-    for (auto &label : post.blocklist) {
-        if (std::hypot(label.x, label.y) >= innerRadius)
-            continue;
-        const auto &material = post.blockproplist.at(label.BlockType);
-        if (material.H_c != 0. || material.BHpoints > 0) {
-            label.IsSelected = true;
-            ++rotor;
-        }
-    }
-    check(rotor > 0 && post.MakeMask() && post.bHasMask, "full-ring rotor stress mask failed");
+    selectFullRingRotor(post, gap);
+    check(post.MakeMask() && post.bHasMask, "full-ring rotor stress mask failed");
     value.rotorFx = post.BlockIntegral(18).re;
     value.rotorFy = post.BlockIntegral(19).re;
     value.rotorTorque = post.BlockIntegral(22).re;
     return value;
+}
+
+// Verify the permanent-magnet source at corresponding physical points.
+// Both fixtures evaluate 'theta' in the respective rotor's drawn frame.
+void checkFullRingMagnets(FPProc &post, const tiled::TiledModel &model)
+{
+    const auto &rotor = model.tiles.at(0);
+    const auto full = 2. * std::acos(-1.);
+    std::size_t magnets = 0;
+    for (std::size_t polePair = 0; polePair < rotor.repeat.count; ++polePair) {
+        const auto angle = full * polePair / rotor.repeat.count;
+        const CComplex rotation(std::cos(angle), std::sin(angle));
+        for (const auto &prototype : rotor.geometry.labels) {
+            if (prototype.material < 0 || model.materialProps.at(prototype.material)->H_c == 0.)
+                continue;
+            const auto point = rotation * CComplex(prototype.x, prototype.y);
+            const int element = post.InTriangle(point.re, point.im);
+            check(element >= 0, "full-ring magnet sample lies outside the mesh");
+            const auto &label = post.blocklist.at(post.meshelem.at(element).lbl);
+            check(post.blockproplist.at(label.BlockType).BlockName ==
+                      model.materialProps.at(prototype.material)->BlockName &&
+                  !prototype.magDirFctn.empty() && label.MagDirFctn == prototype.magDirFctn,
+                  "full-ring magnet differs in material or functional magnetisation");
+            ++magnets;
+        }
+    }
+    check(magnets == 12, "full-ring magnet audit did not find both magnets on all six rotor instances");
 }
 
 bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &b,
@@ -726,6 +810,101 @@ void addConventionalAuxiliaryCircuit(FemmProblem &problem, const tiled::TiledMod
         }
     }
     check(found == 2, "could not identify both sides of independent slot-0 winding");
+}
+
+// The winding table assigns these *phase* currents to the two signed
+// sides per slot. See FIXTURE_PROVENANCE.md for the pack and wire scales.
+struct MachineState {
+    double angle, ia, ib, ic;
+};
+
+MachineState balancedState(double mechanicalDegrees, double peakAmperes,
+                           double electricalPhaseDegrees = 0.)
+{
+    const auto phase = electricalPhaseDegrees * std::acos(-1.) / 180.;
+    const auto offset = 2. * std::acos(-1.) / 3.;
+    return {mechanicalDegrees, peakAmperes * std::cos(phase),
+            peakAmperes * std::cos(phase - offset), peakAmperes * std::cos(phase + offset)};
+}
+
+void probeConventionalForce(const std::string &modelPath, const std::string &femPath,
+                            double rotorAngle, double peakCurrent, bool reversed, bool triangle)
+{
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> diagnostics;
+    check(tiled::loadTiledModelJson(readFile(modelPath), model, diagnostics),
+          "cannot load machine JSON");
+    auto problem = readConventional(femPath);
+    checkConventionalMaterialLaws(*problem, model);
+    addConventionalAuxiliaryCircuit(*problem, model);
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    std::shared_ptr<fmesher::MesherBackend> mesher;
+    if (triangle)
+        mesher = std::make_shared<fmesher::TriangleMesherBackend>();
+    else
+        mesher = std::make_shared<fmesher::TangleMesherBackend>();
+    AnalysisSession session(ModelDefinition(std::move(problem)), mesher, backend);
+    const auto mesh = session.ensureMesh();
+    check(mesh->periodicConstraints.empty() && mesh->airGaps.size() == 1 &&
+          std::abs(mesh->airGaps.front().totalArcLengthDegrees - 360.) < 1e-9 &&
+          std::all_of(mesh->elements.begin(), mesh->elements.end(),
+                      [](const auto &el) { return el.regionAttribute > 0; }),
+          "force probe needs a full air-gap ring and a fully assigned mesh");
+    const auto &ring = mesh->airGaps.front();
+    const auto &gap = ring.boundaryName;
+    const auto state = balancedState(rotorAngle, peakCurrent);
+    session.setCircuitCurrent(session.model().circuit("1"), state.ia);
+    session.setCircuitCurrent(session.model().circuit("2"), state.ib);
+    session.setCircuitCurrent(session.model().circuit("3"), state.ic);
+    session.setCircuitCurrent(session.model().circuit("local_slot0"), reversed ? -state.ia : state.ia);
+    session.setAirGapAngle(session.model().airGap(gap), rotorAngle, 0.);
+    std::cout << "force probe mesher=" << (triangle ? "triangle" : "tangle")
+              << " minimum_angle_deg=" << session.model().problem().MinAngle
+              << " nodes=" << mesh->nodes.size() << " elements=" << mesh->elements.size()
+              << " AGE_intervals=" << ring.totalArcElements << " angle_deg=" << rotorAngle
+              << " peak_current_A=" << peakCurrent << " slot0_reversed=" << reversed << std::endl;
+    const auto trial = session.solve();
+    FPProc post;
+    const auto &solver = backend->solvedSolver();
+    xfemm_test::prepareCircuitPostprocessor(post, session.model().problem(), solver,
+                                           solver, trial.real->nodal.magneticVectorPotential);
+    CComplex fx, fy;
+    double torque;
+    check(post.gapDCForceIntegral(gap, fx, fy) == FPProcError::NoError &&
+          post.gapDCTorqueIntegral(gap, torque) == FPProcError::NoError,
+          "force probe harmonic integrals failed");
+    const auto print = [](const std::string &method, const FullRingTraction &force) {
+        check(std::isfinite(force.fx) && std::isfinite(force.fy) && std::isfinite(force.torque),
+              "nonfinite air-gap stress diagnostic");
+        std::cout << method << " Fx_N=" << force.fx << " Fy_N=" << force.fy
+                  << " torque_Nm=" << force.torque << std::endl;
+    };
+    print("AGE_harmonics", {fx.re, fy.re, torque});
+    const auto quadrature = integrateFullRingTraction(post, gap,
+        (ring.innerRadius + ring.outerRadius) / 2.,
+        static_cast<int>(std::max<std::size_t>(12000, 4 * ring.totalArcElements)), true);
+    print("AGE_quadrature", quadrature);
+    const auto agrees = [](double a, double b) {
+        return std::abs(a - b) <= 1e-8 + 1e-9 * std::max(std::abs(a), std::abs(b));
+    };
+    check(agrees(fx.re, quadrature.fx) && agrees(fy.re, quadrature.fy) &&
+          agrees(torque, quadrature.torque), "AGE stress quadrature disagrees with harmonic integrals");
+
+    selectFullRingRotor(post, gap);
+    for (int scheme : {0, 1, 2}) {
+        post.WeightingScheme = scheme;
+        post.bHasMask = false;
+        check(post.MakeMask(), "force probe weighted-stress mask failed");
+        print("weighted_stress_scheme=" + std::to_string(scheme),
+              {post.BlockIntegral(18).re, post.BlockIntegral(19).re, post.BlockIntegral(22).re});
+    }
+    for (bool smooth : {false, true}) {
+        post.Smooth = smooth;
+        for (double r : {0.0569, 0.05705, 0.058, 0.05815}) {
+            print("meshed_air_smooth=" + std::to_string(smooth) + "_radius_m=" + std::to_string(r),
+                  integrateFullRingTraction(post, gap, r, 12000, false));
+        }
+    }
 }
 
 // Issue #81: reproduce the original 1-degree, zero-current tiled sector,
@@ -876,21 +1055,6 @@ void runCoarseReproducer(const std::string &path, bool onePosition,
     check(fixture.referenceBackend->solveCount() == angles.size() &&
           fixture.nativeBackend->nativeSolveCount() == angles.size(),
           "issue #81: missing or extra independent solves");
-}
-
-// The winding table assigns these *phase* currents to the two signed
-// sides per slot. See FIXTURE_PROVENANCE.md for the pack and wire scales.
-struct MachineState {
-    double angle, ia, ib, ic;
-};
-
-MachineState balancedState(double mechanicalDegrees, double peakAmperes,
-                           double electricalPhaseDegrees = 0.)
-{
-    const auto phase = electricalPhaseDegrees * std::acos(-1.) / 180.;
-    const auto offset = 2. * std::acos(-1.) / 3.;
-    return {mechanicalDegrees, peakAmperes * std::cos(phase),
-            peakAmperes * std::cos(phase - offset), peakAmperes * std::cos(phase + offset)};
 }
 
 // Compare the response at fixed geometry to the linear superposition
@@ -1097,6 +1261,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
     check(meshed.instanced.templates.size() == 2, "machine must retain two mesh templates");
     const std::size_t expectedInstances =
         model.tiles[0].repeat.count + model.tiles[1].repeat.count;
+    if (independentFull)
+        check(model.tiles[0].repeat.count == 6 && model.tiles[1].repeat.count == 36,
+              "independent comparison requires all six rotor and 36 stator instances");
     check(meshed.instanced.instances.size() == expectedInstances,
           "machine template instance count differs");
 
@@ -1432,6 +1599,17 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 nativePotential[reorder[n]] = nativeTrial.real->nodal.magneticVectorPotential[n];
             xfemm_test::prepareCircuitPostprocessor(nativePost, problem, matGeometry,
                                   fixture.nativeBackend->solvedSolver(), nativePotential);
+            for (auto *post : {&originalPost, &matPost, &nativePost}) {
+                if (position == 0)
+                    checkFullRingMagnets(*post, model);
+                const std::array<double, 4> expected{
+                    requestedAmperes[0], requestedAmperes[1], requestedAmperes[2], localCurrent};
+                check(post->circproplist.size() == expected.size(), "full-ring circuit count differs");
+                for (std::size_t c = 0; c < expected.size(); ++c)
+                    check(post->circproplist[c].CircName == model.circuitProps[c]->CircName &&
+                          abs(post->circproplist[c].Amps - CComplex(expected[c])) < 1e-12,
+                          "full-ring postprocessor has the wrong circuit identity or current");
+            }
             if (coggingOnly)
                 printGapDiagnostics(originalPost, matPost, originalGap, gap, state.angle);
             CComplex originalFx, originalFy, tiledFx, tiledFy, nativeFx, nativeFy;
@@ -1621,6 +1799,30 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
+    if (argc >= 3 && std::string(argv[2]) == "--probe-full-force") {
+        try {
+            check(argc >= 6 && argc <= 8,
+                  "expected full.fem, angle_deg, peak_A, optional --reverse-slot and --triangle");
+            const double angle = std::stod(argv[4]), peakCurrent = std::stod(argv[5]);
+            check(std::isfinite(angle) && std::isfinite(peakCurrent), "force probe needs finite inputs");
+            bool reversed = false, triangle = false;
+            for (int i = 6; i < argc; ++i) {
+                const std::string option = argv[i];
+                if (option == "--reverse-slot" && !reversed)
+                    reversed = true;
+                else if (option == "--triangle" && !triangle)
+                    triangle = true;
+                else
+                    throw std::runtime_error("invalid or repeated force probe option: " + option);
+            }
+            std::cout << std::setprecision(12);
+            probeConventionalForce(argv[1], argv[3], angle, peakCurrent, reversed, triangle);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "G5.8 force probe FAILED: " << e.what() << '\n';
+            return 1;
+        }
+    }
     if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
             check(argc == 4 || (argc >= 6 && argc <= 8),
