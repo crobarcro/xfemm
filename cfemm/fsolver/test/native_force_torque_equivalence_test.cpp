@@ -2,6 +2,7 @@
 
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
+#include "fpproc.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
 #include "CBlockLabel.h"
@@ -284,6 +285,15 @@ void ageTorque(const std::string &path)
             fixture.reference, *fixture.refBackend,
             fixture.native, *fixture.nativeBackend, opt);
         check(result.passed, "AGE at " + std::to_string(angle) + ": " + result.message);
+        FPProc productionPost;
+        check(productionPost.OpenNativeDocument(fixture.native.model().problem(),
+                                                *fixture.nativeBackend),
+              "could not open a production native AGE result");
+        double nativeTorque = 0.;
+        check(productionPost.gapDCTorqueIntegral("AGE", nativeTorque) == FPProcError::NoError &&
+              std::abs(nativeTorque - result.native.airGapTorque) < 1e-10,
+              "production native AGE postprocessing disagrees with the same-mesh oracle");
+
         const double analytic = std::sin(angle * pi / 180.);
         check(std::abs(result.reference.airGapTorque - analytic) < 0.02,
               "AGE analytical torque: angle=" + std::to_string(angle) +
@@ -294,6 +304,13 @@ void ageTorque(const std::string &path)
         std::cout << "G5.4 AGE angle=" << angle << ' ' << result.message
                   << " analytical_torque_Nm=" << analytic << '\n';
     }
+    bool rejected = false;
+    try {
+        fixture.nativeBackend->writeSolution("native_output_not_supported.ans");
+    } catch (const std::logic_error &) {
+        rejected = true;
+    }
+    check(rejected, "native .ans export must report that it is not supported");
     check(fixture.nativeBackend->nativeSolveCount() == 3 &&
           fixture.refBackend->solveCount() == 3,
           "G5.4 AGE expected exactly three solves on each path");
