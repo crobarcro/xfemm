@@ -1,0 +1,69 @@
+name: Extended machine validation
+
+# The validation branch also allows testing a proposed change to this workflow
+# before workflow_dispatch becomes available on the default branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["validation/g5-6-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  full-ring-zero-current:
+    name: Full-ring zero current (${{ matrix.solver }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
+    strategy:
+      fail-fast: false
+      matrix:
+        solver: [legacy, petsc]
+    env:
+      XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install complex PETSc
+        if: matrix.solver == 'petsc'
+        run: sudo apt-get update && sudo apt-get install -y libpetsc-complex-dev
+      - name: Configure and build the test
+        run: |
+          compiler=c++
+          use_petsc=OFF
+          if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
+            compiler=mpicxx
+            use_petsc=ON
+          fi
+          cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc" \
+            -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+          cmake --build build --target native_machine_g5_5_test -j2
+      - name: Record build and runtime environment
+        run: |
+          git rev-parse HEAD
+          git -C build/_deps/tangle_upstream-src rev-parse HEAD
+          lscpu
+          c++ --version
+          if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
+            pkg-config --modversion PETSc
+          fi
+      - name: Run the full-ring qualification
+        shell: bash
+        run: |
+          if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
+            export PETSC_OPTIONS=-ksp_converged_reason
+          else
+            unset PETSC_OPTIONS
+          fi
+          /usr/bin/time -v ctest --test-dir build --no-tests=error \
+            -R '^native_machine_g5_6_full_zero_current$' -V 2>&1 \
+            | tee "g56-$XFEMM_SOLVER_BACKEND.log"
+      - name: Retain diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g56-${{ matrix.solver }}
+          path: g56-${{ matrix.solver }}.log
+          if-no-files-found: ignore

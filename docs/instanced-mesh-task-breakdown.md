@@ -472,10 +472,19 @@ expanded mesh, with the materialized path retained as an oracle.
     PETSc at 15° and at a fresh 5° start was not rerun with both fixes.
     The coarse-sector convergence issue [#81](https://github.com/crobarcro/xfemm/issues/81)
     was closed separately after #83.
-  - [ ] **G5.5 independent full-ring comparison:** verify fields and torque
-    against a separately generated and meshed 360° sliding `.fem`.
-  - [ ] **G5.5 nonzero three-phase excitation:** qualify balanced and asymmetric
-    currents.
+  - [x] **G5.6: full-ring zero-current qualification.** Both backends
+    passed 0° → 5° → 15° with one ordering per path and a separate fresh
+    5° solve. The gauge-aligned nodal fields and measured flux linkage,
+    energy, coenergy, force and torques were identical between fresh and
+    reused at 5° in each path. See the [recorded run](instanced-mesh-benchmark.md#g56-hosted-results-2026-12-10).
+  - [ ] **G5.7a: balanced nonzero current.** Qualify multiple load levels and
+    rotor positions, including current changes at fixed angle.
+  - [ ] **G5.7b: asymmetric per-instance excitation.** Show measurable
+    differences between identical slots under independent drives without
+    introducing electromagnetic periodicity.
+  - [ ] **G5.8: independent full-ring comparison.** Compare physical
+    observables against a separately drawn and meshed conventional 360°
+    model, with consistent drives and mesh-sensitivity evidence.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
     can be verified independently of the full G5 equivalence suite, which

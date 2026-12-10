@@ -104,10 +104,22 @@ add_test(NAME native_machine_g5_5
 # Fail under the configured production solver, including the default PETSc
 # path: no LU override, fallback, relaxed tolerance or CTest WILL_FAIL bypass.
 # Independent conventional mesh and instanced machine must *both* converge.
-# The currently known shifted-AGE PETSc failure is tracked in issue #81.
+# The original shifted-AGE PETSc failure has a separate coarse regression.
 set_tests_properties(native_machine_g5_5 PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.5")
+
+option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
+    "Register the opt-in full-ring RNFoundry machine validation" OFF)
+if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
+    add_test(NAME native_machine_g5_6_full_zero_current
+        COMMAND native_machine_g5_5_test
+          "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json"
+          --qualify-full)
+    set_tests_properties(native_machine_g5_6_full_zero_current PROPERTIES
+        TIMEOUT 7200 RUN_SERIAL TRUE
+        LABELS "magnetics;solver;instanced;native;AGE;RNFoundry;G5.6;extended-machine")
+endif()
 
 # The original issue #81 mesh is intentionally NOT refined. Keep it separate
 # from cross-mesh torque acceptance and exercise both a reused session and
