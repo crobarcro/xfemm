@@ -448,6 +448,8 @@ generate_radial_machine_fixtures('/path/to/rnfoundry', ...
 
 The ordinary sector generator path and original coarse reproducer
 are unchanged. The full-ring geometry uses RNG seed 0 for group IDs.
+Octave 10.1.0 regenerated the checked-in fixture byte for byte
+(SHA-256 `8e1b9ace13d38c3600ec1527cc5eaafd96c123af7dc399a19fa4c986118c1cd3`).
 The initial independent comparison is an opt-in CTest, not part of
 ordinary CI. At runtime both signed sides of slot 0 are assigned to
 the same auxiliary circuit in all models; it carries the phase-1
@@ -539,3 +541,20 @@ AGE angle cap alone is insufficient. Disagreement in gap B/H is
 localized (RMS is an order of magnitude lower than the peak).
 These comparisons do not yet isolate the weighted-stress error
 near cancellation or justify a larger tolerance. G5.8 remains open.
+
+
+At 0.125°/0.4 mm with the 15° matched minimum angle
+([run 48628671497](https://github.com/crobarcro/xfemm/actions/runs/48628671497)),
+the two cogging points converged under both backends. The conventional
+mesh had 133,497 nodes and 3,000 AGE intervals versus 2,880 tiled
+intervals. Coil-area RMS B returned below 3% at both angles. At 2.5°,
+default PETSc gave −1.2730/−1.3024 N·m conventional/tiled AGE torque
+and −1.2885/−1.2774 N·m weighted-stress torque. Both torque checks
+also met their limits at 0°. The 2.5° maximum rotor-force error
+was still 0.269 N, against a 0.140 N limit. The largest B component
+difference was still 0.0786 T, against a 0.0518 T limit at 2.5°.
+It was the same `By` sample (r = 58.15 mm, 283.75° in the stator's
+drawn coordinates) at both angles and with legacy or PETSc. The
+pattern is localized to a repeatable physical sampling point, not
+to a nonlinear or linear convergence event. This finer cogging
+study did not rerun loaded points.
