@@ -71,6 +71,11 @@ path is faster.
 
 ## G5.6 full-ring zero-current qualification
 
+The Extended machine validation Actions workflow runs both backends on
+request and keeps the verbose logs as artifacts. It is not part of
+ordinary pull-request CI. The temporary `validation/g5-6-*` branch
+trigger allows running the workflow itself before it lands on master.
+
 Use an out-of-tree Release build with the Tangle revision pinned in
 `.github/workflows/cmake.yml`. On systems where PETSc uses Open MPI, configure
 with an MPI-aware C++ compiler if CMake cannot find the MPI headers:
