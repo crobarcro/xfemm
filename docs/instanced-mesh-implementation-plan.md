@@ -419,15 +419,17 @@ native mesh materialization are checked. See [G5.6](https://github.com/crobarcro
 [asymmetric excitation](https://github.com/crobarcro/xfemm/pull/88).
 
 The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
-converged at all required initial points under both backends. It did not
-pass the physical equivalence gates. The fine cogging control that retained
-the original tiled triangle-quality setting cleared point B/H and both
-torque comparisons at 0° and 2.5°, but the rotor weighted-stress force
-still missed its gate. Independently meshed loaded and asymmetric points
-are not qualified. Keep the materialized same-mesh oracle and the
-independent cross-mesh test as separate acceptance requirements. Do not
-infer G5.8 from matching circuit linkage, energy, finite cogging torque,
-or strict native/materialized residuals alone.
+converged at all required initial points under both backends. The
+as-authored and some refined meshes did not pass the physical gates.
+The separate rotor and stator refinements identified a mesh-sensitive
+default stress mask and a stator-side peak field error. Combining a
+graded current-free rotor air collar and matched stator-air refinement
+passed all four states on two independent redraw meshes under default
+PETSc. A third mesh with tighter sizes but no guide edges passed all
+four states on both backends and is the release reference. The new
+CTest registration is being verified against that passing input.
+The independent physical and materialized same-mesh gates remain separate.
+See the fixture provenance for exact profiles and results.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
 relative-angle behavior and explain the original sector redraw-contour
@@ -437,7 +439,7 @@ The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
 expands geometry only when explicitly opening FPProc, and the corrected
 [standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
 solves without that adapter or expanded native topology. An
-[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48641793605)
+[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48651071453)
 of the seven review branches passed all seven ordinary jobs, including
 Triangle, Tangle, PETSc, the original issue #81 regressions, sanitizers,
 Python, GNU Octave and MATLAB. Each PR remains subject to maintainer

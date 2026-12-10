@@ -147,7 +147,7 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     add_test(NAME native_machine_g5_8_prepare_independent_fixture
         COMMAND "${Python3_EXECUTABLE}" "${radial_machine_fixture_root}/refine_g5_5_fixture.py"
           "${g58_full_drawing}" "${g58_prepared_fixture}" --arc-degrees 0.125 --diameter-m 0.0004
-          --rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005
+          --rotor-air-diameter-m 0.0001
           --stator-air-diameter-m "${g58_stator_diameter}")
     set_tests_properties(native_machine_g5_8_prepare_independent_fixture PROPERTIES
         FIXTURES_SETUP g58_independent_fixture
