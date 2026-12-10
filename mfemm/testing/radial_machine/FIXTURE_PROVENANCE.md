@@ -435,3 +435,43 @@ and refinement before closing G5.8.
 ```sh
 ctest --test-dir build-g56 -R '^native_machine_g5_8_independent_full$' -V
 ```
+
+
+### Initial independent comparisons and refinement
+
+The corrected conventional mesh converged under local default complex
+PETSc 3.15.5 at 2.5°, giving AGE torque −1.35307 N·m. At 0° the
+three-path comparison gave +0.01188 N·m conventional and +0.01097
+N·m tiled, but **did not pass** the provisional physical gates.
+With either tiled solver path, the largest point-sampled gap B
+difference was 0.137 T (0.0156 T RMS) versus a 0.0547 T peak cap.
+Rotor weighted-stress torque differed by 0.118 N·m and resultant
+force components by up to 0.145 N. The strict native/materialized
+physics comparison passed. This separates the cross-mesh differences
+from a compressed-solver error at the same operating point.
+
+The coil-area RMS B comparison at 0° differed by at most 0.170 mT
+with an 8.28 mT peak scale, satisfying the 3% test with the existing
+0.1 mT absolute floor. On the G5.5 refined sector at 5°, the fixed
+point comparison differed by 0.218 mT on a 3.64 mT scale, while
+coil-area RMS B differed by only 0.0912 mT on an 8.56 mT scale.
+The latter passes 3% even without the floor. The area integral is
+not sensitive to the triangle edge or point interpolation at the
+coil sample. This comparison does not remove the existing 12%
+point-B gate. It provides a separately measured field observable
+under a justified 3% gate.
+
+Changing only air-gap-region caps, run the next mesh level with:
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_sliding_full_refined.fem --arc-degrees 0.25
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" \
+  --independent-full /tmp/radial_machine_sliding_full_refined.fem 0.25 0.00075
+```
+
+Both paths use the same caps but still draw and mesh independently.
+The test also checks the actual AGE interval counts rather than
+assuming that matched caps produce identical discretization. None
+of the above evidence warrants relaxing a failing physical tolerance.

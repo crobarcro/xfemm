@@ -558,8 +558,10 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
             post.blocklist.at(labelIndex).IsSelected = true;
             const auto physicalArea = post.BlockIntegral(5).re;
             check(physicalArea > 0., "full-ring winding area is zero");
+            // For planar problems BlockIntegral(1) includes depth.
+            // Divide by cross-section only to obtain Wb-turn, not Wb/m-turn.
             value.winding.at(label.InCircuit) += label.Turns * post.BlockIntegral(1).re /
-                                                 (physicalArea * post.Depth);
+                                                 physicalArea;
         }
     }
     selectAll(true);
