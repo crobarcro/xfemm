@@ -792,16 +792,18 @@ legacy runs took 3,664 s and 1,595 s on different hosted runners
 despite reproducing the same numerical result. These are not controlled
 performance comparisons.
 
-The [second graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48642203081)
-also passed, with an independently remeshed 40 µm outer rotor-air band
-and a 1.9° guide phase. Its maximum B error was 0.01883 T. The maximum
+The [second graded four-state run](https://github.com/crobarcro/xfemm/actions/runs/48642203081)
+passed both legacy and default PETSc, with an independently remeshed
+40 µm outer rotor-air band and a 1.9° guide phase. Its maximum B error
+was 0.01883 T. The maximum
 weighted-stress and direct AGE force component errors were 0.06302 and
 0.06200 N. The independent versus tiled slot-field response differed
 by 0.0696 mT against a 0.1995 mT limit. The AGE force changed by
 0.1480 N conventional and 0.1438 N tiled when the slot was reversed.
 These checks confirm that the passing force and field results did not
 depend on the original guide position or on a vanishing loaded signal.
-The runtime was 1,429 s and the complete test process peaked at 2.09 GiB.
+The complete test took 3,679 s with legacy and 1,429 s with PETSc.
+Peak RSS was 1.28 and 2.09 GiB respectively on the two hosted runners.
 
 The [combined size-only control](https://github.com/crobarcro/xfemm/actions/runs/48643613868)
 added no mesh guide edges. It tightened the conventional rotor-side
@@ -842,3 +844,22 @@ and native columns in the logs agree to much tighter same-mesh limits.
 | Weighted-stress torque (N·m) | 0.01123 | 0.01123 | 14.2% |
 | AGE force (N) | 0.04526 | 0.04358 | 42.4% |
 | Weighted-stress force (N) | 0.08598 | 0.06676 | 76.2% |
+
+The [registered size-only release run](https://github.com/crobarcro/xfemm/actions/runs/48650982691)
+regenerated the fixture with Python 3.12 and passed the complete
+four-state CTest under legacy and default PETSc. It reproduced the
+mesh counts and physical results above, with 96 independent physical
+gate evaluations per backend plus the differential slot checks and
+strict same-mesh comparisons. On the 42-instance tiled mesh, native
+stored topology was 4,035,814 bytes versus 48,736,528 bytes expanded
+equivalent. Native solving did not materialize the mesh or rebuild
+topology or ordering between operating points. Each nonlinear solve
+started fresh.
+
+The complete registered qualification took 1,895 s (legacy) and 967 s
+(PETSc). Peak process RSS was 1.36 and 2.15 GiB respectively, including
+the expanded test oracles and post-processing. All 128 reported PETSc
+linear solves returned `CONVERGED_RTOL`, at no more than 742 iterations.
+These timings are qualification measurements, not an isolated solver
+benchmark. The initial and refined failing sensitivity controls remain
+reproducible and do not acquire expected-failure or fallback behavior.
