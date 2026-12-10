@@ -667,6 +667,32 @@ void checkSaturation(const std::vector<CComplex> &zero, const std::vector<CCompl
           "high-current test did not demonstrate a meaningful nonlinear steel response");
 }
 
+// Compare the same locations in the changed slot and an untouched slot
+// one pole-pair away. Compare each slot to its own baseline first so that
+// small deterministic mesh effects are not counted as the physical signal.
+std::array<CComplex, 4> observeAsymmetricSlots(
+    const Machine &fixture, const std::vector<std::size_t> &coils,
+    const TrialSolution &materialized)
+{
+    FPProc post;
+    const auto &geometry = fixture.referenceBackend->solvedSolver();
+    xfemm_test::prepareCircuitPostprocessor(
+        post, fixture.reference.model().problem(), geometry, geometry,
+        materialized.real->nodal.magneticVectorPotential);
+    std::array<CComplex, 4> b;
+    const auto &labels = fixture.reference.prepared().labels;
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        const auto labelIndex = coils.at(i < 2 ? i : 12 + i - 2);
+        const auto &label = labels.at(labelIndex);
+        CMPointVals point;
+        check(post.GetPointValues(label.x, label.y, point) &&
+              std::isfinite(point.B1.re) && std::isfinite(point.B2.re),
+              "asymmetric coil sample is missing or nonfinite");
+        b[i] = CComplex(point.B1.re, point.B2.re);
+    }
+    return b;
+}
+
 struct FiveDegreeResult {
     TrialSolution materialized, native;
     xfemm_test::ForceTorqueResult measurements;
@@ -729,7 +755,7 @@ void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
 
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
-                FiveDegreeResult *qualification = nullptr)
+                FiveDegreeResult *qualification = nullptr, bool asymmetric = false)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -742,6 +768,26 @@ void runMachine(const std::string &path, const std::string &originalPath,
           "G5.6 requires the full zero-current machine, without the sector .fem");
     check(!excited || originalPath.empty(),
           "use --excited without a sector .fem; it cannot serve as the loaded reference");
+    check(!asymmetric || (excited && full && !onePosition),
+          "asymmetry needs two runs of the complete 360-degree ring");
+    if (asymmetric) {
+        auto local = std::make_unique<CMCircuit>();
+        local->CircName = "local_slot0";
+        local->CircType = 1; // the two +/-200 sides of one independent winding
+        local->Amps = 0.;
+        const auto localIndex = model.circuitProps.size();
+        model.circuitProps.push_back(std::move(local));
+        unsigned replaced = 0;
+        for (auto &override : model.overrides) {
+            if (override.tile != "stator" || (override.label != "coil1" && override.label != "coil2"))
+                continue;
+            check(override.circuit.at(0) == override.circuit.at(6),
+                  "asymmetric test needs the same original circuit at slots 0 and 6");
+            override.circuit[0] = static_cast<int>(localIndex);
+            ++replaced;
+        }
+        check(replaced == 2, "asymmetric slot is missing its two winding sides");
+    }
     auto conventional = (qualification || excited) ? nullptr : readConventional(originalPath);
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
@@ -860,7 +906,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
     constexpr double loadPeak = 1.25;
     constexpr double stressPeak = 5.;
-    const std::vector<MachineState> states = excited ?
+    const std::vector<MachineState> states = asymmetric ?
+        std::vector<MachineState>{balancedState(5., loadPeak), balancedState(5., loadPeak)} :
+        excited ?
         (onePosition ? std::vector<MachineState>{balancedState(5., loadPeak)} :
          std::vector<MachineState>{balancedState(5., 0.), balancedState(5., 0.125),
                                    balancedState(5., loadPeak), balancedState(5., stressPeak),
@@ -871,17 +919,40 @@ void runMachine(const std::string &path, const std::string &originalPath,
                std::vector<MachineState>{{0., 0., 0., 0.}, {2.5, 0., 0., 0.},
                                          {5., 0., 0., 0.}, {15., 0., 0., 0.}};
     std::vector<CComplex> zeroSteel, loadedSteel;
+    std::array<CComplex, 4> baselineSlots;
+    if (asymmetric) {
+        check(logical->periodicConstraints().empty() && expanded->periodicConstraints.empty(),
+              "asymmetric 360-degree model must not introduce periodic constraints");
+        const auto &definition = fixture.native.instancedMesh();
+        const auto first = model.tiles[0].repeat.count;
+        const auto &tile = definition->templates.at(definition->instances.at(first).templateIndex);
+        std::size_t checkedNodes = 0;
+        for (std::size_t i = 0; i < tile.localMesh.nodes.size(); ++i) {
+            check(logical->nodeFor(first, i) != logical->nodeFor(first + 6, i),
+                  "distinct corresponding slot DOFs were identified");
+            ++checkedNodes;
+        }
+        check(checkedNodes > 0, "no slot DOFs checked");
+    }
     if (excited) {
-        std::vector<int> netTurns(3, 0);
+        std::vector<int> netTurns(model.circuitProps.size(), 0);
         for (const auto index : coils) {
             const auto &label = fixture.reference.prepared().labels[index];
             const auto &native = fixture.native.prepared().labels[index];
-            check(label.InCircuit >= 0 && label.InCircuit < 3 && std::abs(label.Turns) == 200 &&
+            check(label.InCircuit >= 0 && static_cast<std::size_t>(label.InCircuit) < netTurns.size() &&
+                  std::abs(label.Turns) == 200 &&
                   label.InCircuit == native.InCircuit && label.Turns == native.Turns,
                   "machine winding lost its circuit assignment or signed turns");
             netTurns[label.InCircuit] += label.Turns;
         }
-        check(netTurns == std::vector<int>{0, 0, 0}, "phase winding does not close");
+        check(std::all_of(netTurns.begin(), netTurns.end(), [](int turns) { return turns == 0; }),
+              "phase winding does not close");
+        if (asymmetric) {
+            const auto &labels = fixture.reference.prepared().labels;
+            check(labels.at(coils.at(0)).InCircuit == 3 && labels.at(coils.at(1)).InCircuit == 3 &&
+                  labels.at(coils.at(12)).InCircuit == 0 && labels.at(coils.at(13)).InCircuit == 0,
+                  "independent drive changed the wrong slot or only one winding side");
+        }
         check(coils.size() == 2 * model.tiles[1].repeat.count,
               "machine needs both driven coil sides in every slot");
     }
@@ -903,6 +974,12 @@ void runMachine(const std::string &path, const std::string &originalPath,
                       << ")" << std::endl;
         }
         currents(fixture, requestedAmperes);
+        const double localCurrent = position == 0 ? state.ia : -state.ia;
+        if (asymmetric) {
+            for (auto *session : {&fixture.reference, &fixture.native})
+                session->setCircuitCurrent(session->model().circuit("local_slot0"), CComplex(localCurrent, 0.));
+            std::cout << "G5.7b local_slot0_A=" << localCurrent << std::endl;
+        }
         fixture.reference.setAirGapAngle(
             fixture.reference.model().airGap(gap), state.angle, 0.);
         fixture.native.setAirGapAngle(
@@ -999,7 +1076,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
         }
         // Complement generic G5.2 B with element H evaluated using the
         // actual Lua magnetisation and constitutive laws.
-        const bool recordSteel = excited && !onePosition && (position == 0 || position == 2 || position == 3);
+        const bool recordSteel = excited && !asymmetric && !onePosition && (position == 0 || position == 2 || position == 3);
         std::vector<CComplex> steelB;
         double rmsHError = 0.;
         const double maximumHError = compareMachineH(
@@ -1007,14 +1084,38 @@ void runMachine(const std::string &path, const std::string &originalPath,
             fixture.nativeBackend->solvedSolver(), referenceTrial, nativeTrial,
             options.baseline.field.nodal.coordinateTolerance, &rmsHError,
             recordSteel ? &steelB : nullptr);
-        if (excited && !onePosition) {
+        if (excited && !asymmetric && !onePosition) {
             if (position == 0) zeroSteel = std::move(steelB);
             if (position == 2) loadedSteel = std::move(steelB);
             if (position == 3) checkSaturation(zeroSteel, loadedSteel, steelB, stressPeak / loadPeak);
         }
         solvedElements = field.comparedElements;
-        check(result.baseline.reference.circuits.size() == 3,
-              "not all original three phase windings compared");
+        check(result.baseline.reference.circuits.size() == model.circuitProps.size(),
+              "not all machine windings compared");
+        if (asymmetric) {
+            const auto &local = result.baseline.reference.circuits.at(3);
+            check(std::abs(local.current - localCurrent) < 1e-12,
+                  "solved machine did not carry the requested independent current");
+            const auto slots = observeAsymmetricSlots(fixture, coils, referenceTrial);
+            if (position == 0) {
+                baselineSlots = slots;
+                // Both slots have equal excitation at first. Rotate witness B
+                // by -60° to compare in the changed slot's drawn frame.
+                const auto rotation = exp(CComplex(0., -std::acos(-1.) / 3.));
+                for (std::size_t i = 0; i < 2; ++i)
+                    check(abs(slots[i] - rotation * slots[i + 2]) < 1e-4,
+                          "baseline slot pair should agree with matched excitation");
+            } else {
+                const auto localDelta = std::max(abs(slots[0] - baselineSlots[0]),
+                                                 abs(slots[1] - baselineSlots[1]));
+                const auto witnessDelta = std::max(abs(slots[2] - baselineSlots[2]),
+                                                   abs(slots[3] - baselineSlots[3]));
+                std::cout << "G5.7b local_max_delta_B_T=" << localDelta
+                          << " witness_max_delta_B_T=" << witnessDelta << std::endl;
+                check(localDelta > 1e-3 && localDelta > 2. * witnessDelta,
+                      "independent drive did not produce a local electromagnetic response");
+            }
+        }
         for (std::size_t phase = 0; phase < requestedAmperes.size(); ++phase) {
             const auto &circuit = result.baseline.reference.circuits[phase];
             check(std::abs(circuit.current - requestedAmperes[phase]) < 1e-12,
@@ -1134,8 +1235,10 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc >= 3 && std::string(argv[2]) == "--excited") {
-        bool full = false, single = false;
+    if (argc >= 3 && (std::string(argv[2]) == "--excited" ||
+                      std::string(argv[2]) == "--asymmetric")) {
+        const bool asymmetric = std::string(argv[2]) == "--asymmetric";
+        bool full = asymmetric, single = false;
         for (int i = 3; i < argc; ++i) {
             const std::string arg(argv[i]);
             if (arg == "--full" && !full) full = true;
@@ -1146,7 +1249,7 @@ int main(int argc, char **argv)
             }
         }
         try {
-            runMachine(argv[1], {}, full, single, true);
+            runMachine(argv[1], {}, full, single, true, nullptr, asymmetric);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.7 FAILED: " << e.what() << "\n";
@@ -1156,7 +1259,8 @@ int main(int argc, char **argv)
     if (argc < 3 || argc > 5) {
         std::cerr << "usage: native_machine_g5_5_test tiled_machine.json original_sliding.fem [--full] [--single]\n"
                   << "       native_machine_g5_5_test tiled.json --excited [--full] [--single]\n"
-                  << "       native_machine_g5_5_test tiled_machine.json --qualify-full\n";
+                  << "       native_machine_g5_5_test tiled_machine.json --qualify-full\n"
+                  << "       native_machine_g5_5_test tiled_machine.json --asymmetric\n";
         return 2;
     }
     bool full = false, single = false;
