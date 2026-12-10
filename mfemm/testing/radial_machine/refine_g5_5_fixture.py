@@ -5,10 +5,14 @@ import math
 from pathlib import Path
 
 
+def section(lines, name):
+    index = next(i for i, line in enumerate(lines) if line.startswith(f"[{name}]"))
+    return index, int(lines[index].split("=", 1)[1])
+
+
 def refine(lines, arc_degrees=0.125, diameter_m=0.00075):
-    def records(section):
-        index = next(i for i, line in enumerate(lines) if line.startswith(f"[{section}]"))
-        count = int(lines[index].split("=", 1)[1])
+    def records(name):
+        index, count = section(lines, name)
         return range(index + 1, index + 1 + count)
 
     gap_index = next(
@@ -35,6 +39,65 @@ def refine(lines, arc_degrees=0.125, diameter_m=0.00075):
     return "\n".join(lines) + "\n"
 
 
+def guide_full_rotor_air(lines, arc_degrees, phase_deg):
+    """Divide the current-free rotor air collar into three annular mesh regions.
+
+    The unmarked edges and copied Air labels do not specify a boundary
+    condition or tie any unknowns. Only the conventional mesh is changed.
+    """
+    def rows(name):
+        i, count = section(lines, name)
+        return [row.split() for row in lines[i + 1:i + 1 + count]]
+
+    def append(name, items):
+        i, count = section(lines, name)
+        lines[i] = f"[{name}] = {count + len(items)}"
+        lines[i + 1 + count:i + 1 + count] = items
+
+    nodes = rows("NumPoints")
+    radii = [math.hypot(*map(float, node[:2])) for node in nodes]
+    boundary_names = [line for line in lines if line.lstrip().startswith("<BdryName>")]
+    age_marker = next(i for i, line in enumerate(boundary_names, 1)
+                      if "Radial Sliding Air Gap" in line)
+    inner, outer = sorted({round(radii[int(arc[0])], 12) for arc in rows("NumArcSegments")
+                           if int(arc[4]) == age_marker})
+    age_extent = sum(float(arc[2]) for arc in rows("NumArcSegments")
+                     if int(arc[4]) == age_marker)
+    lower = 0.0565
+    if (not math.isclose(age_extent, 720., abs_tol=1e-8)
+            or not math.isclose(inner, 0.057166666667, abs_tol=1e-11)
+            or not math.isclose(outer, 0.057833333333, abs_tol=1e-11)
+            or not any(math.isclose(r, lower, abs_tol=1e-12) for r in radii)):
+        raise ValueError("rotor air guides require the pinned 360-degree RNFoundry fixture")
+    air_markers = {i for i, line in enumerate(
+        (line for line in lines if line.lstrip().startswith("<BlockName>")), 1)
+        if line.split("=", 1)[1].strip() == '"Air"'}
+    step = (inner - lower) / 3
+    candidates = [label for label in rows("NumBlockLabels")
+                  if lower + 2 * step < math.hypot(*map(float, label[:2])) < inner
+                  and int(label[2]) in air_markers and int(label[4]) == 0]
+    if len(candidates) != 1:
+        raise ValueError("expected one unexcited Air label in the outer rotor collar")
+    air = candidates[0]
+    guide_nodes, guide_arcs, guide_labels = [], [], []
+    for j in (1, 2):
+        r = lower + step * j
+        base = len(nodes) + len(guide_nodes)
+        for i in range(10):
+            theta = math.radians(phase_deg + 36 * i)
+            guide_nodes.append(f"{r * math.cos(theta):.17g}\t{r * math.sin(theta):.17g}\t0\t0")
+            guide_arcs.append(
+                f"{base + i}\t{base + (i + 1) % 10}\t36\t{arc_degrees}\t0\t0\t0\t{arc_degrees}")
+        r = lower + step * (j - 0.5)
+        theta = math.radians(phase_deg + 3.1)
+        guide_labels.append("\t".join(
+            [f"{r * math.cos(theta):.17g}", f"{r * math.sin(theta):.17g}", *air[2:]]))
+    append("NumPoints", guide_nodes)
+    append("NumArcSegments", guide_arcs)
+    append("NumBlockLabels", guide_labels)
+    return "\n".join(lines) + "\n"
+
+
 if __name__ == "__main__":
     data = Path(__file__).resolve().parent / "data"
     parser = argparse.ArgumentParser(description=__doc__)
@@ -44,10 +107,16 @@ if __name__ == "__main__":
                         default=data / "radial_machine_sliding_g5_5.fem")
     parser.add_argument("--arc-degrees", type=float, default=0.125)
     parser.add_argument("--diameter-m", type=float, default=0.00075)
+    parser.add_argument("--rotor-air-guide-phase", type=float, default=None,
+                        help="add unmarked mesh guides to the conventional full rotor air collar")
     args = parser.parse_args()
     if not all(math.isfinite(x) and x > 0 for x in (args.arc_degrees, args.diameter_m)):
         parser.error("refinement caps must be finite and positive")
     if args.source.resolve() == args.target.resolve():
         parser.error("source and target must be different files")
-    args.target.write_text(refine(args.source.read_text().splitlines(),
-                                  args.arc_degrees, args.diameter_m), encoding="utf-8")
+    output = refine(args.source.read_text().splitlines(), args.arc_degrees, args.diameter_m)
+    if args.rotor_air_guide_phase is not None:
+        if not math.isfinite(args.rotor_air_guide_phase):
+            parser.error("rotor air guide phase must be finite")
+        output = guide_full_rotor_air(output.splitlines(), args.arc_degrees, args.rotor_air_guide_phase)
+    args.target.write_text(output, encoding="utf-8")
