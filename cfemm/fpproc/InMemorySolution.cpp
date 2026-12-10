@@ -1,6 +1,7 @@
 #include "fpproc.h"
 
 #include "CBlockLabel.h"
+#include "FSolverAnalysisBackend.h"
 #include "CCircuit.h"
 #include "fsolver.h"
 #include "linsolve/LinearSystemBackend.h"
@@ -24,10 +25,45 @@ bool FPProc::OpenDocument(const femm::FemmProblem &problem, const FSolver &solve
                                   nodalPotential.size());
 }
 
+bool FPProc::OpenNativeDocument(const femm::FemmProblem &problem,
+                                const femm::FSolverAnalysisBackend &backend)
+{
+    const auto geometry = backend.expandNativePostprocessingGeometry();
+    if (problem.problemType != femm::PLANAR || geometry->Frequency != 0. ||
+        static_cast<std::size_t>(geometry->NumCircPropsOrig) != problem.circproplist.size())
+        throw std::invalid_argument("invalid problem for native planar post-processing");
+    const auto &potentials = backend.solvedSystem().rhs();
+    if (!openDocumentPotentials(problem, *geometry, potentials.data(), potentials.size(), true))
+        return false;
+
+    // Restore original circuit membership and preserve the per-label drive
+    // (J or dVolts) copied from the expanded series member by OpenDocument.
+    // An instanced problem's input labels cannot be used for that mapping.
+    circproplist.clear();
+    for (std::size_t i = 0; i < problem.circproplist.size(); ++i) {
+        const auto *original = dynamic_cast<const femm::CMCircuit *>(problem.circproplist[i].get());
+        if (!original)
+            throw std::invalid_argument("native post-processing requires magnetic circuits");
+        circproplist.push_back(*original);
+        circproplist.back().Amps = geometry->circproplist.at(i).Amps;
+    }
+    for (std::size_t i = 0; i < blocklist.size(); ++i) {
+        const auto drive = geometry->labellist.at(i).InCircuit;
+        blocklist[i].InCircuit = -1;
+        if (drive < 0) continue;
+        const auto &circuit = geometry->circproplist.at(drive);
+        const int original = circuit.OrigCirc >= 0 ? circuit.OrigCirc : drive;
+        if (static_cast<std::size_t>(original) >= circproplist.size())
+            throw std::logic_error("native solved circuit cannot map to an original circuit");
+        blocklist[i].InCircuit = original;
+    }
+    return true;
+}
+
 bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
                                    const FSolver &solver,
                                    const double *nodalPotential,
-                                   std::size_t nodeCount)
+                                   std::size_t nodeCount, bool forceSolverLabels)
 {
     if (nodeCount != static_cast<std::size_t>(solver.NumNodes) ||
         (nodeCount && !nodalPotential))
@@ -66,7 +102,7 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
         if (label && !label->isHole())
             blocklist.push_back(*label);
     }
-    const bool useProblemDefinition = blocklist.size() == solver.labellist.size();
+    const bool useProblemDefinition = !forceSolverLabels && blocklist.size() == solver.labellist.size();
     if (!useProblemDefinition)
         blocklist = solver.labellist;
     nodeproplist = solver.nodeproplist;

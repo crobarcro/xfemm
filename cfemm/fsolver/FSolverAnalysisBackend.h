@@ -56,11 +56,10 @@ public:
     /**
      * Solve the current prepared problem through the native compressed path,
      * iterating a logical view instead of the imported materialised mesh.
-     * Returns false when the native path does not support the configured
-     * problem (nonlinear materials, functional magnetisation, non-planar
-     * coordinates, incremental previous solutions, or an unsupported AGE).
-     * On success nativeSystem() holds the result, indexed by logical global
-     * node rather than by the materialised Cuthill ordering.
+     * Supports planar magnetostatics including nonlinear materials, functional
+     * magnetisation and AGE boundaries. Non-planar, harmonic and previous-
+     * solution problems are not supported. On success nativeSystem() holds the
+     * result in the supplied node permutation (or logical order if omitted).
      */
     bool solveNative(const mesh::LogicalMeshView &view,
                      const std::vector<std::size_t> &instanceLabelBase,
@@ -74,6 +73,13 @@ public:
     int nativeBandwidth() const { return m_nativeBandwidth; }
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
     std::size_t nativeOrderingBuildCount() const { return m_nativeOrderingBuilds; }
+
+    /** Explicit compatibility adapter for the latest native session solve.
+     * Returns a temporary expanded geometry in solvedSystem() DOF order.
+     * Only a post-processing request creates this copy. It is not retained
+     * by the solver or AnalysisSession, and does not modify either topology.
+     */
+    std::unique_ptr<FSolver> expandNativePostprocessingGeometry() const;
 
     /** Native solved state used to construct an in-memory post-processor view. */
     const FSolver &solvedSolver() const;
@@ -93,6 +99,7 @@ private:
                    const PreparedAnalysis &);
     void positionAirGaps(const PreparedAnalysis &);
     bool m_captureStaticAssembly = false;
+    bool m_hasNativeSessionResult = false;
     StaticAssemblySnapshot m_assemblySnapshot;
     std::unique_ptr<FSolver> m_solver;
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;

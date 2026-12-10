@@ -141,7 +141,7 @@ struct PreparedAnalysis {
 struct CircuitPortResult {
     CircuitId id;
     CComplex current;
-    CComplex fluxLinkage;
+    CComplex fluxLinkage; ///< Placeholder in FSolverAnalysisBackend; use FPProc for linkage.
     std::optional<CComplex> terminalVoltage;
 };
 
@@ -156,7 +156,7 @@ struct RealNodalSolution {
 struct RealCircuitPortResult {
     CircuitId id;
     double current = 0;
-    double fluxLinkage = 0;
+    double fluxLinkage = 0; ///< Placeholder in FSolverAnalysisBackend; use FPProc for linkage.
     std::optional<double> terminalVoltage;
 };
 
