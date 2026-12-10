@@ -481,9 +481,13 @@ expanded mesh, with the materialized path retained as an oracle.
   - [ ] **G5.7b: asymmetric per-instance excitation.** Show measurable
     differences between identical slots under independent drives without
     introducing electromagnetic periodicity.
-  - [ ] **G5.8: independent full-ring comparison.** Compare physical
-    observables against a separately drawn and meshed conventional 360°
-    model, with consistent drives and mesh-sensitivity evidence.
+  - [ ] **G5.8: independent full-ring comparison.** The independently drawn
+    360° reference now meshes and converges at zero, balanced and asymmetric
+    excitation. Strict native/materialized comparisons pass, but the
+    [independent physical gates](https://github.com/crobarcro/xfemm/pull/89)
+    did not pass. Refinement reduced the air-gap field errors without
+    settling the point B/H and weighted-stress discrepancies. See the
+    fixture provenance for specific results and reproduction commands.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
     can be verified independently of the full G5 equivalence suite, which

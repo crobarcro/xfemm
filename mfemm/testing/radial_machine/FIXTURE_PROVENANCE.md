@@ -475,3 +475,36 @@ Both paths use the same caps but still draw and mesh independently.
 The test also checks the actual AGE interval counts rather than
 assuming that matched caps produce identical discretization. None
 of the above evidence warrants relaxing a failing physical tolerance.
+
+
+[Run 48624162936](https://github.com/crobarcro/xfemm/actions/runs/48624162936)
+completed all four states under both backends with converged independent
+solves and passing same-mesh comparisons, but the independent physical
+acceptance failed on both. The full-ring nonzero 2.5° cogging point
+gave −1.35307 N·m conventional and −1.33852 N·m tiled in default PETSc.
+At loaded 5°, however, the independent AGE torques differed by about
+0.0358 N·m, with opposite signs near zero. The independent slot change
+was measurable on both meshes: 3.309 mT conventional versus 3.249 mT
+tiled in the change of coil-region RMS B. This is a different observable
+from the peak vector change reported in G5.7b.
+
+The 0.25°/0.75 mm refinement matched the AGE rings at 1,440 intervals
+([run 48625409546](https://github.com/crobarcro/xfemm/actions/runs/48625409546)).
+For default PETSc it removed the loaded 5° AGE torque failure and
+reduced the worst gap B error from 0.139 to 0.115 T, and the worst RMS
+gap B error from 0.0160 to 0.0113 T. It did not meet the peak B/H
+limits. Weighted-stress force/torque disagreement did not converge
+monotonically and the zero-current coil RMS B comparison exceeded
+3% on this mesh level. The maximum independent per-material area
+difference was 5.27e-5 relative on the as-authored meshes and 3.97e-6
+after refinement, split by rotor and stator. There is no missing
+air, coil, magnet or steel volume of the size needed to explain the
+differences. The material curves, gap radii, depth and applied
+currents are checked directly.
+
+These data rule out a default-PETSc convergence failure as the
+cause of the missed physics gates, and they show that matching the
+AGE angle cap alone is insufficient. Disagreement in gap B/H is
+localized (RMS is an order of magnitude lower than the peak).
+These comparisons do not yet isolate the weighted-stress error
+near cancellation or justify a larger tolerance. G5.8 remains open.
