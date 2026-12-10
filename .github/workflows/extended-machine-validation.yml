@@ -8,17 +8,17 @@ on:
       suite:
         description: Full-ring validation suite
         type: choice
-        options: [zero-current, balanced, asymmetric, independent, independent-refined, independent-fine-cogging, independent-quality-control, independent-fine-full]
+        options: [zero-current, balanced, asymmetric, independent, independent-refined, independent-fine-cogging, independent-quality-control, independent-fine-full, age-relative]
         default: zero-current
   push:
-    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
+    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*", "validation/g-age-relative-*"]
 
 permissions:
   contents: read
 
 jobs:
   full-ring:
-    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
+    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g-age-relative-') && 'age-relative') || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -26,7 +26,7 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
-      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
+      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g-age-relative-') && 'age-relative') || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control') || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full') || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -61,6 +61,9 @@ jobs:
             -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc" \
             -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON "${fixture_args[@]}"
           cmake --build build --target native_machine_g5_5_test -j2
+          if [ "$VALIDATION_SUITE" = age-relative ]; then
+            cmake --build build --target tiled_model_airgap_test -j2
+          fi
       - name: Record build and runtime environment
         run: |
           git rev-parse HEAD
@@ -95,6 +98,7 @@ jobs:
             independent-fine-cogging) test_name=native_machine_g5_8_independent_fine_cogging ;;
             independent-quality-control) test_name=native_machine_g5_8_independent_quality_control ;;
             independent-fine-full) test_name=native_machine_g5_8_independent_fine_full ;;
+            age-relative) test_name=native_age_relative_angles ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \

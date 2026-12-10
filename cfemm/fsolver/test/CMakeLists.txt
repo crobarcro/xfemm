@@ -235,6 +235,10 @@ add_test(NAME native_machine_g5_7_compact_asymmetry COMMAND tiled_model_airgap_t
 set_tests_properties(native_machine_g5_7_compact_asymmetry
     PROPERTIES TIMEOUT 120 LABELS "magnetics;solver;instanced;native;AGE;G5.7")
 
+add_test(NAME native_age_relative_angles COMMAND tiled_model_airgap_test --relative-angles)
+set_tests_properties(native_age_relative_angles
+    PROPERTIES TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;R1")
+
 add_executable(native_static2d_test native_static2d_test.cpp)
 target_link_libraries(native_static2d_test PRIVATE native_equivalence)
 add_test(NAME native_static2d COMMAND native_static2d_test)

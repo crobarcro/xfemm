@@ -728,6 +728,138 @@ void addConventionalAuxiliaryCircuit(FemmProblem &problem, const tiled::TiledMod
     check(found == 2, "could not identify both sides of independent slot-0 winding");
 }
 
+// Diagnostic only. Compare virtual work of the drawn magnetostatic
+// model at zero free current. FPProc's stored block energy includes
+// the permanent-magnet coercivity offset. Add the AGE annulus energy;
+// it is already integrated over the full ring, unlike the block integral.
+void probeVirtualWork(const std::string &path, bool refined, double midpoint)
+{
+    std::cout << std::setprecision(16);
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> diagnostics;
+    check(tiled::loadTiledModelJson(readFile(path), model, diagnostics), "cannot read tiled fixture");
+    if (refined)
+        refineCoggingTileMesh(model, 30.);
+    sectorise(model, 6);
+    fmesher::TangleMesherBackend meshBackend;
+    auto mesh = fmesher::meshTiledModel(model, meshBackend);
+    check(mesh.ok, "could not mesh the tile pair");
+    auto solver = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(sessionProblem(model)), solver);
+    session.setInstancedMesh(std::move(mesh.instanced));
+    session.synchronize();
+    const auto &modelProblem = session.model().problem();
+    const auto gap = airGapName(model);
+    const auto sectorMesh = session.mesh();
+    const double arc = sectorMesh->airGaps.at(0).totalArcLengthDegrees;
+    std::cout << "case=" << (refined ? "refined" : "as-authored") << " nodes=" << sectorMesh->nodes.size()
+        << " AGE_intervals=" << sectorMesh->airGaps.at(0).totalArcElements << std::endl;
+    const auto solve = [&](double angle, bool stress) {
+        session.setAirGapAngle(session.model().airGap(gap), angle, 0.);
+        const auto trial = session.solve();
+        const auto &geometry = solver->solvedSolver();
+        FPProc post;
+        xfemm_test::prepareCircuitPostprocessor(post, modelProblem, geometry, geometry,
+            trial.real->nodal.magneticVectorPotential);
+        for (auto &label : post.blocklist) label.IsSelected = true;
+        const auto blockEnergy = post.BlockIntegral(2).re;
+        CComplex gapEnergy;
+        double torque = 0.;
+        check(post.gapDCTorqueIntegral(gap, torque) == FPProcError::NoError &&
+              post.gapTimeAvgStoredEnergyIntegral(gap, gapEnergy) == FPProcError::NoError,
+              "could not compute physical AGE energy and torque");
+        const auto scale = 360. / arc;
+        const auto fullEnergy = scale * blockEnergy + gapEnergy.re;
+        double weightedStress = 0.;
+        if (stress) {
+            const auto rotorEnd = model.tiles[0].geometry.labels.size();
+            for (std::size_t i = 0; i < post.blocklist.size(); ++i)
+                post.blocklist[i].IsSelected = i < rotorEnd &&
+                    (post.blocklist[i].BlockType == 1 || post.blocklist[i].BlockType == 2);
+            check(post.MakeMask(), "could not compute weighted stress");
+            weightedStress = scale * post.BlockIntegral(22).re;
+        }
+        std::cout << "R2 angle=" << angle << " W_blocks_full_J=" << scale * blockEnergy
+                  << " W_AGE_full_J=" << gapEnergy.re << " AGE_torque_Nm=" << torque;
+        if (stress) std::cout << " weighted_stress_full_Nm=" << weightedStress;
+        std::cout << std::endl;
+        return fullEnergy;
+    };
+    solve(midpoint, true);
+    for (double degreeStep : {0.25, 0.125, 0.0625}) {
+        const auto left = solve(midpoint - degreeStep, false);
+        const auto right = solve(midpoint + degreeStep, false);
+        // At fixed zero Winding I, the potential-energy derivative
+        // is negative torque. FPProc energy includes the PM Hc offset.
+        const auto torque = (left - right) / (2. * degreeStep * std::acos(-1.) / 180.);
+        std::cout << "R2 delta_deg=" << degreeStep << " negative_dW_dtheta_Nm=" << torque << std::endl;
+    }
+}
+
+// The FEMM contour is not an independent torque reference until it is
+// insensitive to angular sampling, radial location, and mesh refinement.
+void probeRedrawContour(const std::string &path, int refinement)
+{
+    auto problem = readConventional(path);
+    if (refinement > 0) {
+        const double arcCap = refinement == 1 ? 0.05 : 0.025;
+        const double radiusCap = refinement == 1 ? 0.000125 : 0.0000875;
+        // A titled problem is otherwise re-read from the unchanged .fem.
+        problem->pathName.clear();
+        for (auto &arc : problem->arclist) {
+            const auto &node = problem->nodelist.at(arc->n0);
+            const auto radius = std::hypot(node->x, node->y);
+            if (0.049 < radius && radius < 0.061)
+                arc->MaxSideLength = std::min(arc->MaxSideLength, arcCap);
+        }
+        const auto maxArea = std::acos(-1.) * radiusCap * radiusCap;
+        for (auto &label : problem->labellist) {
+            const auto radius = std::hypot(label->x, label->y);
+            if (!label->isHole() && 0.048 < radius && radius < 0.060)
+                label->MaxArea = label->MaxArea > 0. ? std::min(label->MaxArea, maxArea) : maxArea;
+        }
+    }
+    const auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(std::move(problem)),
+        std::make_shared<fmesher::TangleMesherBackend>(), backend);
+    const auto mesh = session.ensureMesh();
+    std::cout << "redraw refinement=" << refinement << " nodes=" << mesh->nodes.size() << std::endl;
+    const auto trial = session.solve();
+    FPProc post;
+    const auto &geometry = backend->solvedSolver();
+    xfemm_test::prepareCircuitPostprocessor(post, session.model().problem(), geometry,
+                                         geometry, trial.real->nodal.magneticVectorPotential);
+    for (auto &label : post.blocklist) {
+        const auto r = std::hypot(label.x, label.y);
+        const auto &material = post.blockproplist.at(label.BlockType);
+        label.IsSelected = r < 0.0565 && (material.H_c != 0. || material.BHpoints > 0);
+    }
+    check(post.MakeMask(), "redraw rotor mask failed");
+    std::cout << "redraw full-scale weighted_stress=" << 6. * post.BlockIntegral(22).re << std::endl;
+    const double pi = std::acos(-1.);
+    const double mu0 = 4. * pi * 1e-7;
+    for (bool smooth : {false, true}) {
+        post.Smooth = smooth;
+        for (double radius : {0.0569, 0.0572, 0.0575, 0.0578, 0.0581}) {
+            for (int count : {960, 3840}) {
+                double avg = 0.;
+                for (int i = 0; i < count; ++i) {
+                    const double t = (i + 0.5) * (pi / 3.) / count;
+                    CMPointVals p;
+                    check(post.GetPointValues(radius * std::cos(t), radius * std::sin(t), p),
+                          "invalid redraw contour point");
+                    const auto r = std::cos(t) * p.B1.re + std::sin(t) * p.B2.re;
+                    const auto tang = -std::sin(t) * p.B1.re + std::cos(t) * p.B2.re;
+                    avg += r * tang / count;
+                }
+                std::cout << "redraw smooth=" << smooth << " radius_m=" << radius << " angular_samples="
+                    << count << " contour_torque_Nm=" << 2. * pi * radius * radius * post.Depth * avg / mu0
+                    << std::endl;
+            }
+        }
+    }
+}
+
 // Issue #81: reproduce the original 1-degree, zero-current tiled sector,
 // with NO independent-mesh torque gate or in-memory refinement. Keep the
 // original 0 -> 5 -> 15 degree sequence; --single provides a cold 5 degree
@@ -1646,6 +1778,25 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (argc >= 3 && (std::string(argv[2]) == "--virtual-work" ||
+                      std::string(argv[2]) == "--redraw-contour")) {
+        try {
+            const bool virtualWork = std::string(argv[2]) == "--virtual-work";
+            check(argc <= (virtualWork ? 5 : 4), "too many R2 diagnostic arguments");
+            const auto level = argc >= 4 ? std::string(argv[3]) : "";
+            const bool refined = level == "--refined";
+            const bool finest = !virtualWork && level == "--finest";
+            check(argc < 4 || refined || finest, "expected a supported refinement mode");
+            const auto center = argc == 5 ? std::stod(argv[4]) : 2.5;
+            check(std::isfinite(center), "invalid virtual-work center angle");
+            if (virtualWork) probeVirtualWork(argv[1], refined, center);
+            else probeRedrawContour(argv[1], finest ? 2 : (refined ? 1 : 0));
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "R2 diagnostic failed: " << e.what() << "\n";
             return 1;
         }
     }
