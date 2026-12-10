@@ -15,6 +15,8 @@ namespace xfemm_test {
 struct ForceTorqueOptions {
     CircuitEnergyOptions baseline;
     std::vector<std::size_t> selectedLabels;
+    // If nonempty, select these coil labels for Lorentz integrals only.
+    std::vector<std::size_t> lorentzLabels;
     bool compareLorentz = false;         // FPProc BlockIntegral(11, 12, 15)
     bool compareWeightedStress = false;  // FPProc BlockIntegral(18, 19, 22)
     std::string airGapBoundary;         // FPProc gapDCTorqueIntegral

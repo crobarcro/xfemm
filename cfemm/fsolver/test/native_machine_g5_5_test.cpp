@@ -22,6 +22,7 @@
 #include "CBoundaryProp.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -181,7 +182,8 @@ std::vector<std::size_t> indicesForBlock(const AnalysisSession &session, int blo
 double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
                        const FSolver &nativeDrive,
                        const TrialSolution &reference, const TrialSolution &native,
-                       double coordinateTolerance, double *rmsError = nullptr)
+                       double coordinateTolerance, double *rmsError = nullptr,
+                       std::vector<CComplex> *steelB = nullptr)
 {
     check(reference.real && native.real, "missing real machine trial field");
     std::vector<std::size_t> nativeToReference;
@@ -210,6 +212,8 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
     for (std::size_t i = 0; i < referencePost.meshelem.size(); ++i) {
         const auto &r = referencePost.meshelem[i];
         const auto &n = nativePost.meshelem[i];
+        if (steelB && referencePost.blockproplist.at(r.blk).BHpoints > 0)
+            steelB->emplace_back(r.B1.re, r.B2.re);
         check(std::isfinite(r.magdir) && std::isfinite(n.magdir) &&
               std::abs(r.magdir - n.magdir) < 1e-9,
               "machine Lua magnetisation orientation differs at element " +
@@ -620,6 +624,49 @@ void runCoarseReproducer(const std::string &path, bool onePosition,
           "issue #81: missing or extra independent solves");
 }
 
+// The winding table assigns these *phase* currents to the two signed
+// sides per slot. See FIXTURE_PROVENANCE.md for the pack and wire scales.
+struct MachineState {
+    double angle, ia, ib, ic;
+};
+
+MachineState balancedState(double mechanicalDegrees, double peakAmperes,
+                           double electricalPhaseDegrees = 0.)
+{
+    const auto phase = electricalPhaseDegrees * std::acos(-1.) / 180.;
+    const auto offset = 2. * std::acos(-1.) / 3.;
+    return {mechanicalDegrees, peakAmperes * std::cos(phase),
+            peakAmperes * std::cos(phase - offset), peakAmperes * std::cos(phase + offset)};
+}
+
+// Compare the response at fixed geometry to the linear superposition
+// prediction B(0) + ratio * (B(load) - B(0)). A large localized peak on a
+// single triangle does not establish saturation; check the RMS change
+// across the nonlinear steel, too. No mesh-to-mesh association is needed.
+void checkSaturation(const std::vector<CComplex> &zero, const std::vector<CComplex> &loaded,
+                     const std::vector<CComplex> &high, double ratio)
+{
+    check(!zero.empty() && zero.size() == loaded.size() && zero.size() == high.size(),
+          "balanced sweep has no matched nonlinear steel elements");
+    double sumSquaredLinearError = 0., sumSquaredResponse = 0.;
+    for (std::size_t i = 0; i < zero.size(); ++i) {
+        const auto linearResponse = ratio * (loaded[i] - zero[i]);
+        const auto highResponse = high[i] - zero[i];
+        const auto error = abs(highResponse - linearResponse);
+        const auto response = abs(highResponse);
+        sumSquaredLinearError += error * error;
+        sumSquaredResponse += response * response;
+    }
+    const auto rmsError = std::sqrt(sumSquaredLinearError / zero.size());
+    const auto rmsResponse = std::sqrt(sumSquaredResponse / zero.size());
+    std::cout << "G5.7 steel_elements=" << zero.size()
+              << " high_current_rms_delta_B_T=" << rmsResponse
+              << " rms_nonlinear_departure_T=" << rmsError << std::endl;
+    check(std::isfinite(rmsError) && std::isfinite(rmsResponse) &&
+          rmsResponse > 1e-3 && rmsError > 1e-4 && rmsError > 0.01 * rmsResponse,
+          "high-current test did not demonstrate a meaningful nonlinear steel response");
+}
+
 struct FiveDegreeResult {
     TrialSolution materialized, native;
     xfemm_test::ForceTorqueResult measurements;
@@ -693,7 +740,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
     check(model.circuitProps.size() == 3, "expected three machine phase circuits");
     check(!qualification || (full && !excited && originalPath.empty()),
           "G5.6 requires the full zero-current machine, without the sector .fem");
-    auto conventional = qualification ? nullptr : readConventional(originalPath);
+    check(!excited || originalPath.empty(),
+          "use --excited without a sector .fem; it cannot serve as the loaded reference");
+    auto conventional = (qualification || excited) ? nullptr : readConventional(originalPath);
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
     // Same deterministic 60-degree reduction as instanced_solver_benchmark.
@@ -809,31 +858,51 @@ void runMachine(const std::string &path, const std::string &originalPath,
           "machine fixture lost permanent magnets, rotor iron or phase coils");
     const std::string gap = airGapName(model);
 
-    struct State { double angle; double ia, ib, ic; };
-    // The pinned RNFoundry cogging fixture uses zero currents, as do its
-    // independently generated redraw/sliding reference fields. Keep that
-    // fixture-faithful sweep as the *mandatory* PETSc/legacy parity test.
-    // --excited is a separate diagnostic: current-driven nonlinear solves
-    // on this specific machine currently do not converge under PETSc.
-    const std::vector<State> states = onePosition ?
-        std::vector<State>{{5., 0., 0., 0.}} :
-        excited ? std::vector<State>{{0., 0., 0., 0.},
-                                      {5., 1.25, -0.625, -0.625},
-                                      {15., -1.25, 0.625, 0.625}} :
-        full ? std::vector<State>{{0., 0., 0., 0.},
-                                   {5., 0., 0., 0.},
-                                   {15., 0., 0., 0.}} :
-               std::vector<State>{{0., 0., 0., 0.},
-                                  {2.5, 0., 0., 0.},
-                                  {5., 0., 0., 0.},
-                                  {15., 0., 0., 0.}};
+    constexpr double loadPeak = 1.25;
+    constexpr double stressPeak = 5.;
+    const std::vector<MachineState> states = excited ?
+        (onePosition ? std::vector<MachineState>{balancedState(5., loadPeak)} :
+         std::vector<MachineState>{balancedState(5., 0.), balancedState(5., 0.125),
+                                   balancedState(5., loadPeak), balancedState(5., stressPeak),
+                                   balancedState(12.5, -loadPeak, 90.)}) :
+        onePosition ? std::vector<MachineState>{{5., 0., 0., 0.}} :
+        full ? std::vector<MachineState>{{0., 0., 0., 0.},
+                                         {5., 0., 0., 0.}, {15., 0., 0., 0.}} :
+               std::vector<MachineState>{{0., 0., 0., 0.}, {2.5, 0., 0., 0.},
+                                         {5., 0., 0., 0.}, {15., 0., 0., 0.}};
+    std::vector<CComplex> zeroSteel, loadedSteel;
+    if (excited) {
+        std::vector<int> netTurns(3, 0);
+        for (const auto index : coils) {
+            const auto &label = fixture.reference.prepared().labels[index];
+            const auto &native = fixture.native.prepared().labels[index];
+            check(label.InCircuit >= 0 && label.InCircuit < 3 && std::abs(label.Turns) == 200 &&
+                  label.InCircuit == native.InCircuit && label.Turns == native.Turns,
+                  "machine winding lost its circuit assignment or signed turns");
+            netTurns[label.InCircuit] += label.Turns;
+        }
+        check(netTurns == std::vector<int>{0, 0, 0}, "phase winding does not close");
+        check(coils.size() == 2 * model.tiles[1].repeat.count,
+              "machine needs both driven coil sides in every slot");
+    }
 
     double maximumTorque = 0.;
     double maximumFlux = 0.;
     std::size_t solvedElements = 0;
     for (std::size_t position = 0; position < states.size(); ++position) {
         const auto &state = states[position];
-        currents(fixture, {state.ia, state.ib, state.ic});
+        const std::vector<double> requestedAmperes{state.ia, state.ib, state.ic};
+        const bool driven = std::any_of(requestedAmperes.begin(), requestedAmperes.end(),
+                                        [](double amps) { return std::abs(amps) > 1e-9; });
+        if (excited) {
+            check(std::abs(state.ia + state.ib + state.ic) < 1e-12,
+                  "G5.7 balanced currents do not sum to zero");
+            std::cout << "G5.7 START mode=" << (full ? "full" : "sector")
+                      << " angle_deg=" << state.angle
+                      << " currents_A=(" << state.ia << "," << state.ib << "," << state.ic
+                      << ")" << std::endl;
+        }
+        currents(fixture, requestedAmperes);
         fixture.reference.setAirGapAngle(
             fixture.reference.model().airGap(gap), state.angle, 0.);
         fixture.native.setAirGapAngle(
@@ -861,7 +930,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
         // The fixture deliberately uses Lua magnetisation directions theta and
         // theta+180. G5.2's constitutive-H comparator currently rejects these
         // rather than evaluating Lua. B and all other physical checks remain ON.
-        options.baseline.field.logSolves = qualification != nullptr;
+        options.baseline.field.logSolves = qualification || excited;
         options.baseline.field.compareH = false;
         options.baseline.field.nodal.absoluteTolerance = 1e-5;
         options.baseline.field.nodal.relativeTolerance = 1e-5;
@@ -875,17 +944,15 @@ void runMachine(const std::string &path, const std::string &originalPath,
         options.baseline.energyRelativeTolerance = 1e-4;
         options.relativeTorqueTolerance = 5e-3;
         options.absoluteTorqueTolerance = 1e-5;
-        // Each physical load is tested on the correct kind of region.
-        // The full-machine test also exercises the rotor's independent mask.
-        if (!excited || position == 0) {
-            // Magnet-only cogging: rotor Henrotte force/torque at *every*
-            // position, in addition to the AGE torque.
-            options.compareWeightedStress = true;
-            options.selectedLabels = rotor;
-        } else {
-            // Current-driven diagnostic: choose actual stator coil regions.
+        // Evaluate weighted stress on the rotor and Lorentz separately on
+        // the winding; both observations use the same solved field per path.
+        options.compareWeightedStress = true;
+        options.selectedLabels = rotor;
+        if (driven) {
             options.compareLorentz = true;
-            options.selectedLabels = coils;
+            options.lorentzLabels = coils;
+            options.requireNonzeroLorentz = true;
+            options.minimumForceSignal = 1e-7;
         }
 
         if (qualification)
@@ -932,16 +999,28 @@ void runMachine(const std::string &path, const std::string &originalPath,
         }
         // Complement generic G5.2 B with element H evaluated using the
         // actual Lua magnetisation and constitutive laws.
+        const bool recordSteel = excited && !onePosition && (position == 0 || position == 2 || position == 3);
+        std::vector<CComplex> steelB;
         double rmsHError = 0.;
         const double maximumHError = compareMachineH(
             fixture.reference.model().problem(), fixture.referenceBackend->solvedSolver(),
             fixture.nativeBackend->solvedSolver(), referenceTrial, nativeTrial,
-            options.baseline.field.nodal.coordinateTolerance, &rmsHError);
+            options.baseline.field.nodal.coordinateTolerance, &rmsHError,
+            recordSteel ? &steelB : nullptr);
+        if (excited && !onePosition) {
+            if (position == 0) zeroSteel = std::move(steelB);
+            if (position == 2) loadedSteel = std::move(steelB);
+            if (position == 3) checkSaturation(zeroSteel, loadedSteel, steelB, stressPeak / loadPeak);
+        }
         solvedElements = field.comparedElements;
         check(result.baseline.reference.circuits.size() == 3,
               "not all original three phase windings compared");
-        for (const auto &circuit : result.baseline.reference.circuits)
+        for (std::size_t phase = 0; phase < requestedAmperes.size(); ++phase) {
+            const auto &circuit = result.baseline.reference.circuits[phase];
+            check(std::abs(circuit.current - requestedAmperes[phase]) < 1e-12,
+                  "solved machine circuit did not carry requested phase current");
             maximumFlux = std::max(maximumFlux, std::abs(circuit.fluxLinkage));
+        }
         maximumTorque = std::max(maximumTorque, std::abs(result.reference.airGapTorque));
         check(fixture.native.materializationCount() == 0,
               "G5.5 native path unexpectedly allocated expanded SolverMesh");
@@ -1055,24 +1134,44 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc < 3 || argc > 6) {
-        std::cerr << "usage: native_machine_g5_5_test tiled_machine.json original_sliding.fem [--full] [--single] [--excited]\n"
+    if (argc >= 3 && std::string(argv[2]) == "--excited") {
+        bool full = false, single = false;
+        for (int i = 3; i < argc; ++i) {
+            const std::string arg(argv[i]);
+            if (arg == "--full" && !full) full = true;
+            else if (arg == "--single" && !single) single = true;
+            else {
+                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single]\n";
+                return 2;
+            }
+        }
+        try {
+            runMachine(argv[1], {}, full, single, true);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "G5.7 FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (argc < 3 || argc > 5) {
+        std::cerr << "usage: native_machine_g5_5_test tiled_machine.json original_sliding.fem [--full] [--single]\n"
+                  << "       native_machine_g5_5_test tiled.json --excited [--full] [--single]\n"
                   << "       native_machine_g5_5_test tiled_machine.json --qualify-full\n";
         return 2;
     }
-    bool full = false, single = false, excited = false;
+    bool full = false, single = false;
     for (int i = 3; i < argc; ++i) {
         const std::string arg(argv[i]);
         if (arg == "--full") full = true;
         else if (arg == "--single") single = true;
-        else if (arg == "--excited") excited = true;
+
         else {
             std::cerr << "invalid G5.5 option: " << arg << "\n";
             return 2;
         }
     }
     try {
-        runMachine(argv[1], argv[2], full, single, excited);
+        runMachine(argv[1], argv[2], full, single, false);
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "G5.5 FAILED: " << e.what() << "\n";

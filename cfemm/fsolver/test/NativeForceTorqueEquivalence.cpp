@@ -36,8 +36,8 @@ void validate(const ForceTorqueOptions &options)
     if (!options.compareLorentz && !options.compareWeightedStress &&
         options.airGapBoundary.empty())
         throw std::invalid_argument("G5.4 requires at least one physical force/torque observable");
-    if ((options.compareLorentz || options.compareWeightedStress) &&
-        options.selectedLabels.empty())
+    if ((options.compareWeightedStress && options.selectedLabels.empty()) ||
+        (options.compareLorentz && options.selectedLabels.empty() && options.lorentzLabels.empty()))
         throw std::invalid_argument("G5.4 selected force/torque blocks cannot be empty");
     if (options.requireNonzeroLorentz && !options.compareLorentz)
         throw std::invalid_argument("G5.4 nontrivial Lorentz check not enabled");
@@ -105,24 +105,26 @@ ForceTorqueObservations measureForceTorque(
                                 driveState, potentials);
     // FPProc::OpenDocument may mark some labels as selected on import.
     // Always select exactly the requested physical regions for both paths.
-    for (auto &label : postprocessor.blocklist)
-        label.IsSelected = false;
-    std::vector<bool> seen(postprocessor.blocklist.size(), false);
-    for (std::size_t index : options.selectedLabels) {
-        if (index >= seen.size() || seen[index])
-            throw std::invalid_argument("invalid or duplicate G5.4 selected label " +
-                                        std::to_string(index));
-        seen[index] = true;
-        postprocessor.blocklist[index].IsSelected = true;
-    }
+    const auto select = [&](const std::vector<std::size_t> &indices) {
+        for (auto &label : postprocessor.blocklist)
+            label.IsSelected = false;
+        for (std::size_t index : indices) {
+            if (index >= postprocessor.blocklist.size() || postprocessor.blocklist[index].IsSelected)
+                throw std::invalid_argument("invalid or duplicate G5.4 selected label " +
+                                            std::to_string(index));
+            postprocessor.blocklist[index].IsSelected = true;
+        }
+    };
 
     ForceTorqueObservations result;
     if (options.compareLorentz) {
+        select(options.lorentzLabels.empty() ? options.selectedLabels : options.lorentzLabels);
         result.lorentzFx = finiteReal(postprocessor.BlockIntegral(11), "Lorentz Fx");
         result.lorentzFy = finiteReal(postprocessor.BlockIntegral(12), "Lorentz Fy");
         result.lorentzTorque = finiteReal(postprocessor.BlockIntegral(15), "Lorentz torque");
     }
     if (options.compareWeightedStress) {
+        select(options.selectedLabels);
         // FEMM weighted-stress tensor integrals require a separately solved
         // scalar mask; without MakeMask a test can silently report zero.
         if (!postprocessor.MakeMask() || !postprocessor.bHasMask)
