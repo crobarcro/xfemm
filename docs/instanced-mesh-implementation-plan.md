@@ -425,8 +425,9 @@ The separate rotor and stator refinements identified a mesh-sensitive
 default stress mask and a stator-side peak field error. Combining a
 graded current-free rotor air collar and matched stator-air refinement
 passed all four states on two independent redraw meshes under default
-PETSc. The registered full-ring test still needs its equivalent legacy
-pass. The independent physical and materialized same-mesh gates remain
+PETSc. A third mesh with tighter sizes but no guide edges also passed.
+The registered full-ring test still needs its equivalent legacy pass.
+The independent physical and materialized same-mesh gates remain
 separate. See the fixture provenance for exact profiles and results.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
@@ -437,7 +438,7 @@ The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
 expands geometry only when explicitly opening FPProc, and the corrected
 [standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
 solves without that adapter or expanded native topology. An
-[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48641793605)
+[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48646634339)
 of the seven review branches passed all seven ordinary jobs, including
 Triangle, Tangle, PETSc, the original issue #81 regressions, sanitizers,
 Python, GNU Octave and MATLAB. Each PR remains subject to maintainer

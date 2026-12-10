@@ -783,3 +783,14 @@ by 0.0696 mT against a 0.1995 mT limit. The AGE force changed by
 These checks confirm that the passing force and field results did not
 depend on the original guide position or on a vanishing loaded signal.
 The runtime was 1,429 s and the complete test process peaked at 2.09 GiB.
+
+The [combined size-only control](https://github.com/crobarcro/xfemm/actions/runs/48643613868)
+added no mesh guide edges. It tightened the conventional rotor-side
+air size to 100 µm and both stator-side air sizes to 125 µm. The full
+four-state PETSc check passed on 249,405 conventional nodes and
+492,081 elements. Peak point B, weighted-stress force and direct AGE
+force errors were 0.01646 T, 0.08598 N and 0.04526 N. The differential
+slot-field error was 0.0697 mT, and the induced AGE force change was
+0.1481 N conventional versus 0.1438 N tiled. This confirms the
+three-path comparison without the guide interfaces, in addition to
+the two more compact graded reference meshes.

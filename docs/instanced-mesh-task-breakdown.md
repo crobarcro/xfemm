@@ -491,9 +491,10 @@ expanded mesh, with the materialized path retained as an oracle.
     excitation. Strict native/materialized comparisons pass, but the
     [independent physical gates](https://github.com/crobarcro/xfemm/pull/89)
     initially did not pass. A graded rotor air collar and matched stator
-    air caps passed all four states on two independent meshes under
-    default PETSc without changing the original gates. Full close-out
-    still needs legacy confirmation and the registered release run.
+    air caps passed all four states on two independently graded meshes
+    under default PETSc without changing the original gates. The size-only
+    control without guide edges also passed. Full close-out still needs
+    legacy confirmation and the registered release run.
     See fixture provenance for the successful and unsuccessful controls.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
