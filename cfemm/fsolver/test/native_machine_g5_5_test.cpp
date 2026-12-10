@@ -22,7 +22,9 @@
 #include "CBoundaryProp.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <iomanip>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -179,7 +181,7 @@ std::vector<std::size_t> indicesForBlock(const AnalysisSession &session, int blo
 double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
                        const FSolver &nativeDrive,
                        const TrialSolution &reference, const TrialSolution &native,
-                       double coordinateTolerance)
+                       double coordinateTolerance, double *rmsError = nullptr)
 {
     check(reference.real && native.real, "missing real machine trial field");
     std::vector<std::size_t> nativeToReference;
@@ -204,7 +206,7 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
           referencePost.meshelem.size() == nativePost.meshelem.size(),
           "machine postprocessed H element counts differ");
 
-    double maxError = 0., referenceScale = 0.;
+    double maxError = 0., sumSquaredError = 0., referenceScale = 0.;
     for (std::size_t i = 0; i < referencePost.meshelem.size(); ++i) {
         const auto &r = referencePost.meshelem[i];
         const auto &n = nativePost.meshelem[i];
@@ -224,9 +226,9 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
               std::to_string(i));
         referenceScale = std::max(referenceScale,
                                   std::hypot(hxReference, hyReference));
-        maxError = std::max(maxError,
-                            std::hypot(hxNative - hxReference,
-                                       hyNative - hyReference));
+        const double error = std::hypot(hxNative - hxReference, hyNative - hyReference);
+        maxError = std::max(maxError, error);
+        sumSquaredError += error * error;
     }
     check(referenceScale > 1., "machine H oracle produced only trivial values");
     const double allowed = 1. + 1e-4 * referenceScale;
@@ -234,6 +236,7 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
           "machine postprocessed H disagreement: error=" + std::to_string(maxError) +
           " limit=" + std::to_string(allowed) +
           " scale=" + std::to_string(referenceScale));
+    if (rmsError) *rmsError = std::sqrt(sumSquaredError / referencePost.meshelem.size());
     return maxError;
 }
 
@@ -617,8 +620,69 @@ void runCoarseReproducer(const std::string &path, bool onePosition,
           "issue #81: missing or extra independent solves");
 }
 
+struct FiveDegreeResult {
+    TrialSolution materialized, native;
+    xfemm_test::ForceTorqueResult measurements;
+};
+
+void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
+                      const xfemm_test::CircuitEnergyMeasurements &reusedCircuit,
+                      const xfemm_test::CircuitEnergyMeasurements &coldCircuit,
+                      const xfemm_test::ForceTorqueObservations &reusedLoad,
+                      const xfemm_test::ForceTorqueObservations &coldLoad,
+                      const xfemm_test::ForceTorqueOptions &options, const char *path)
+{
+    check(reused.real && cold.real, "missing 5-degree comparison");
+    // A fresh session must order the same topology deterministically. Allow a
+    // constant gauge offset in the A comparison, as it does not affect B/H.
+    check(reused.real->nodal.x == cold.real->nodal.x &&
+          reused.real->nodal.y == cold.real->nodal.y,
+          "cold and reused sessions disagree on ordered coordinates");
+    auto nodal = xfemm_test::EquivalenceOptions{};
+    nodal.removeGaugeOffset = true;
+    const auto field = xfemm_test::compareNodalSolutions(reused, cold, nodal);
+    check(field.passed, std::string(path) + " cold/reused nodal A: " + field.message);
+
+    const auto compare = [path](const char *name, double a, double b, double abs, double rel) {
+        const auto delta = std::abs(a - b);
+        check(std::isfinite(delta) && delta <= abs + rel * std::max(std::abs(a), std::abs(b)),
+              std::string(path) + " cold/reused disagreement in " + name);
+        return delta;
+    };
+    const auto &energyOptions = options.baseline;
+    check(reusedCircuit.circuits.size() == coldCircuit.circuits.size(),
+          "cold/reused circuit count differs");
+    double maxFlux = 0.;
+    for (std::size_t i = 0; i < reusedCircuit.circuits.size(); ++i) {
+        const auto &a = reusedCircuit.circuits[i];
+        const auto &b = coldCircuit.circuits[i];
+        check(a.current == b.current, "cold/reused excitation differs");
+        maxFlux = std::max(maxFlux, compare("circuit linkage", a.fluxLinkage, b.fluxLinkage,
+                  energyOptions.fluxAbsoluteTolerance, energyOptions.fluxRelativeTolerance));
+    }
+    const auto energy = compare("energy", reusedCircuit.energy, coldCircuit.energy,
+                               energyOptions.energyAbsoluteTolerance, energyOptions.energyRelativeTolerance);
+    const auto coenergy = compare("coenergy", reusedCircuit.coenergy, coldCircuit.coenergy,
+                                 energyOptions.energyAbsoluteTolerance, energyOptions.energyRelativeTolerance);
+    const auto fx = compare("stress Fx", reusedLoad.stressFx, coldLoad.stressFx,
+                           options.absoluteForceTolerance, options.relativeForceTolerance);
+    const auto fy = compare("stress Fy", reusedLoad.stressFy, coldLoad.stressFy,
+                           options.absoluteForceTolerance, options.relativeForceTolerance);
+    const auto torque = compare("stress torque", reusedLoad.stressTorque, coldLoad.stressTorque,
+                                options.absoluteTorqueTolerance, options.relativeTorqueTolerance);
+    const auto age = compare("AGE torque", reusedLoad.airGapTorque, coldLoad.airGapTorque,
+                             options.absoluteTorqueTolerance, options.relativeTorqueTolerance);
+    std::cout << "G5.6 cold/reused angle_deg=5 path=" << path
+              << " A_max_delta=" << field.maxAbsoluteError << " A_rms_delta=" << field.rmsError
+              << " gauge_offset=" << field.appliedGaugeOffset << " max_flux_delta_Wb=" << maxFlux
+              << " energy_delta_J=" << energy << " coenergy_delta_J=" << coenergy
+              << " max_force_delta_N=" << std::max(fx, fy) << " stress_torque_delta_Nm=" << torque
+              << " AGE_torque_delta_Nm=" << age << std::endl;
+}
+
 void runMachine(const std::string &path, const std::string &originalPath,
-                bool full, bool onePosition, bool excited)
+                bool full, bool onePosition, bool excited,
+                FiveDegreeResult *qualification = nullptr)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -627,7 +691,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
           (diagnostics.empty() ? std::string() : ": " + diagnostics.front().message));
     check(model.tiles.size() == 2, "expected rotor and stator machine tiles");
     check(model.circuitProps.size() == 3, "expected three machine phase circuits");
-    auto conventional = readConventional(originalPath);
+    check(!qualification || (full && !excited && originalPath.empty()),
+          "G5.6 requires the full zero-current machine, without the sector .fem");
+    auto conventional = qualification ? nullptr : readConventional(originalPath);
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
     // Same deterministic 60-degree reduction as instanced_solver_benchmark.
@@ -637,6 +703,11 @@ void runMachine(const std::string &path, const std::string &originalPath,
           (validation.diagnostics.empty() ? std::string() :
            ": " + validation.diagnostics.front().message));
 
+    using Clock = std::chrono::steady_clock;
+    const auto elapsed = [](Clock::time_point start) {
+        return std::chrono::duration<double>(Clock::now() - start).count();
+    };
+    const auto meshStart = Clock::now();
     fmesher::TangleMesherBackend mesher;
     auto meshed = fmesher::meshTiledModel(model, mesher);
     check(meshed.ok, "machine tiling/meshing failed" +
@@ -648,27 +719,37 @@ void runMachine(const std::string &path, const std::string &originalPath,
     check(meshed.instanced.instances.size() == expectedInstances,
           "machine template instance count differs");
 
+    const auto meshSeconds = elapsed(meshStart);
     Machine fixture(model, std::move(meshed.instanced));
-    // The conventional model is independently drawn in RNFoundry and meshed
-    // through Tangle, not expanded from the instanced templates.
+    // G5.5 retains its independently drawn sector reference. G5.6 neither
+    // compares nor solves that unrelated sector in the full-ring run.
     auto originalBackend = std::make_shared<FSolverAnalysisBackend>();
-    AnalysisSession original(ModelDefinition(std::move(conventional)),
-                             std::make_shared<fmesher::TangleMesherBackend>(),
-                             originalBackend);
-    const auto originalGap = [&]() {
-        for (const auto &property : original.model().problem().lineproplist) {
+    std::unique_ptr<AnalysisSession> original;
+    std::shared_ptr<const mesh::SolverMesh> originalMesh;
+    std::string originalGap;
+    if (conventional) {
+        original = std::make_unique<AnalysisSession>(
+            ModelDefinition(std::move(conventional)),
+            std::make_shared<fmesher::TangleMesherBackend>(), originalBackend);
+        for (const auto &property : original->model().problem().lineproplist) {
             const auto *magnetic = dynamic_cast<const CMBoundaryProp *>(property.get());
-            if (magnetic && (magnetic->BdryFormat == 6 || magnetic->BdryFormat == 7))
-                return magnetic->BdryName;
+            if (magnetic && (magnetic->BdryFormat == 6 || magnetic->BdryFormat == 7)) {
+                originalGap = magnetic->BdryName;
+                break;
+            }
         }
-        throw std::runtime_error("original RNFoundry model has no AGE");
-    }();
-    const auto originalMesh = original.ensureMesh();
-    check(originalMesh && !originalMesh->airGaps.empty() &&
-          !originalMesh->elements.empty(),
-          "independently meshed RNFoundry sliding machine is empty");
+        check(!originalGap.empty(), "original RNFoundry model has no AGE");
+        originalMesh = original->ensureMesh();
+        check(originalMesh && !originalMesh->airGaps.empty() &&
+              !originalMesh->elements.empty(),
+              "independently meshed RNFoundry sliding machine is empty");
+    }
+    const auto setupStart = Clock::now();
     fixture.reference.synchronize();
+    const auto materializedSetupSeconds = elapsed(setupStart);
+    const auto nativeSetupStart = Clock::now();
     fixture.native.synchronize();
+    const auto nativeSetupSeconds = elapsed(nativeSetupStart);
     const auto expanded = fixture.reference.mesh();
     const auto logical = fixture.native.logicalView();
     check(expanded && logical && logical->valid(), "missing machine reference/native mesh");
@@ -695,6 +776,24 @@ void runMachine(const std::string &path, const std::string &originalPath,
     const auto initialNativeOrdering = fixture.nativeBackend->nativeOrderingBuildCount();
     check(initialMaterializations == 1 && initialViewGenerations == 1,
           "expected one reference materialization and one native logical view");
+
+    const auto initialReferenceImports = fixture.referenceBackend->topologyImportCount();
+    const auto initialReferenceOrdering = fixture.referenceBackend->orderingCount();
+    check(initialReferenceImports == 1 && initialReferenceOrdering == 1 &&
+          initialNativeOrdering == 1, "expected one topology/ordering setup per path");
+    if (qualification) {
+        check(expanded->periodicConstraints.empty() && logical->periodicConstraints().empty() &&
+              expectedInstances == 42 &&
+              std::abs(expanded->airGaps.front().totalArcLengthDegrees - 360.) < 1e-9,
+              "G5.6 needs the full ring without sector-periodic constraints: constraints=" +
+              std::to_string(expanded->periodicConstraints.size()) +
+              " arc_deg=" + std::to_string(expanded->airGaps.front().totalArcLengthDegrees));
+        std::cout << "G5.6 setup sequence=" << (onePosition ? "fresh_5" : "sweep")
+                  << " nodes=" << logical->nodeCount() << " elements=" << logical->elementCount()
+                  << " mesh_s=" << meshSeconds
+                  << " materialized_setup_s=" << materializedSetupSeconds
+                  << " native_setup_s=" << nativeSetupSeconds << std::endl;
+    }
 
     // Source labels are emitted per instance, in tile order. Select only
     // magnetic rotor regions for the mask, and stator coil regions for Lorentz.
@@ -741,25 +840,28 @@ void runMachine(const std::string &path, const std::string &originalPath,
             fixture.native.model().airGap(gap), state.angle, 0.);
         // Even in PETSc runs, failure of an independently meshed .fem solve
         // must fail CTest; no backend or solver-failure fallback.
-        original.setAirGapAngle(original.model().airGap(originalGap), state.angle, 0.);
         TrialSolution originalTrial;
-        try {
-            originalTrial = original.solve();
-        } catch (const std::exception &error) {
-            throw std::runtime_error("original non-instanced RNFoundry .fem solve failed"
-                                     " at AGE angle " + std::to_string(state.angle) +
-                                     " degrees: " + error.what());
+        if (original) {
+            original->setAirGapAngle(original->model().airGap(originalGap), state.angle, 0.);
+            try {
+                originalTrial = original->solve();
+            } catch (const std::exception &error) {
+                throw std::runtime_error("original non-instanced RNFoundry .fem solve failed"
+                                         " at AGE angle " + std::to_string(state.angle) +
+                                         " degrees: " + error.what());
+            }
+            check(originalTrial.real &&
+                  originalTrial.real->nodal.magneticVectorPotential.size() ==
+                      originalMesh->nodes.size(),
+                  "original non-instanced machine returned an invalid solution");
         }
-        check(originalTrial.real &&
-              originalTrial.real->nodal.magneticVectorPotential.size() ==
-                  originalMesh->nodes.size(),
-              "original non-instanced machine returned an invalid solution");
 
         xfemm_test::ForceTorqueOptions options;
         options.airGapBoundary = gap;
         // The fixture deliberately uses Lua magnetisation directions theta and
         // theta+180. G5.2's constitutive-H comparator currently rejects these
         // rather than evaluating Lua. B and all other physical checks remain ON.
+        options.baseline.field.logSolves = qualification != nullptr;
         options.baseline.field.compareH = false;
         options.baseline.field.nodal.absoluteTolerance = 1e-5;
         options.baseline.field.nodal.relativeTolerance = 1e-5;
@@ -786,6 +888,11 @@ void runMachine(const std::string &path, const std::string &originalPath,
             options.selectedLabels = coils;
         }
 
+        if (qualification)
+            std::cout << "G5.6 START angle_deg=" << state.angle
+                      << " session=" << (position == 0 ? "fresh" : "reused")
+                      << " currents_A=(0,0,0)" << std::endl;
+        const auto comparisonStart = Clock::now();
         TrialSolution referenceTrial, nativeTrial;
         const auto result = xfemm_test::compareForceTorqueSessions(
             fixture.reference, *fixture.referenceBackend,
@@ -807,7 +914,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
         // *physics* comparison is performed only for default CI mode.
         if (!full && !excited) {
             FPProc originalPost, referencePost;
-            check(originalPost.OpenDocument(original.model().problem(),
+            check(originalPost.OpenDocument(original->model().problem(),
                                             originalBackend->solvedSolver(),
                           originalTrial.real->nodal.magneticVectorPotential),
                   "could not postprocess the independently meshed .fem machine");
@@ -825,10 +932,11 @@ void runMachine(const std::string &path, const std::string &originalPath,
         }
         // Complement generic G5.2 B with element H evaluated using the
         // actual Lua magnetisation and constitutive laws.
+        double rmsHError = 0.;
         const double maximumHError = compareMachineH(
             fixture.reference.model().problem(), fixture.referenceBackend->solvedSolver(),
             fixture.nativeBackend->solvedSolver(), referenceTrial, nativeTrial,
-            options.baseline.field.nodal.coordinateTolerance);
+            options.baseline.field.nodal.coordinateTolerance, &rmsHError);
         solvedElements = field.comparedElements;
         check(result.baseline.reference.circuits.size() == 3,
               "not all original three phase windings compared");
@@ -840,8 +948,44 @@ void runMachine(const std::string &path, const std::string &originalPath,
         check(fixture.native.viewGenerationCount() == initialViewGenerations &&
               fixture.nativeBackend->nativeOrderingBuildCount() == initialNativeOrdering,
               "machine angle/current change rebuilt native topology or ordering");
-        check(fixture.reference.materializationCount() == initialMaterializations,
-              "machine angle/current change rebuilt materialized topology");
+        check(fixture.reference.materializationCount() == initialMaterializations &&
+              fixture.referenceBackend->topologyImportCount() == initialReferenceImports &&
+              fixture.referenceBackend->orderingCount() == initialReferenceOrdering,
+              "machine angle/current change rebuilt materialized topology or ordering");
+        if (qualification) {
+            const auto &nativeSolver = fixture.nativeBackend->solvedSolver();
+            check(nativeSolver.meshnode.empty() && nativeSolver.meshele.empty(),
+                  "native solver retains expanded nodes or elements");
+            std::cout << "G5.6 comparison angle_deg=" << state.angle
+                      << " comparison_and_postprocessing_s="
+                      << elapsed(comparisonStart) - field.referenceSolveSeconds - field.nativeSolveSeconds
+                      << " A_rms_delta=" << field.nodal.rmsError
+                      << " B_rms_delta_T=" << field.rmsBError << " H_rms_delta_A_per_m=" << rmsHError
+                      << " K_max_delta=" << field.matrix.maximumMatrixDifference
+                      << " K_rms_delta=" << field.matrix.rmsMatrixDifference
+                      << " rhs_max_delta=" << field.matrix.maximumRhsDifference
+                      << " rhs_rms_delta=" << field.matrix.rmsRhsDifference
+                      << " materialized_residual=" << field.matrix.referenceRelativeResidual
+                      << " native_residual=" << field.matrix.nativeRelativeResidual
+                      << " energy_delta_J=" << result.baseline.energyDifference
+                      << " coenergy_delta_J=" << result.baseline.coenergyDifference
+                      << " materialized_stress_torque_Nm=" << result.reference.stressTorque
+                      << " native_stress_torque_Nm=" << result.native.stressTorque
+                      << std::endl;
+            if (state.angle == 5.) {
+                if (!onePosition) {
+                    *qualification = {std::move(referenceTrial), std::move(nativeTrial), result};
+                } else {
+                    const auto &previous = qualification->measurements;
+                    compareColdStart(qualification->materialized, referenceTrial,
+                                     previous.baseline.reference, result.baseline.reference,
+                                     previous.reference, result.reference, options, "materialized");
+                    compareColdStart(qualification->native, nativeTrial,
+                                     previous.baseline.native, result.baseline.native,
+                                     previous.native, result.native, options, "native");
+                }
+            }
+        }
         std::cout << "G5.5 " << (full ? "full" : "sector")
                   << " angle_deg=" << state.angle
                   << " currents_A=(" << state.ia << "," << state.ib << "," << state.ic
@@ -861,7 +1005,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
           "machine AGE torque was trivial across all positions");
     check(fixture.nativeBackend->nativeSolveCount() == states.size() &&
           fixture.referenceBackend->solveCount() == states.size() &&
-          originalBackend->solveCount() == states.size(),
+          originalBackend->solveCount() == (original ? states.size() : 0),
           "G5.5 performed extra or missing physics solves");
     std::cout << "G5.5 PASS fixture=RNFoundry-f4d42805"
               << " sector_divisor=" << (full ? 1 : 6)
@@ -877,6 +1021,19 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && std::string(argv[2]) == "--qualify-full") {
+        try {
+            std::cout << std::setprecision(12);
+            FiveDegreeResult reused;
+            runMachine(argv[1], {}, true, false, false, &reused);
+            runMachine(argv[1], {}, true, true, false, &reused);
+            std::cout << "G5.6 PASS full zero-current sweep and fresh 5-degree comparison" << std::endl;
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "G5.6 FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
     if (argc >= 3 && std::string(argv[2]) == "--coarse-reproducer") {
         bool single = false;
         std::string solveOnly;
@@ -899,7 +1056,8 @@ int main(int argc, char **argv)
         }
     }
     if (argc < 3 || argc > 6) {
-        std::cerr << "usage: native_machine_g5_5_test tiled_machine.json original_sliding.fem [--full] [--single] [--excited]\n";
+        std::cerr << "usage: native_machine_g5_5_test tiled_machine.json original_sliding.fem [--full] [--single] [--excited]\n"
+                  << "       native_machine_g5_5_test tiled_machine.json --qualify-full\n";
         return 2;
     }
     bool full = false, single = false, excited = false;

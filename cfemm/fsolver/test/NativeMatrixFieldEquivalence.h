@@ -32,6 +32,7 @@ struct MatrixFieldOptions {
     double fieldRelativeTolerance = 1e-5;
     double hAbsoluteTolerance = 1e-3;     // ampere/metre
     double hRelativeTolerance = 1e-5;
+    bool logSolves = false; // elapsed solve time and path boundaries for extended logs
     bool compareMatricesAndRhs = true;
     bool compareFields = true;
     bool compareH = true;
@@ -46,6 +47,8 @@ struct MatrixComparisonResult {
     double maximumMatrixDifference = 0;
     double maximumRelativeMatrixDifference = 0;
     double maximumRhsDifference = 0;
+    double rmsMatrixDifference = 0;
+    double rmsRhsDifference = 0;
     double referenceRelativeResidual = 0;
     double nativeRelativeResidual = 0;
 };
@@ -69,6 +72,9 @@ struct MatrixFieldResult {
     MatrixComparisonResult matrix;
     std::size_t comparedElements = 0;
     double maximumBError = 0;
+    double rmsBError = 0;
+    double referenceSolveSeconds = 0;
+    double nativeSolveSeconds = 0;
     double maximumHError = 0;
     double referenceBScale = 0;
     double referenceHScale = 0;

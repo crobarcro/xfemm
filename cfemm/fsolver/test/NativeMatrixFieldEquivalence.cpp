@@ -6,7 +6,9 @@
 #include "mesh/SolverMesh.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <set>
@@ -235,6 +237,7 @@ MatrixComparisonResult compareAssemblySnapshots(
                 const double expected = reference.rhs[nativeToReference[i]];
                 const double actual = native.rhs[i];
                 const double difference = std::abs(expected - actual);
+                result.rmsRhsDifference += difference * difference;
                 result.maximumRhsDifference =
                     std::max(result.maximumRhsDifference, difference);
                 if (difference > options.rhsAbsoluteTolerance +
@@ -243,6 +246,7 @@ MatrixComparisonResult compareAssemblySnapshots(
                     return result;
                 }
             }
+            result.rmsRhsDifference = std::sqrt(result.rmsRhsDifference / n);
             // Union of the sparse patterns detects both missing and extra couplings,
             // including those introduced by periodic constraints and AGE elements.
             std::set<IndexPair> keys;
@@ -256,6 +260,7 @@ MatrixComparisonResult compareAssemblySnapshots(
                     continue;
                 }
                 const double difference = std::abs(ai->second - bi->second);
+                result.rmsMatrixDifference += difference * difference;
                 result.maximumMatrixDifference =
                     std::max(result.maximumMatrixDifference, difference);
                 const double magnitude = std::max(std::abs(ai->second),
@@ -279,6 +284,8 @@ MatrixComparisonResult compareAssemblySnapshots(
                     }
                 }
             }
+            if (!keys.empty())
+                result.rmsMatrixDifference = std::sqrt(result.rmsMatrixDifference / keys.size());
             if (result.sparsityMismatches || result.coefficientMismatches) {
                 std::ostringstream diagnostic;
                 diagnostic.precision(17);
@@ -324,12 +331,34 @@ MatrixFieldResult compareMatrixFieldSessions(
     try {
         referenceSolver.setStaticAssemblyCapture(true);
         nativeSolver.setStaticAssemblyCapture(true);
-        const femm::TrialSolution reference = referenceSession.solve();
-        const femm::TrialSolution native = nativeSession.solve();
+        MatrixFieldResult result;
+        const auto solve = [&](femm::AnalysisSession &session,
+                               const femm::FSolverAnalysisBackend &backend,
+                               const char *path, double &seconds) {
+            if (options.logSolves)
+                std::cout << "START solve path=" << path << std::endl;
+            const auto start = std::chrono::steady_clock::now();
+            try {
+                auto trial = session.solve();
+                seconds = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - start).count();
+                if (options.logSolves)
+                    std::cout << "SOLVED path=" << path << " solve_s=" << seconds
+                              << " static_assemblies="
+                              << backend.staticAssemblySnapshot().capturedIterations
+                              << std::endl;
+                return trial;
+            } catch (const std::exception &error) {
+                throw std::runtime_error(std::string(path) + " solve: " + error.what());
+            }
+        };
+        const auto reference = solve(referenceSession, referenceSolver, "materialized",
+                                     result.referenceSolveSeconds);
+        const auto native = solve(nativeSession, nativeSolver, "native",
+                                  result.nativeSolveSeconds);
         if (!reference.real || !native.real)
             return fail("expected two planar static real solutions");
 
-        MatrixFieldResult result;
         result.nodal = compareNodalSolutions(reference, native, options.nodal);
         if (!result.nodal.passed)
             return fail("nodal A mismatch: " + result.nodal.message);
@@ -411,14 +440,16 @@ MatrixFieldResult compareMatrixFieldSessions(
                 const auto n = elementField(*mesh, element, nativeA, material, region.MagDir);
                 result.referenceBScale = std::max(result.referenceBScale, std::hypot(r.bx, r.by));
                 result.referenceHScale = std::max(result.referenceHScale, std::hypot(r.hx, r.hy));
-                result.maximumBError = std::max(result.maximumBError,
-                    std::hypot(r.bx - n.bx, r.by - n.by));
+                const auto errorB = std::hypot(r.bx - n.bx, r.by - n.by);
+                result.rmsBError += errorB * errorB;
+                result.maximumBError = std::max(result.maximumBError, errorB);
                 result.maximumHError = std::max(result.maximumHError,
                     std::hypot(r.hx - n.hx, r.hy - n.hy));
                 ++result.comparedElements;
             }
             if (result.comparedElements != mesh->elements.size())
                 return fail("field comparison omitted elements");
+            result.rmsBError = std::sqrt(result.rmsBError / result.comparedElements);
             if (result.maximumBError > options.fieldAbsoluteTolerance +
                                         options.fieldRelativeTolerance * result.referenceBScale)
                 return fail("element B differs: max error=" +

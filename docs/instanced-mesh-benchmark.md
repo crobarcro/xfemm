@@ -40,7 +40,7 @@ cfemm/bin/instanced_solver_benchmark --method native \
 
 ## Sample results
 
-Linux x86-64, pinned to one core, `--repeats 2` (the median is a warm solve),
+Linux x86-64, pinned to one core, `--repeats 2` (reused analysis session),
 60-degree sector of `radial_machine_tiled.json` (40 413 nodes, 80 038 elements,
 nonlinear 1117 steel and NdFeB magnets):
 
@@ -67,3 +67,42 @@ path is faster.
   useful for a sweep without remeshing.
 - The full 360-degree machine is intended for release/extended runs; the sector
   is the CI-friendly default.
+
+
+## G5.6 full-ring zero-current qualification
+
+Use an out-of-tree Release build with the Tangle revision pinned in
+`.github/workflows/cmake.yml`. On systems where PETSc uses Open MPI, configure
+with an MPI-aware C++ compiler if CMake cannot find the MPI headers:
+
+```sh
+cmake -S cfemm -B build-g56 -DCMAKE_BUILD_TYPE=Release \
+  -DXFEMM_USE_PETSc=ON -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+cmake --build build-g56 --target native_machine_g5_5_test -j
+env -u PETSC_OPTIONS XFEMM_SOLVER_BACKEND=legacy OMP_NUM_THREADS=1 \
+  OPENBLAS_NUM_THREADS=1 /usr/bin/time -v \
+  ctest --test-dir build-g56 -L '^extended-machine$' -V > g56-legacy.log 2>&1
+env XFEMM_SOLVER_BACKEND=petsc PETSC_OPTIONS=-ksp_converged_reason \
+  OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 /usr/bin/time -v \
+  ctest --test-dir build-g56 -L '^extended-machine$' -V > g56-petsc.log 2>&1
+```
+
+`-ksp_converged_reason` only reports KSP convergence status and iterations.
+It does not change the KSP, preconditioner, stopping tolerance or iteration
+limit. The test uses the checked-in 6-rotor/36-stator tiled fixture at zero
+current. It runs 0° → 5° → 15° with one topology and ordering setup per
+solver path, then constructs two fresh sessions and solves directly at 5°.
+Each operating point starts its own nonlinear solve. A linear initial guess
+from the preceding Newton iteration is not a warm start from the previous
+operating point.
+
+Per-path solve timings include diagnostic matrix capture. The separately
+reported comparison and post-processing time includes the test-only sparse
+matrix and residual oracle, expanded FPProc objects and stress masks, and
+not just the production integrals. Peak RSS is for the complete test
+process, which runs both solver paths. It is not the native solver's
+standalone peak RSS. Stored/expanded mesh byte counts describe topology,
+not sparse matrices, preconditioners, nonlinear working arrays or FPProc
+storage. The test checks the materialization counter and that the native
+solver retains no expanded node or element arrays. All production solving
+is unchanged.

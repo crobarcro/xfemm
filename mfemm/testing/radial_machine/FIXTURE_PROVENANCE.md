@@ -268,7 +268,7 @@ tolerance is used. The CI PETSc job executes both tests with default PETSc
 and also with legacy. A failing coarse solve is a real failure even if the
 refined G5.5 test succeeds.
 
-### Controlled AGE A/B experiment (outstanding)
+### Controlled AGE A/B experiment (completed)
 
 The original zero-current PETSc failure at 5 degrees is documented in
 [issue #81](https://github.com/crobarcro/xfemm/issues/81) and
