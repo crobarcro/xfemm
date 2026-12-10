@@ -13,6 +13,7 @@ on:
           - balanced
           - asymmetric
           - independent
+          - independent-as-authored
           - independent-refined
           - independent-fine-cogging
           - independent-quality-control
@@ -54,6 +55,7 @@ jobs:
         || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full')
         || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging')
         || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined')
+        || (startsWith(github.ref_name, 'validation/g5-8-as-authored-') && 'independent-as-authored')
         || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent')
         || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric')
         || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced')
@@ -75,7 +77,9 @@ jobs:
             use_petsc=ON
           fi
           fixture_args=()
-          if [ "$VALIDATION_SUITE" = independent-refined ]; then
+          if [ "$VALIDATION_SUITE" = independent-as-authored ]; then
+            fixture_args=(-DXFEMM_ENABLE_G58_AS_AUTHORED_STUDY=ON)
+          elif [ "$VALIDATION_SUITE" = independent-refined ]; then
             data=mfemm/testing/radial_machine/data
             refined="$PWD/radial_machine_sliding_full_refined.fem"
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
@@ -146,6 +150,7 @@ jobs:
             balanced) test_name=native_machine_g5_7_full_balanced ;;
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
             independent) test_name=native_machine_g5_8_independent_full ;;
+            independent-as-authored) test_name=native_machine_g5_8_independent_as_authored ;;
             independent-refined) test_name=native_machine_g5_8_independent_refined ;;
             independent-fine-cogging) test_name=native_machine_g5_8_independent_fine_cogging ;;
             independent-quality-control) test_name=native_machine_g5_8_independent_quality_control ;;

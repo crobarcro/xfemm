@@ -450,8 +450,11 @@ The ordinary sector generator path and original coarse reproducer
 are unchanged. The full-ring geometry uses RNG seed 0 for group IDs.
 Octave 10.1.0 regenerated the checked-in fixture byte for byte
 (SHA-256 `8e1b9ace13d38c3600ec1527cc5eaafd96c123af7dc399a19fa4c986118c1cd3`).
-The initial independent comparison is an opt-in CTest, not part of
-ordinary CI. At runtime both signed sides of slot 0 are assigned to
+The independent comparison is an opt-in CTest, not part of ordinary
+CI. The qualification CTest generates the graded mesh controls from
+the checked-in drawing with Python only. The unrefined comparison
+is retained as a separate opt-in mesh study. At runtime both signed
+sides of slot 0 are assigned to
 the same auxiliary circuit in all models; it carries the phase-1
 current until deliberately reversed in the last state. This changes
 only the drive and not the geometry. Compare the actual independent
@@ -460,7 +463,12 @@ mesh indices. The provisional full-ring checks require validation
 and refinement before closing G5.8.
 
 ```sh
-ctest --test-dir build-g56 -R '^native_machine_g5_8_independent_full$' -V
+cmake -S cfemm -B build-g58 -DCMAKE_BUILD_TYPE=Release -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+cmake --build build-g58 --target native_machine_g5_5_test
+ctest --test-dir build-g58 -R '^native_machine_g5_8_independent_full$' -V
+# To reproduce the as-authored sensitivity failure, configure with
+# -DXFEMM_ENABLE_G58_AS_AUTHORED_STUDY=ON and select
+# '^native_machine_g5_8_independent_as_authored$' instead.
 ```
 
 
@@ -688,8 +696,9 @@ These single-reference solves do not replace the complete comparisons.
 The [first fine four-state run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
 passed all same-mesh gates and all independent torque, linkage and energy
 gates under legacy and default PETSc. At loaded 5° the independently
-sampled stator-air error was 0.05394 T against a 0.05024 T limit in both balanced and slot-reversed
-states. The sample was the Y component of B at r = 58.15 mm and 293.75°.
+sampled stator-air error was 0.05394 T against a 0.05024 T limit in
+both balanced and slot-reversed states. The sample was the Y component
+of B at r = 58.15 mm and 293.75°.
 The default weighted-stress force still missed its absolute gate, but
 the asymmetric direct AGE force was (−0.1293, −0.0340) N conventional
 versus (−0.1432, −0.0125) N tiled. This distinguishes the loaded stator-side
@@ -738,3 +747,22 @@ cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --independe
   /tmp/radial_machine_full_graded.fem 0.125 0.0004 --keep-tiled-min-angle \
   --stator-air-diameter-m 0.000125
 ```
+
+The [graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48639694900)
+passed the unchanged same-mesh checks and every independent physical
+gate at 0°, 2.5°, balanced loaded 5°, and slot-reversed loaded 5°. The
+independent mesh had 185,602 nodes and 364,475 elements, and the two
+tiled paths had 304,968 nodes, 602,304 elements and 42 instances.
+At 2.5° the independent/tiled AGE torques were −1.24515/−1.23955 N·m
+and the weighted-stress torques were −1.26223/−1.25418 N·m. Across the
+four points the largest B error was 0.01929 T (0.00284 T RMS at that
+point), and the largest weighted-stress force component error was
+0.08240 N. The independent and tiled slot-field changes were 3.3183
+and 3.2486 mT. The largest direct AGE force component error was
+0.06292 N, and reversing the slot changed the force by about 0.148 N
+on the independent mesh, versus 0.144 N on both tiled paths. This
+run used default complex PETSc 3.19.6 with convergence logging only.
+All 128 reported linear solves (including stress masks) returned
+`CONVERGED_RTOL`, with a maximum of 715 iterations.
+The 1,830 s and 2.01 GiB peak RSS were for the entire three-path test
+with comparison and post-processing, not the native solve alone.
