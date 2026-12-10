@@ -670,27 +670,49 @@ void checkSaturation(const std::vector<CComplex> &zero, const std::vector<CCompl
 // Compare the same locations in the changed slot and an untouched slot
 // one pole-pair away. Compare each slot to its own baseline first so that
 // small deterministic mesh effects are not counted as the physical signal.
-std::array<CComplex, 4> observeAsymmetricSlots(
+struct AsymmetricSlotResponse {
+    std::array<CComplex, 4> coilB;
+    std::array<std::vector<double>, 2> steelSecantMu;
+};
+
+AsymmetricSlotResponse observeAsymmetricSlots(
     const Machine &fixture, const std::vector<std::size_t> &coils,
-    const TrialSolution &materialized)
+    const TrialSolution &materialized, std::size_t firstStatorLabel, std::size_t labelsPerSlot)
 {
     FPProc post;
     const auto &geometry = fixture.referenceBackend->solvedSolver();
     xfemm_test::prepareCircuitPostprocessor(
         post, fixture.reference.model().problem(), geometry, geometry,
         materialized.real->nodal.magneticVectorPotential);
-    std::array<CComplex, 4> b;
+    AsymmetricSlotResponse response;
     const auto &labels = fixture.reference.prepared().labels;
-    for (std::size_t i = 0; i < b.size(); ++i) {
+    for (std::size_t i = 0; i < response.coilB.size(); ++i) {
         const auto labelIndex = coils.at(i < 2 ? i : 12 + i - 2);
         const auto &label = labels.at(labelIndex);
         CMPointVals point;
         check(post.GetPointValues(label.x, label.y, point) &&
               std::isfinite(point.B1.re) && std::isfinite(point.B2.re),
               "asymmetric coil sample is missing or nonfinite");
-        b[i] = CComplex(point.B1.re, point.B2.re);
+        response.coilB[i] = CComplex(point.B1.re, point.B2.re);
     }
-    return b;
+    constexpr double mu0 = 4. * 3.14159265358979323846e-7;
+    for (std::size_t i = 0; i < post.meshelem.size(); ++i) {
+        const auto &element = post.meshelem[i];
+        const auto index = static_cast<std::size_t>(element.lbl);
+        if (index < firstStatorLabel) continue;
+        const auto slot = (index - firstStatorLabel) / labelsPerSlot;
+        if (slot != 0 && slot != 6) continue;
+        const auto &material = post.blockproplist.at(element.blk);
+        if (material.BHpoints <= 0) continue;
+        double hx = 0., hy = 0.;
+        post.GetH(element.B1.re, element.B2.re, hx, hy, static_cast<int>(i));
+        const auto h = std::hypot(hx, hy);
+        const auto b = std::hypot(element.B1.re, element.B2.re);
+        const auto mu = h > 1e-12 ? b / (mu0 * h) : material.mu_x;
+        check(std::isfinite(mu) && mu > 0., "invalid secant permeability in stator steel");
+        response.steelSecantMu[slot == 0 ? 0 : 1].push_back(mu);
+    }
+    return response;
 }
 
 struct FiveDegreeResult {
@@ -919,7 +941,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
                std::vector<MachineState>{{0., 0., 0., 0.}, {2.5, 0., 0., 0.},
                                          {5., 0., 0., 0.}, {15., 0., 0., 0.}};
     std::vector<CComplex> zeroSteel, loadedSteel;
-    std::array<CComplex, 4> baselineSlots;
+    AsymmetricSlotResponse baselineSlots;
     if (asymmetric) {
         check(logical->periodicConstraints().empty() && expanded->periodicConstraints.empty(),
               "asymmetric 360-degree model must not introduce periodic constraints");
@@ -1096,24 +1118,44 @@ void runMachine(const std::string &path, const std::string &originalPath,
             const auto &local = result.baseline.reference.circuits.at(3);
             check(std::abs(local.current - localCurrent) < 1e-12,
                   "solved machine did not carry the requested independent current");
-            const auto slots = observeAsymmetricSlots(fixture, coils, referenceTrial);
+            const auto slots = observeAsymmetricSlots(fixture, coils, referenceTrial,
+                rotorEnd, model.tiles[1].geometry.labels.size());
             if (position == 0) {
                 baselineSlots = slots;
                 // Both slots have equal excitation at first. Rotate witness B
                 // by -60° to compare in the changed slot's drawn frame.
                 const auto rotation = exp(CComplex(0., -std::acos(-1.) / 3.));
                 for (std::size_t i = 0; i < 2; ++i)
-                    check(abs(slots[i] - rotation * slots[i + 2]) < 1e-4,
+                    check(abs(slots.coilB[i] - rotation * slots.coilB[i + 2]) < 1e-4,
                           "baseline slot pair should agree with matched excitation");
             } else {
-                const auto localDelta = std::max(abs(slots[0] - baselineSlots[0]),
-                                                 abs(slots[1] - baselineSlots[1]));
-                const auto witnessDelta = std::max(abs(slots[2] - baselineSlots[2]),
-                                                   abs(slots[3] - baselineSlots[3]));
+                const auto coilChange = [&](std::size_t slot) {
+                    const auto i = 2 * slot;
+                    return std::max(abs(slots.coilB[i] - baselineSlots.coilB[i]),
+                                    abs(slots.coilB[i + 1] - baselineSlots.coilB[i + 1]));
+                };
+                const auto steelChange = [&](std::size_t slot) {
+                    const auto &before = baselineSlots.steelSecantMu[slot];
+                    const auto &after = slots.steelSecantMu[slot];
+                    check(!before.empty() && before.size() == after.size(),
+                          "asymmetric saturation test has no matching stator steel");
+                    double sum2 = 0.;
+                    for (std::size_t i = 0; i < before.size(); ++i) {
+                        const auto delta = after[i] - before[i];
+                        sum2 += delta * delta;
+                    }
+                    return std::sqrt(sum2 / before.size());
+                };
+                const auto localDelta = coilChange(0), witnessDelta = coilChange(1);
+                const auto localMu = steelChange(0), witnessMu = steelChange(1);
                 std::cout << "G5.7b local_max_delta_B_T=" << localDelta
-                          << " witness_max_delta_B_T=" << witnessDelta << std::endl;
+                          << " witness_max_delta_B_T=" << witnessDelta
+                          << " local_rms_delta_relative_mu=" << localMu
+                          << " witness_rms_delta_relative_mu=" << witnessMu << std::endl;
                 check(localDelta > 1e-3 && localDelta > 2. * witnessDelta,
                       "independent drive did not produce a local electromagnetic response");
+                check(localMu > 1. && localMu > 2. * witnessMu,
+                      "independent drive did not change the local nonlinear steel state");
             }
         }
         for (std::size_t phase = 0; phase < requestedAmperes.size(); ++phase) {
