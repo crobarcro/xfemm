@@ -233,6 +233,12 @@ the residual is not monotone across every refinement, so these are numerical
 checks rather than a claim of exact mesh convergence. PETSc keeps its default
 solver configuration and is tested independently by CI.
 
+This is the independent sector torque comparison tracked by
+[#82](https://github.com/crobarcro/xfemm/issues/82) and qualified by
+the refined G5.5 regression in [PR #80](https://github.com/crobarcro/xfemm/pull/80).
+It is distinct from both the coarse convergence reproducer (#81)
+and the independent full-ring qualification (G5.8).
+
 
 ## Issue #81: preserved coarse PETSc convergence reproducer
 
@@ -308,7 +314,13 @@ backported, or explicitly resolve the production-only inverse change.
 Verify all other inputs match. A corrected pass plus a reproduced
 pre-fix KSP failure is the causal evidence; green refined CI alone is not.
 The original CG+ILU suitability question is separate from this particular
-reproducer. Do not close #81 until the results are recorded.
+reproducer. The [recorded closure](https://github.com/crobarcro/xfemm/issues/81)
+used the unchanged 1° fixture and default PETSc settings. The corrected
+build converged at all three angles with 60 AGE intervals. Reverting just
+the production corrections gave 61 intervals and `DIVERGED_ITS` at
+5° and 1,000 iterations. [Coarse regression CI](https://github.com/crobarcro/xfemm/actions/runs/47655053215/job/146099461868)
+also passed the two independent convergence runs, parity sweep and cold
+5° control. This closes the original sector reproducer only.
 
 
 ## G5.7a balanced excitation
