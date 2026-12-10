@@ -109,8 +109,8 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.5")
 
-set(radial_machine_tiled_fixture
-    "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json")
+set(radial_machine_fixture_root "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine")
+set(radial_machine_tiled_fixture "${radial_machine_fixture_root}/data/radial_machine_tiled.json")
 add_test(NAME native_machine_g5_7_balanced
     COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --excited --single)
 set_tests_properties(native_machine_g5_7_balanced PROPERTIES
@@ -119,6 +119,8 @@ set_tests_properties(native_machine_g5_7_balanced PROPERTIES
 
 option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
     "Register the opt-in full-ring RNFoundry machine validation" OFF)
+option(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY
+    "Register the unrefined independent full-ring reference as a mesh-sensitivity study" OFF)
 if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     add_test(NAME native_machine_g5_6_full_zero_current
         COMMAND native_machine_g5_5_test
@@ -136,6 +138,73 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_7_full_asymmetry PROPERTIES
         TIMEOUT 7200 RUN_SERIAL TRUE
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.7;extended-machine")
+    # Generate the qualification mesh controls from the pinned conventional
+    # drawing. The setup requires Python, not RNFoundry or an expanded tile.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(g58_full_drawing "${radial_machine_fixture_root}/data/radial_machine_sliding_full.fem")
+    set(g58_prepared_fixture "${CMAKE_CURRENT_BINARY_DIR}/radial_machine_g58_qualification.fem")
+    set(g58_stator_diameter 0.000125)
+    add_test(NAME native_machine_g5_8_prepare_independent_fixture
+        COMMAND "${Python3_EXECUTABLE}" "${radial_machine_fixture_root}/refine_g5_5_fixture.py"
+          "${g58_full_drawing}" "${g58_prepared_fixture}" --arc-degrees 0.125 --diameter-m 0.0004
+          --rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005
+          --stator-air-diameter-m "${g58_stator_diameter}")
+    set_tests_properties(native_machine_g5_8_prepare_independent_fixture PROPERTIES
+        FIXTURES_SETUP g58_independent_fixture
+        LABELS "magnetics;RNFoundry;G5.8;extended-machine")
+    add_test(NAME native_machine_g5_8_independent_full
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+          "${g58_prepared_fixture}" 0.125 0.0004 --keep-tiled-min-angle
+          --stator-air-diameter-m "${g58_stator_diameter}")
+    set_tests_properties(native_machine_g5_8_independent_full PROPERTIES
+        FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 7200 RUN_SERIAL TRUE
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
+    if(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY)
+        add_test(NAME native_machine_g5_8_independent_as_authored
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+              "${g58_full_drawing}")
+        set_tests_properties(native_machine_g5_8_independent_as_authored PROPERTIES
+            TIMEOUT 7200 RUN_SERIAL TRUE
+            LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;g58-mesh-study")
+    endif()
+    set(XFEMM_G58_REFINED_FIXTURE "" CACHE FILEPATH
+        "Optional independent full-ring mesh-control input refined to 0.25 degrees and 0.75 mm")
+    if(XFEMM_G58_REFINED_FIXTURE)
+        add_test(NAME native_machine_g5_8_independent_refined
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+              "${XFEMM_G58_REFINED_FIXTURE}" 0.25 0.00075)
+        set_tests_properties(native_machine_g5_8_independent_refined PROPERTIES
+            TIMEOUT 7200 RUN_SERIAL TRUE
+            LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;g58-mesh-study")
+    endif()
+    set(XFEMM_G58_FINE_FIXTURE "" CACHE FILEPATH
+        "Optional 0.125-degree/0.4-mm conventional input for the G5.8 fine controls")
+    set(XFEMM_G58_STATOR_AIR_DIAMETER "" CACHE STRING
+        "Optional matched stator-air diameter cap in metres for the G5.8 fine full-ring control")
+    if(XFEMM_G58_FINE_FIXTURE)
+        add_test(NAME native_machine_g5_8_independent_fine_cogging
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+              "${XFEMM_G58_FINE_FIXTURE}" 0.125 0.0004 --cogging-only)
+        set_tests_properties(native_machine_g5_8_independent_fine_cogging PROPERTIES
+            TIMEOUT 7200 RUN_SERIAL TRUE
+            LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;g58-mesh-study")
+        add_test(NAME native_machine_g5_8_independent_quality_control
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+              "${XFEMM_G58_FINE_FIXTURE}" 0.125 0.0004 --cogging-only --keep-tiled-min-angle)
+        set_tests_properties(native_machine_g5_8_independent_quality_control PROPERTIES
+            TIMEOUT 7200 RUN_SERIAL TRUE
+            LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;g58-mesh-study")
+        set(g58_fine_full_args --keep-tiled-min-angle)
+        if(XFEMM_G58_STATOR_AIR_DIAMETER)
+            list(APPEND g58_fine_full_args --stator-air-diameter-m "${XFEMM_G58_STATOR_AIR_DIAMETER}")
+        endif()
+        add_test(NAME native_machine_g5_8_independent_fine_full
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+              "${XFEMM_G58_FINE_FIXTURE}" 0.125 0.0004 ${g58_fine_full_args})
+        set_tests_properties(native_machine_g5_8_independent_fine_full PROPERTIES
+            TIMEOUT 7200 RUN_SERIAL TRUE
+            LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;g58-mesh-study")
+    endif()
 endif()
 
 # The original issue #81 mesh is intentionally NOT refined. Keep it separate

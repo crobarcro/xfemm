@@ -408,6 +408,41 @@ Exit criteria:
 - The materialised compatibility path remains available behind a test/debug
   option for at least one release cycle.
 
+#### Qualification status (2026-12-10)
+
+**Stage 5 remains open.** The passing same-mesh evidence now covers full-ring
+zero-current sweeps and fresh-session controls, balanced load including
+nonlinear steel, and asymmetric per-instance excitation under both legacy and
+default PETSc. Topology and ordering reuse and the absence of production
+native mesh materialization are checked. See [G5.6](https://github.com/crobarcro/xfemm/pull/86),
+[balanced excitation](https://github.com/crobarcro/xfemm/pull/87), and
+[asymmetric excitation](https://github.com/crobarcro/xfemm/pull/88).
+
+The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
+converged at all required initial points under both backends. It did not
+pass the physical equivalence gates. The fine cogging control that retained
+the original tiled triangle-quality setting cleared point B/H and both
+torque comparisons at 0° and 2.5°, but the rotor weighted-stress force
+still missed its gate. Independently meshed loaded and asymmetric points
+are not qualified. Keep the materialized same-mesh oracle and the
+independent cross-mesh test as separate acceptance requirements. Do not
+infer G5.8 from matching circuit linkage, energy, finite cogging torque,
+or strict native/materialized residuals alone.
+
+The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
+relative-angle behavior and explain the original sector redraw-contour
+discrepancy with independent refined redraw weighted stress and fixed-current
+virtual work. They do not remove G5.8's full-ring force/torque requirement.
+The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
+expands geometry only when explicitly opening FPProc, and the corrected
+[standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
+solves without that adapter or expanded native topology. An
+[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48641793605)
+of the seven review branches passed all seven ordinary jobs, including
+Triangle, Tangle, PETSc, the original issue #81 regressions, sanitizers,
+Python, GNU Octave and MATLAB. Each PR remains subject to maintainer
+review. Do not start Stage 6 on the basis of these partial results.
+
 #### G5.5 validation evidence (2026-12-08)
 
 The `native_machine_g5_5_test --full` sweep passed locally on Linux on

@@ -411,6 +411,363 @@ ctest --test-dir build-g56 -R '^native_machine_g5_7_full_asymmetry$' -V
 ```
 
 
+## G5.8 conventional 360° sliding reference
+
+`data/radial_machine_sliding_full.fem` is drawn directly by the pinned
+RNFoundry `slottedfemmprob_radial` at `NPolePairs = 6`, `Position = 0`,
+and `DrawingType = 'SlidingMesh'`. It does not copy or materialize any
+tiled mesh. It uses the same two-slot layers, signed ±200 turns and
+circuit order, 1117 steel curve and NdFeB magnet, 88.9 mm depth, and
+radii 57.1667 and 57.8333 mm. The generator requests the full drawn
+geometry, not a periodic 60° sector. The one unused format-4 boundary
+property is not attached to any segment or arc; the meshed reference
+has zero periodic node constraints.
+
+The full redraw routine leaves a `<No Mesh>` label in the bore. The
+XFEMM writer omitted that label's record but included it in the label
+header count, producing a malformed input. This generator relocates
+it to the FEM hole list and supplies the missing seed for the closed
+AGE annulus. The annulus seed comes first because pinned Tangle left
+1,100 unassigned triangles in the annulus when the two seeds were
+reversed. With the documented order Tangle gives 101,773 nodes,
+201,717 elements, 550 AGE intervals and zero unassigned elements.
+This was a fixture/meshing failure, not a KSP failure. No hole is
+introduced in an iron, magnet, coil or modeled air region.
+
+From XFEMM's root, with the check package `matlab-octave-input-checking`
+and pinned RNFoundry MEX winding dependency available:
+
+```matlab
+addpath('/path/to/matlab-octave-input-checking');
+addpath(genpath(fullfile(pwd, 'mfemm')));
+addpath(genpath('/path/to/rnfoundry'), '-end');
+rnfoundry.em.test.ensureLegacyWindingLayout();
+generate_radial_machine_fixtures('/path/to/rnfoundry', ...
+    fullfile(pwd, 'mfemm', 'testing', 'radial_machine', 'data'), true);
+```
+
+The ordinary sector generator path and original coarse reproducer
+are unchanged. The full-ring geometry uses RNG seed 0 for group IDs.
+Octave 10.1.0 regenerated the checked-in fixture byte for byte
+(SHA-256 `8e1b9ace13d38c3600ec1527cc5eaafd96c123af7dc399a19fa4c986118c1cd3`).
+The independent comparison is an opt-in CTest, not part of ordinary
+CI. The qualification CTest generates the graded mesh controls from
+the checked-in drawing with Python only. The unrefined comparison
+is retained as a separate opt-in mesh study. At runtime both signed
+sides of slot 0 are assigned to
+the same auxiliary circuit in all models; it carries the phase-1
+current until deliberately reversed in the last state. This changes
+only the drive and not the geometry. Compare the actual independent
+fields and physical observables, including coil-area RMS B, not raw
+mesh indices. The provisional full-ring checks require validation
+and refinement before closing G5.8.
+
+```sh
+cmake -S cfemm -B build-g58 -DCMAKE_BUILD_TYPE=Release -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+cmake --build build-g58 --target native_machine_g5_5_test
+ctest --test-dir build-g58 -R '^native_machine_g5_8_independent_full$' -V
+# To reproduce the as-authored sensitivity failure, configure with
+# -DXFEMM_ENABLE_G58_AS_AUTHORED_STUDY=ON and select
+# '^native_machine_g5_8_independent_as_authored$' instead.
+```
+
+
+### Initial independent comparisons and refinement
+
+The corrected conventional mesh converged under local default complex
+PETSc 3.15.5 at 2.5°, giving AGE torque −1.35307 N·m. At 0° the
+three-path comparison gave +0.01188 N·m conventional and +0.01097
+N·m tiled, but **did not pass** the provisional physical gates.
+With either tiled solver path, the largest point-sampled gap B
+difference was 0.137 T (0.0156 T RMS) versus a 0.0547 T peak cap.
+Rotor weighted-stress torque differed by 0.118 N·m and resultant
+force components by up to 0.145 N. The strict native/materialized
+physics comparison passed. This separates the cross-mesh differences
+from a compressed-solver error at the same operating point.
+
+The coil-area RMS B comparison at 0° differed by at most 0.170 mT
+with an 8.28 mT peak scale, satisfying the 3% test with the existing
+0.1 mT absolute floor. On the G5.5 refined sector at 5°, the fixed
+point comparison differed by 0.218 mT on a 3.64 mT scale, while
+coil-area RMS B differed by only 0.0912 mT on an 8.56 mT scale.
+The latter passes 3% even without the floor. The area integral is
+not sensitive to the triangle edge or point interpolation at the
+coil sample. This comparison does not remove the existing 12%
+point-B gate. It provides a separately measured field observable
+under a justified 3% gate.
+
+Run the matched near-gap refinement with:
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_sliding_full_refined.fem --arc-degrees 0.25
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" \
+  --independent-full /tmp/radial_machine_sliding_full_refined.fem 0.25 0.00075
+```
+
+Both paths use the same caps but still draw and mesh independently.
+The matched variants follow G5.5 and set the tiled minimum triangle
+angle to the conventional value (15° rather than the pinned tiled
+30°). This controls quality across the two paths at that level but
+does not isolate the effect of the tighter near-gap mesh. The finer
+`--cogging-only --keep-tiled-min-angle` run retains the original
+quality setting of each mesh while changing the arc and area caps.
+The harness checks the actual AGE interval counts rather than
+assuming that matched caps produce identical discretization. None
+of the above evidence warrants relaxing a failing physical tolerance.
+
+
+[Run 48624162936](https://github.com/crobarcro/xfemm/actions/runs/48624162936)
+completed all four states under both backends with converged independent
+solves and passing same-mesh comparisons, but the independent physical
+acceptance failed on both. The full-ring nonzero 2.5° cogging point
+gave −1.35307 N·m conventional and −1.33852 N·m tiled in default PETSc.
+At loaded 5°, however, the independent AGE torques differed by about
+0.0358 N·m, with opposite signs near zero. The independent slot change
+was measurable on both meshes: 3.309 mT conventional versus 3.249 mT
+tiled in the change of coil-region RMS B. This is a different observable
+from the peak vector change reported in G5.7b.
+
+The 0.25°/0.75 mm refinement matched the AGE rings at 1,440 intervals
+([run 48625409546](https://github.com/crobarcro/xfemm/actions/runs/48625409546)).
+For default PETSc it removed the loaded 5° AGE torque failure and
+reduced the worst gap B error from 0.139 to 0.115 T, and the worst RMS
+gap B error from 0.0160 to 0.0113 T. It did not meet the peak B/H
+limits. Weighted-stress force/torque disagreement did not converge
+monotonically and the zero-current coil RMS B comparison exceeded
+3% on this mesh level. The maximum independent per-material area
+difference was 5.27e-5 relative on the as-authored meshes and 3.97e-6
+after refinement, split by rotor and stator. There is no missing
+air, coil, magnet or steel volume of the size needed to explain the
+differences. The material curves, gap radii, depth and applied
+currents are checked directly.
+
+These data rule out a default-PETSc convergence failure as the
+cause of the missed physics gates, and they show that matching the
+AGE angle cap alone is insufficient. Disagreement in gap B/H is
+localized (RMS is an order of magnitude lower than the peak).
+These comparisons do not yet isolate the weighted-stress error
+near cancellation or justify a larger tolerance. G5.8 remains open.
+
+
+At 0.125°/0.4 mm with the 15° matched minimum angle
+([run 48628671497](https://github.com/crobarcro/xfemm/actions/runs/48628671497)),
+the two cogging points converged under both backends. The conventional
+mesh had 133,497 nodes and 3,000 AGE intervals versus 2,880 tiled
+intervals. Coil-area RMS B returned below 3% at both angles. At 2.5°,
+default PETSc gave −1.2730/−1.3024 N·m conventional/tiled AGE torque
+and −1.2885/−1.2774 N·m weighted-stress torque. Both torque checks
+also met their limits at 0°. The 2.5° maximum rotor-force error
+was still 0.269 N, against a 0.140 N limit. The largest B component
+difference was still 0.0786 T, against a 0.0518 T limit at 2.5°.
+It was the same `By` sample (r = 58.15 mm, 283.75° in the stator's
+drawn coordinates) at both angles and with legacy or PETSc. The
+pattern is localized to a repeatable physical sampling point, not
+to a nonlinear or linear convergence event. This finer cogging
+study did not rerun loaded points.
+
+The final 0.125°/0.4 mm control held the tiled minimum triangle angle
+at its original 30° and left the conventional mesh unchanged
+([run 48629658163](https://github.com/crobarcro/xfemm/actions/runs/48629658163)).
+Both backends converged and passed the strict same-mesh checks.
+Peak near-gap B and H, coil RMS B, and both torques met their
+independent limits at 0° and 2.5°. At 2.5°, the PETSc peak B error
+fell to 0.05152 T against its unchanged 0.05185 T limit (0.00985 T
+RMS), and the largest component error in the reconstructed AGE
+mid-gap field was 0.00452 T. Keeping the original triangle-quality
+setting matters even at the same angle cap and AGE interval count.
+
+Rotor weighted-stress force still failed on both backends at both
+angles. At 2.5° its maximum component error was 0.269 N against a
+0.140 N limit. On the same PETSc solution, the direct AGE force was
+approximately (+0.02579, −0.02234) N conventional versus (−0.44,
+−1.02) µN tiled. At zero current the physical repeat of the geometry
+and magnetization predicts zero net rotor force, without imposing
+periodic field constraints on either mesh. The direct AGE result
+shows nonzero conventional-mesh force imbalance and substantially
+less sensitivity than weighted stress. It does not establish that
+the entire weighted-stress discrepancy is a post-processing error.
+
+The earlier four-state tests supply a second force diagnostic. At
+5°, subtracting the balanced reference on the same mesh from the
+slot-reversed case gives a weighted-stress X-force change of
+−0.1480/−0.1438 N (conventional/tiled) as authored and
+−0.1479/−0.1437 N after 0.25° refinement, even though their
+absolute force comparisons failed. This is evidence of a
+mesh-dependent baseline imbalance, not grounds for replacing the
+absolute gate with a difference. A follow-up should vary the
+conventional mesh realization and stress integration on the same
+solutions, then rerun the four-state suite. The fine control only
+covered cogging. G5.8 and Stage 5 remain open.
+
+### Separating field error from stress integration
+
+The opt-in `--probe-full-force` command solves only the independent
+conventional model, then compares force estimators on that one field.
+It does not change the main four-state pass/fail checks. The reconstructed
+AGE field is integrated directly over a full circle using explicit
+Cartesian Maxwell traction, independently of the harmonic force formula.
+The same solve also supplies circular contours in the meshed rotor and
+stator air and the default and two continuous FEMM weighting masks.
+The [FEMM weighted-stress derivation](https://femm.info/doku/doku.php?id=weightedstresstensor)
+explains why the default rounded mask integrates across a narrow row of
+mesh elements instead of averaging the full air region.
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_full_fine.fem --arc-degrees 0.125 --diameter-m 0.0004
+XFEMM_SOLVER_BACKEND=petsc cfemm/bin/native_machine_g5_5_test \
+  "$data/radial_machine_tiled.json" --probe-full-force /tmp/radial_machine_full_fine.fem 2.5 0
+# Add --triangle to independently change the conventional triangulator.
+```
+
+For the 133,497-node fine conventional model at 2.5°, default complex
+PETSc 3.15.5 converged. Direct integration and the harmonic API agreed
+to better than 1e-10 N in both force components, at (+0.02579, −0.02234) N.
+An unsmoothed meshed-air circle at r = 57.05 mm gave (+0.02627, −0.02318) N.
+At r = 56.90 mm the same procedure gave (+0.2164, −0.2974) N. The
+default mask gave (−0.2689, +0.2153) N while the continuous Laplace mask
+gave (−0.1600, −0.0568) N. None of these post-processing choices changes
+the nonlinear solution. The small harmonic/quadrature difference
+rules out a force-harmonic sign or scale error for this operating point.
+
+Keeping the 3,000 conventional AGE intervals and refining only the
+rotor-side air labels from 0.40 to 0.25 mm increased the mesh to 142,056
+nodes. The default weighted-stress force became (+0.13393, −0.03789) N.
+It still misses the original 0.12009 N maximum-component limit at
+2.5° relative to a near-zero resultant. Direct AGE and the unsmoothed
+57.05 mm circle stayed much closer to zero, at (+0.04949, −0.02762)
+and (+0.04744, −0.03486) N respectively. The independently changed
+Triangle mesh (172,118 nodes) gave (+0.2927, −0.3147) N by the default
+mask and (−0.01692, +0.05708) N from AGE. It only produced 550 AGE
+intervals and is not a controlled alternative at the same gap
+resolution. These data isolate important mesh and contour effects.
+They do not justify replacing the default force gate.
+
+Further 2.5° zero-current controls under default complex PETSc used
+the same AGE angles and 3,000 conventional intervals:
+
+| Conventional mesh control | Nodes | Default mask Fx, Fy (N) | Harmonic AGE Fx, Fy (N) |
+| --- | ---: | ---: | ---: |
+| Fine, 15° minimum | 133,497 | −0.269, +0.215 | +0.0258, −0.0223 |
+| Rotor air 0.25 mm | 142,056 | +0.134, −0.038 | +0.0495, −0.0276 |
+| Rotor air 0.20 mm | 149,993 | +0.087, −0.297 | +0.0301, −0.0296 |
+| Two unmarked concentric air-mesh guides | 137,661 | +0.041, +0.258 | +0.0593, −0.0373 |
+| Fine, 30° minimum | 334,027 | −0.112, +0.071 | +0.0157, −0.0236 |
+| Graded outer rotor-air band, 50 µm | 167,683 | +0.02285, −0.00006 | +0.03639, −0.01844 |
+
+Changing the default mask's support changes even the sign of the
+cancellation residual. The finer rotor-air size is not monotonically
+better. The 30° conventional minimum meets the existing component
+limit at this one location (0.112 N versus 0.117 N) using the **default**
+mask. Its independent four-state run is the qualification, not this
+single reference solve.
+
+The graded mesh adds two ordinary, unmarked circular mesh edges inside
+the conventional rotor-side air and leaves Air on both sides of each
+edge. There are no new boundary conditions, field constraints, circuit
+labels, or magnetic materials. Its outer guide radius is 56.99 mm and the
+outer band's mesh diameter is 50 µm. The default rounded mask uses
+element weights proportional to the square root of the local prescribed
+area. The smaller outer-band weight increases the mask gradient there,
+placing its 0.5 level in the smooth, densely meshed part of the rotor air
+near the coupling ring. This changes the mesh, not the default force
+formula. The first local control met the original force gate by a wide
+margin. The full-ring suite still checks the very same default mask
+and does not substitute the AGE force or a continuous mask.
+On the combined mesh generated below, local default PETSc at 2.5°
+gave (+0.03510, +0.02680) N with default weighted stress and
+(+0.04347, +0.00823) N with AGE. The outermost element centroid with a
+nonconstant default mask moved from 56.879 mm to 57.090 mm. These
+results verify that the grading moves the stress support rather than
+merely changing the reported force or its threshold.
+An independent local PETSc robustness control changed the guide phase
+from 0.7° to 1.9° and tightened the outer band from 50 to 40 µm. Its
+203,343-node mesh gave (+0.05552, −0.04209) N with the default mask
+and (+0.05665, −0.04161) N with AGE at 2.5°. The default mask support
+extended to 57.127 mm. Both graded meshes meet the unchanged one-point
+force limit. The exact combined 50 µm fixture also preserved the
+asymmetric 5°/1.25 A force locally, with default weighted stress
+(−0.10094, +0.01257) N and direct AGE stress (−0.09119, −0.01500) N.
+These single-reference solves do not replace the complete comparisons.
+
+The [first fine four-state run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
+passed all same-mesh gates and all independent torque, linkage and energy
+gates under legacy and default PETSc. At loaded 5° the independently
+sampled stator-air error was 0.05394 T against a 0.05024 T limit in
+both balanced and slot-reversed states. The sample was the Y component
+of B at r = 58.15 mm and 293.75°.
+The default weighted-stress force still missed its absolute gate, but
+the asymmetric direct AGE force was (−0.1293, −0.0340) N conventional
+versus (−0.1432, −0.0125) N tiled. This distinguishes the loaded stator-side
+point-field error from the much larger rotor-force integration error.
+There is no change to the sampling points or tolerances in the follow-up.
+The [ungraded-guide PETSc control](https://github.com/crobarcro/xfemm/actions/runs/48635084014)
+met the existing B/H gates at all four points (worst loaded B error
+0.04776 T against a 0.04982 T limit), while the default force still
+missed at all four. An independent remesh can change triangles on
+both sides even when only the rotor geometry is given mesh guides.
+That result is not evidence that a rotor refinement alone controls
+the stator-side field interpolation.
+The [100 µm rotor-only refinement](https://github.com/crobarcro/xfemm/actions/runs/48638023894)
+passed all four default rotor-force comparisons under both backends
+without any mesh guides.
+Tightening only the rotor air reduced its maximum force error to below
+0.084 N. The loaded B error remained 0.05385 T against a 0.05023 T limit,
+at the same stator sample. This isolates the outstanding loaded B/H
+error from rotor-side force discretization. The control with both
+smaller air collars tests the simpler geometry without mesh guides.
+
+The [matched 30° quality control](https://github.com/crobarcro/xfemm/actions/runs/48637559347)
+met every independent gate except the default 0° force under both
+backends. At 0° the force error was 0.1266 N against 0.1190 N.
+The worst point B error over the four operating points fell to
+0.01785 T. At the independently loaded 5° point it was 0.01706 T
+against 0.04891 T. Increasing triangle quality can fix the sampled
+fields without settling the weighted-stress cancellation error.
+The matched stator refinement tightens the air labels within 57.8–60 mm
+to 125 µm on both independent meshes and leaves the AGE angle cap at
+0.125°. The [matched-stator PETSc control](https://github.com/crobarcro/xfemm/actions/runs/48639484856)
+with both minimum triangle angles at 30° lowered the loaded peak B
+error to 0.01134 T against a 0.04871 T limit. B/H and both torques
+met their limits at all four points. The default rotor force still
+missed at the first three states, for example 0.13490 N against
+0.12024 N at balanced 5°. The rotor-only and stator controls therefore
+address different quantifiable errors.
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_full_graded.fem --arc-degrees 0.125 --diameter-m 0.0004 \
+  --rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005 \
+  --stator-air-diameter-m 0.000125
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --independent-full \
+  /tmp/radial_machine_full_graded.fem 0.125 0.0004 --keep-tiled-min-angle \
+  --stator-air-diameter-m 0.000125
+```
+
+The [graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48639694900)
+passed the unchanged same-mesh checks and every independent physical
+gate at 0°, 2.5°, balanced loaded 5°, and slot-reversed loaded 5°. The
+independent mesh had 185,602 nodes and 364,475 elements, and the two
+tiled paths had 304,968 nodes, 602,304 elements and 42 instances.
+At 2.5° the independent/tiled AGE torques were −1.24515/−1.23955 N·m
+and the weighted-stress torques were −1.26223/−1.25418 N·m. Across the
+four points the largest B error was 0.01929 T (0.00284 T RMS at that
+point), and the largest weighted-stress force component error was
+0.08240 N. The independent and tiled slot-field changes were 3.3183
+and 3.2486 mT. The largest direct AGE force component error was
+0.06292 N, and reversing the slot changed the force by about 0.148 N
+on the independent mesh, versus 0.144 N on both tiled paths. This
+run used default complex PETSc 3.19.6 with convergence logging only.
+All 128 reported linear solves (including stress masks) returned
+`CONVERGED_RTOL`, with a maximum of 715 iterations.
+The 1,830 s and 2.01 GiB peak RSS were for the entire three-path test
+with comparison and post-processing, not the native solve alone.
+
+
 ## R1 relative-angle invariance
 
 The synthetic periodic and closed-ring test gives both rings nonuniform
