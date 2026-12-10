@@ -10,6 +10,12 @@ def section(lines, name):
     return index, int(lines[index].split("=", 1)[1])
 
 
+def air_material_indices(lines):
+    return {i for i, line in enumerate(
+        (line for line in lines if line.lstrip().startswith("<BlockName>")), 1)
+        if line.split("=", 1)[1].strip() == '"Air"'}
+
+
 def refine(lines, arc_degrees=0.125, diameter_m=0.00075):
     def records(name):
         index, count = section(lines, name)
@@ -36,6 +42,20 @@ def refine(lines, arc_degrees=0.125, diameter_m=0.00075):
             diameter = float(label[3])
             label[3] = str(min(diameter, diameter_m) if diameter > 0 else diameter_m)
             lines[i] = "\t".join(label)
+    return "\n".join(lines) + "\n"
+
+
+def refine_rotor_air(lines, diameter_m):
+    """Tighten rotor-side air region sizes without changing the AGE mesh cap."""
+    i, count = section(lines, "NumBlockLabels")
+    markers = air_material_indices(lines)
+    for k in range(i + 1, i + count + 1):
+        label = lines[k].split()
+        if int(label[2]) not in markers or not 0.048 < math.hypot(*map(float, label[:2])) < 0.05717:
+            continue
+        prior = float(label[3])
+        label[3] = str(min(prior, diameter_m) if prior > 0 else diameter_m)
+        lines[k] = "\t".join(label)
     return "\n".join(lines) + "\n"
 
 
@@ -69,9 +89,7 @@ def guide_full_rotor_air(lines, arc_degrees, phase_deg):
             or not math.isclose(outer, 0.057833333333, abs_tol=1e-11)
             or not any(math.isclose(r, lower, abs_tol=1e-12) for r in radii)):
         raise ValueError("rotor air guides require the pinned 360-degree RNFoundry fixture")
-    air_markers = {i for i, line in enumerate(
-        (line for line in lines if line.lstrip().startswith("<BlockName>")), 1)
-        if line.split("=", 1)[1].strip() == '"Air"'}
+    air_markers = air_material_indices(lines)
     step = (inner - lower) / 3
     candidates = [label for label in rows("NumBlockLabels")
                   if lower + 2 * step < math.hypot(*map(float, label[:2])) < inner
@@ -109,12 +127,26 @@ if __name__ == "__main__":
     parser.add_argument("--diameter-m", type=float, default=0.00075)
     parser.add_argument("--rotor-air-guide-phase", type=float, default=None,
                         help="add unmarked mesh guides to the conventional full rotor air collar")
+    parser.add_argument("--rotor-air-diameter-m", type=float, default=None,
+                        help="further refine only current-free rotor-side air")
+    parser.add_argument("--minimum-angle-deg", type=float, default=None,
+                        help="set the conventional minimum triangle angle")
     args = parser.parse_args()
     if not all(math.isfinite(x) and x > 0 for x in (args.arc_degrees, args.diameter_m)):
         parser.error("refinement caps must be finite and positive")
     if args.source.resolve() == args.target.resolve():
         parser.error("source and target must be different files")
-    output = refine(args.source.read_text().splitlines(), args.arc_degrees, args.diameter_m)
+    lines = args.source.read_text().splitlines()
+    if args.minimum_angle_deg is not None:
+        if not math.isfinite(args.minimum_angle_deg) or not 0 < args.minimum_angle_deg <= 33.:
+            parser.error("minimum triangle angle must be finite and in (0, 33] degrees")
+        index = next(i for i, line in enumerate(lines) if line.startswith("[MinAngle]"))
+        lines[index] = f"[MinAngle]    =  {args.minimum_angle_deg:g}"
+    output = refine(lines, args.arc_degrees, args.diameter_m)
+    if args.rotor_air_diameter_m is not None:
+        if not math.isfinite(args.rotor_air_diameter_m) or args.rotor_air_diameter_m <= 0:
+            parser.error("rotor air diameter must be finite and positive")
+        output = refine_rotor_air(output.splitlines(), args.rotor_air_diameter_m)
     if args.rotor_air_guide_phase is not None:
         if not math.isfinite(args.rotor_air_guide_phase):
             parser.error("rotor air guide phase must be finite")
