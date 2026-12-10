@@ -371,6 +371,18 @@ pole-pair away, in addition to the full same-mesh comparisons. The
 explicit circuit metadata and the distinct logical node IDs are
 checked, and the ring has no periodic field constraints.
 
+The [full-ring sweep](https://github.com/crobarcro/xfemm/actions/runs/48621623177)
+passed the strict same-mesh gates under legacy and default PETSc.
+The [nonlinear local-state repeat](https://github.com/crobarcro/xfemm/actions/runs/48625936024)
+also passed on both. The maximum B-vector change in the changed slot
+was 51.08 mT versus 2.52–2.53 µT at the undriven witness. The RMS
+change in element secant relative permeability in the driven slot's
+nonlinear steel was about 143.8, versus 2.26 at the witness. These
+measurements demonstrate separate field and nonlinear material states
+on geometrically identical templates. The two paths still matched on
+the same mesh, topology and order were reused, and the native solver
+did not materialize geometry.
+
 The standard compact test does not require a second checked-in
 fixture. It uses the existing test's rotatable annular templates with
 two sides of an auxiliary series winding in opposite stator instances.
