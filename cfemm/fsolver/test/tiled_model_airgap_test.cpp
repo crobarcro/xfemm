@@ -3,6 +3,8 @@
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
 #include "NativeMatrixFieldEquivalence.h"
+#include "NativeCircuitEnergyEquivalence.h"
+#include "fpproc.h"
 
 #include "TangleMesherBackend.h"
 #include "TiledModel.h"
@@ -12,6 +14,7 @@
 #include "mesh/SolverMeshValidator.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -217,10 +220,126 @@ int compareNative(femm::AnalysisSession &materialized,
     return 0;
 }
 
+int checkIndependentExcitation()
+{
+    using namespace femm;
+    auto model = makeTwoTileModel();
+    model.tiles.clear();
+    model.tiles.push_back(annularTile("rotor", 0.04, 0.05, 60., 6,
+                                      tiled::Closure::Closed, true));
+    model.tiles.push_back(annularTile("stator", 0.06, 0.08, 60., 6,
+                                      tiled::Closure::Closed, false));
+    for (auto &tile : model.tiles) {
+        for (auto &arc : tile.geometry.arcs) arc.maxSegDegrees = 5.;
+        for (auto &label : tile.geometry.labels) label.maxArea = 1e-3;
+    }
+    model.tiles.at(1).geometry.labels.at(0).circuit = -1;
+    auto local = std::make_unique<CMCircuit>();
+    local->CircName = "aux";
+    local->CircType = 1;
+    local->Amps = 0.;
+    model.circuitProps.push_back(std::move(local));
+    tiled::TileLabelOverride rotor, stator;
+    rotor.tile = "rotor";
+    rotor.label = "coil";
+    rotor.turnScale = {1., -1., 1., -1., 1., -1.};
+    stator.tile = "stator";
+    stator.label = "coil";
+    stator.circuit = {1, -1, -1, 1, -1, -1};
+    stator.turnScale = {1., 1., 1., -1., 1., 1.};
+    model.overrides = {rotor, stator};
+
+    fmesher::TangleMesherBackend mesher;
+    auto mesh = fmesher::meshTiledModel(model, mesher);
+    if (!mesh.ok)
+        return fail("asymmetric ring meshing failed");
+    const auto makeProblem = [&] {
+        auto problem = tiled::buildTileProblem(model, 0);
+        problem->nodelist.clear();
+        problem->linelist.clear();
+        problem->arclist.clear();
+        problem->labellist.clear();
+        return problem;
+    };
+    auto reference = std::make_shared<FSolverAnalysisBackend>();
+    auto native = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession mat(ModelDefinition(makeProblem()), reference);
+    AnalysisSession nat(ModelDefinition(makeProblem()), native);
+    mat.setInstancedMesh(mesh.instanced);
+    nat.setInstancedMesh(std::move(mesh.instanced));
+    nat.setNativeInstanced(true);
+    mat.synchronize();
+    nat.synchronize();
+    const auto view = nat.logicalView();
+    if (!view || !view->valid() || !view->periodicConstraints().empty() ||
+        view->airGaps().size() != 1)
+        return fail("asymmetric full ring must have an AGE and no periodic node constraints");
+
+    // Equivalent stator elements still have independent global DOFs outside
+    // the explicitly welded adjacent seams.
+    const auto labelA = 6u;
+    const auto labelB = 8u;
+    const auto &statorMesh = nat.instancedMesh()->templates.at(1).localMesh;
+    if (statorMesh.nodes.empty())
+        return fail("asymmetric ring has no stator DOFs");
+    for (std::size_t i = 0; i < statorMesh.nodes.size(); ++i)
+        if (view->nodeFor(labelA, i) == view->nodeFor(labelB, i))
+            return fail("asymmetric compact ring shares independent slot DOFs");
+    if (nat.prepared().labels.at(labelA).InCircuit != 1 ||
+        nat.prepared().labels.at(labelB).InCircuit != -1 ||
+        nat.prepared().labels.at(9).Turns != -1)
+        return fail("asymmetric compact ring has incorrect circuit/turn overrides");
+
+    const auto solve = [&] {
+        xfemm_test::MatrixFieldOptions options;
+        options.maximumRelativeResidual = 2e-3;
+        options.residualAgreementTolerance = 1e-5;
+        TrialSolution trial;
+        const auto result = xfemm_test::compareMatrixFieldSessions(
+            mat, *reference, nat, *native, options, &trial);
+        if (!result.passed)
+            throw std::runtime_error(result.message);
+        FPProc post;
+        const auto &geometry = reference->solvedSolver();
+        xfemm_test::prepareCircuitPostprocessor(post, mat.model().problem(),
+            geometry, geometry, trial.real->nodal.magneticVectorPotential);
+        std::array<CComplex, 2> samples;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto &label = mat.prepared().labels.at(i == 0 ? labelA : labelB);
+            CMPointVals point;
+            if (!post.GetPointValues(label.x, label.y, point))
+                throw std::runtime_error("asymmetric ring coil sample not found");
+            samples[i] = CComplex(point.B1.re, point.B2.re);
+        }
+        return samples;
+    };
+    const auto before = solve();
+    for (auto *session : {&mat, &nat})
+        session->setCircuitCurrent(session->model().circuit("aux"), CComplex(4., 0.));
+    const auto after = solve();
+    const auto localDelta = abs(after[0] - before[0]);
+    const auto witnessDelta = abs(after[1] - before[1]);
+    std::cout << "asymmetric ring local_delta_B_T=" << localDelta
+              << " witness_delta_B_T=" << witnessDelta << '\n';
+    if (!std::isfinite(localDelta) || !std::isfinite(witnessDelta) ||
+        localDelta <= 1e-5 || localDelta <= 1.2 * witnessDelta)
+        return fail("independent current did not produce a measurable local field response");
+    if (nat.materializationCount() || nat.viewGenerationCount() != 1 ||
+        native->nativeOrderingBuildCount() != 1 ||
+        mat.materializationCount() != 1 || reference->orderingCount() != 1)
+        return fail("current change rebuilt asymmetric mesh or ordering");
+    return 0;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--asymmetry") {
+        try { return checkIndependentExcitation(); }
+        catch (const std::exception &e) { return fail(e.what()); }
+    }
+    if (argc != 1) return fail("usage: tiled_model_airgap_test [--asymmetry]");
     if (const int status = checkCompactRingPositioning())
         return status;
     femm::tiled::TiledModel model = makeTwoTileModel();

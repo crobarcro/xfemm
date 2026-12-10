@@ -481,9 +481,11 @@ expanded mesh, with the materialized path retained as an oracle.
     [full-ring five-state sweep](https://github.com/crobarcro/xfemm/actions/runs/48620140317)
     passed under legacy and default PETSc, including fixed-angle load
     changes and a measurable nonlinear response in the steel.
-  - [ ] **G5.7b: asymmetric per-instance excitation.** Show measurable
-    differences between identical slots under independent drives without
-    introducing electromagnetic periodicity.
+  - [x] **G5.7b: asymmetric per-instance excitation.** Compact and full-ring
+    cases passed under legacy and default PETSc. Independently driving one
+    slot changed its B and nonlinear steel permeability far more than
+    the witness slot, without new topology, ordering or periodic constraints.
+    [Full-ring results](https://github.com/crobarcro/xfemm/actions/runs/48625936024).
   - [ ] **G5.8: independent full-ring comparison.** Compare physical
     observables against a separately drawn and meshed conventional 360°
     model, with consistent drives and mesh-sensitivity evidence.

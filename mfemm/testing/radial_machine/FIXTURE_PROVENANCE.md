@@ -369,3 +369,43 @@ to repeat with default PETSc. The older `--excited` diagnostic (0°, driven
 5°, driven 15°) also converged locally on the corrected master with
 PETSc 3.15.5, without a solver override. It skipped the independent
 physical comparison and did not qualify a loaded 360° machine.
+
+
+## G5.7b independent slot excitation
+
+The full-ring test gives both signed sides of stator slot 0 their own
+series circuit, leaving the opposite turns (+200 and −200), slot
+geometry, magnetization, and all other circuit assignments unchanged.
+At 5° the baseline is electrically equivalent to balanced operation
+with phase 1 at +1.25 A. The second solve reverses only the slot-0
+current to −1.25 A, a change of 500 A·turn on each side, with opposite
+signs. Compare changes in B in that slot with the unchanged slot one
+pole-pair away, in addition to the full same-mesh comparisons. The
+explicit circuit metadata and the distinct logical node IDs are
+checked, and the ring has no periodic field constraints.
+
+The [full-ring sweep](https://github.com/crobarcro/xfemm/actions/runs/48621623177)
+passed the strict same-mesh gates under legacy and default PETSc.
+The [nonlinear local-state repeat](https://github.com/crobarcro/xfemm/actions/runs/48625936024)
+also passed on both. The maximum B-vector change in the changed slot
+was 51.08 mT versus 2.52–2.53 µT at the undriven witness. The RMS
+change in element secant relative permeability in the driven slot's
+nonlinear steel was about 143.8, versus 2.26 at the witness. These
+measurements demonstrate separate field and nonlinear material states
+on geometrically identical templates. The two paths still matched on
+the same mesh, topology and order were reused, and the native solver
+did not materialize geometry.
+
+The standard compact test does not require a second checked-in
+fixture. It uses the existing test's rotatable annular templates with
+two sides of an auxiliary series winding in opposite stator instances.
+Increasing its current from 0 to 4 A produced a 10.3 mT local B change
+versus 0.049 mT at an undriven witness in the legacy test. The strict
+same-mesh A, matrix/RHS, independently calculated residual, and
+element B/H checks also run with default PETSc. No remeshing or
+reordering occurs when the auxiliary current changes.
+
+```sh
+ctest --test-dir build -R '^native_machine_g5_7_compact_asymmetry$' -V
+ctest --test-dir build-g56 -R '^native_machine_g5_7_full_asymmetry$' -V
+```

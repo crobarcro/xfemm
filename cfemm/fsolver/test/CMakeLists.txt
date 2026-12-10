@@ -131,6 +131,11 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_7_full_balanced PROPERTIES
         TIMEOUT 7200 RUN_SERIAL TRUE
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.7;extended-machine")
+    add_test(NAME native_machine_g5_7_full_asymmetry
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --asymmetric)
+    set_tests_properties(native_machine_g5_7_full_asymmetry PROPERTIES
+        TIMEOUT 7200 RUN_SERIAL TRUE
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.7;extended-machine")
 endif()
 
 # The original issue #81 mesh is intentionally NOT refined. Keep it separate
@@ -187,6 +192,10 @@ target_link_libraries(tiled_model_airgap_test PRIVATE native_equivalence)
 add_test(NAME tiled_model_airgap COMMAND tiled_model_airgap_test)
 set_tests_properties(tiled_model_airgap PROPERTIES
     LABELS "solver;Tangle;tiled;instanced;unit")
+
+add_test(NAME native_machine_g5_7_compact_asymmetry COMMAND tiled_model_airgap_test --asymmetry)
+set_tests_properties(native_machine_g5_7_compact_asymmetry
+    PROPERTIES TIMEOUT 120 LABELS "magnetics;solver;instanced;native;AGE;G5.7")
 
 add_executable(native_static2d_test native_static2d_test.cpp)
 target_link_libraries(native_static2d_test PRIVATE native_equivalence)
