@@ -12,17 +12,20 @@ on:
           - zero-current
           - balanced
           - asymmetric
+          - age-relative
           - independent
+          - independent-as-authored
           - independent-refined
           - independent-fine-cogging
           - independent-quality-control
           - independent-fine-full
           - independent-guided-full
           - independent-graded-full
+          - independent-graded-refined-full
           - independent-matched-quality-full
           - independent-rotor-air-full
           - independent-stator-air-full
-          - age-relative
+          - independent-collar-air-full
         default: zero-current
   push:
     branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*", "validation/g-age-relative-*"]
@@ -46,12 +49,15 @@ jobs:
         || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control')
         || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full')
         || (startsWith(github.ref_name, 'validation/g5-8-stator-air-') && 'independent-stator-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-collar-air-') && 'independent-collar-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-graded-refined-') && 'independent-graded-refined-full')
         || (startsWith(github.ref_name, 'validation/g5-8-graded-') && 'independent-graded-full')
         || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full')
         || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full')
         || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full')
         || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging')
         || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined')
+        || (startsWith(github.ref_name, 'validation/g5-8-as-authored-') && 'independent-as-authored')
         || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent')
         || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric')
         || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced')
@@ -73,7 +79,9 @@ jobs:
             use_petsc=ON
           fi
           fixture_args=()
-          if [ "$VALIDATION_SUITE" = independent-refined ]; then
+          if [ "$VALIDATION_SUITE" = independent-as-authored ]; then
+            fixture_args=(-DXFEMM_ENABLE_G58_AS_AUTHORED_STUDY=ON)
+          elif [ "$VALIDATION_SUITE" = independent-refined ]; then
             data=mfemm/testing/radial_machine/data
             refined="$PWD/radial_machine_sliding_full_refined.fem"
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
@@ -91,12 +99,19 @@ jobs:
               mesh_args=(--rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005
                          --stator-air-diameter-m 0.000125)
               fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-graded-refined-full ]; then
+              mesh_args=(--rotor-air-guide-phase 1.9 --outer-rotor-air-diameter-m 0.00004
+                         --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
             elif [ "$VALIDATION_SUITE" = independent-matched-quality-full ]; then
               mesh_args=(--minimum-angle-deg 30)
             elif [ "$VALIDATION_SUITE" = independent-rotor-air-full ]; then
               mesh_args=(--rotor-air-diameter-m 0.0001)
             elif [ "$VALIDATION_SUITE" = independent-stator-air-full ]; then
               mesh_args=(--minimum-angle-deg 30 --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-collar-air-full ]; then
+              mesh_args=(--rotor-air-diameter-m 0.0001 --stator-air-diameter-m 0.000125)
               fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
             fi
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
@@ -139,12 +154,13 @@ jobs:
             zero-current) test_name=native_machine_g5_6_full_zero_current ;;
             balanced) test_name=native_machine_g5_7_full_balanced ;;
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
+            age-relative) test_name=native_age_relative_angles ;;
             independent) test_name=native_machine_g5_8_independent_full ;;
+            independent-as-authored) test_name=native_machine_g5_8_independent_as_authored ;;
             independent-refined) test_name=native_machine_g5_8_independent_refined ;;
             independent-fine-cogging) test_name=native_machine_g5_8_independent_fine_cogging ;;
             independent-quality-control) test_name=native_machine_g5_8_independent_quality_control ;;
             independent-*-full) test_name=native_machine_g5_8_independent_fine_full ;;
-            age-relative) test_name=native_age_relative_angles ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \
