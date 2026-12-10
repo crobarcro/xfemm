@@ -490,10 +490,11 @@ expanded mesh, with the materialized path retained as an oracle.
     360° reference now meshes and converges at zero, balanced and asymmetric
     excitation. Strict native/materialized comparisons pass, but the
     [independent physical gates](https://github.com/crobarcro/xfemm/pull/89)
-    did not pass. The fine original-quality cogging control cleared B/H
-    and both torque gates, but not the rotor weighted-stress force. Loaded
-    and asymmetric independent qualification is still open. See the fixture
-    provenance for numerical results and reproduction commands.
+    initially did not pass. A graded rotor air collar and matched stator
+    air caps passed all four states on two independent meshes under
+    default PETSc without changing the original gates. Full close-out
+    still needs legacy confirmation and the registered release run.
+    See fixture provenance for the successful and unsuccessful controls.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
     can be verified independently of the full G5 equivalence suite, which

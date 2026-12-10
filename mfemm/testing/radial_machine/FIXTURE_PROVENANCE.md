@@ -766,3 +766,14 @@ All 128 reported linear solves (including stress masks) returned
 `CONVERGED_RTOL`, with a maximum of 715 iterations.
 The 1,830 s and 2.01 GiB peak RSS were for the entire three-path test
 with comparison and post-processing, not the native solve alone.
+
+The [second graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48642203081)
+also passed, with an independently remeshed 40 µm outer rotor-air band
+and a 1.9° guide phase. Its maximum B error was 0.01883 T. The maximum
+weighted-stress and direct AGE force component errors were 0.06302 and
+0.06200 N. The independent versus tiled slot-field response differed
+by 0.0696 mT against a 0.1995 mT limit. The AGE force changed by
+0.1480 N conventional and 0.1438 N tiled when the slot was reversed.
+These checks confirm that the passing force and field results did not
+depend on the original guide position or on a vanishing loaded signal.
+The runtime was 1,429 s and the complete test process peaked at 2.09 GiB.

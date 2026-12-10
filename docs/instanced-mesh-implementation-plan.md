@@ -419,15 +419,15 @@ native mesh materialization are checked. See [G5.6](https://github.com/crobarcro
 [asymmetric excitation](https://github.com/crobarcro/xfemm/pull/88).
 
 The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
-converged at all required initial points under both backends. It did not
-pass the physical equivalence gates. The fine cogging control that retained
-the original tiled triangle-quality setting cleared point B/H and both
-torque comparisons at 0° and 2.5°, but the rotor weighted-stress force
-still missed its gate. Independently meshed loaded and asymmetric points
-are not qualified. Keep the materialized same-mesh oracle and the
-independent cross-mesh test as separate acceptance requirements. Do not
-infer G5.8 from matching circuit linkage, energy, finite cogging torque,
-or strict native/materialized residuals alone.
+converged at all required initial points under both backends. The
+as-authored and some refined meshes did not pass the physical gates.
+The separate rotor and stator refinements identified a mesh-sensitive
+default stress mask and a stator-side peak field error. Combining a
+graded current-free rotor air collar and matched stator-air refinement
+passed all four states on two independent redraw meshes under default
+PETSc. The registered full-ring test still needs its equivalent legacy
+pass. The independent physical and materialized same-mesh gates remain
+separate. See the fixture provenance for exact profiles and results.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
 relative-angle behavior and explain the original sector redraw-contour
