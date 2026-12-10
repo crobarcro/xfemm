@@ -420,12 +420,14 @@ native mesh materialization are checked. See [G5.6](https://github.com/crobarcro
 
 The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
 converged at all required initial points under both backends. It did not
-pass the physical equivalence gates. In particular, localized peak gap B/H
-differences and weighted-stress discrepancies survive matched near-gap
-refinement. Keep the materialized same-mesh oracle and the independent
-cross-mesh test as separate acceptance requirements. Do not infer G5.8 from
-matching circuit linkage, energy, the finite cogging torque, or the tight
-native/materialized residuals alone.
+pass the physical equivalence gates. The fine cogging control that retained
+the original tiled triangle-quality setting cleared point B/H and both
+torque comparisons at 0° and 2.5°, but the rotor weighted-stress force
+still missed its gate. Independently meshed loaded and asymmetric points
+are not qualified. Keep the materialized same-mesh oracle and the
+independent cross-mesh test as separate acceptance requirements. Do not
+infer G5.8 from matching circuit linkage, energy, finite cogging torque,
+or strict native/materialized residuals alone.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
 relative-angle behavior and explain the original sector redraw-contour
@@ -434,9 +436,12 @@ virtual work. They do not remove G5.8's full-ring force/torque requirement.
 The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
 expands geometry only when explicitly opening FPProc, and the corrected
 [standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
-solves without that adapter or expanded native topology. Each PR remains
-subject to maintainer review. Do not start Stage 6 on the basis of these
-partial results.
+solves without that adapter or expanded native topology. An
+[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48635187310)
+of the seven review branches passed all seven ordinary jobs, including
+Triangle, Tangle, PETSc, the original issue #81 regressions, sanitizers,
+Python, GNU Octave and MATLAB. Each PR remains subject to maintainer
+review. Do not start Stage 6 on the basis of these partial results.
 
 #### G5.5 validation evidence (2026-12-08)
 
