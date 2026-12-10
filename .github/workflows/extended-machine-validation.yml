@@ -4,15 +4,21 @@ name: Extended machine validation
 # before workflow_dispatch becomes available on the default branch.
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Full-ring validation suite
+        type: choice
+        options: [zero-current, balanced]
+        default: zero-current
   push:
-    branches: ["validation/g5-6-*"]
+    branches: ["validation/g5-6-*", "validation/g5-7a-*"]
 
 permissions:
   contents: read
 
 jobs:
-  full-ring-zero-current:
-    name: Full-ring zero current (${{ matrix.solver }})
+  full-ring:
+    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -20,6 +26,7 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
+      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -49,6 +56,9 @@ jobs:
           if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
             pkg-config --modversion PETSc
           fi
+      - name: Run the standard loaded-sector regression
+        if: env.VALIDATION_SUITE == 'balanced'
+        run: ctest --test-dir build --no-tests=error -R '^native_machine_g5_7_balanced$' -V
       - name: Run the full-ring qualification
         shell: bash
         run: |
@@ -57,13 +67,17 @@ jobs:
           else
             unset PETSC_OPTIONS
           fi
+          case "$VALIDATION_SUITE" in
+            zero-current) test_name=native_machine_g5_6_full_zero_current ;;
+            balanced) test_name=native_machine_g5_7_full_balanced ;;
+            *) exit 2 ;;
+          esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \
-            -R '^native_machine_g5_6_full_zero_current$' -V 2>&1 \
-            | tee "g56-$XFEMM_SOLVER_BACKEND.log"
+            -R "^${test_name}$" -V 2>&1 | tee "machine-$XFEMM_SOLVER_BACKEND.log"
       - name: Retain diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: g56-${{ matrix.solver }}
-          path: g56-${{ matrix.solver }}.log
+          name: machine-${{ matrix.solver }}
+          path: machine-${{ matrix.solver }}.log
           if-no-files-found: ignore
