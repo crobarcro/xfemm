@@ -685,10 +685,10 @@ asymmetric 5°/1.25 A force locally, with default weighted stress
 (−0.10094, +0.01257) N and direct AGE stress (−0.09119, −0.01500) N.
 These single-reference solves do not replace the complete comparisons.
 
-The [first fine four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
+The [first fine four-state run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
 passed all same-mesh gates and all independent torque, linkage and energy
-gates. At loaded 5° the independently sampled stator-air error was
-0.05394 T against a 0.05024 T limit in both balanced and slot-reversed
+gates under legacy and default PETSc. At loaded 5° the independently
+sampled stator-air error was 0.05394 T against a 0.05024 T limit in both balanced and slot-reversed
 states. The sample was the Y component of B at r = 58.15 mm and 293.75°.
 The default weighted-stress force still missed its absolute gate, but
 the asymmetric direct AGE force was (−0.1293, −0.0340) N conventional
@@ -703,16 +703,30 @@ both sides even when only the rotor geometry is given mesh guides.
 That result is not evidence that a rotor refinement alone controls
 the stator-side field interpolation.
 The [100 µm rotor-only refinement](https://github.com/crobarcro/xfemm/actions/runs/48638023894)
-passed all four default rotor-force comparisons under legacy, including
-an unchanged loaded maximum-component gate, without any mesh guides.
+passed all four default rotor-force comparisons under both backends
+without any mesh guides.
 Tightening only the rotor air reduced its maximum force error to below
 0.084 N. The loaded B error remained 0.05385 T against a 0.05023 T limit,
 at the same stator sample. This isolates the outstanding loaded B/H
 error from rotor-side force discretization. The control with both
 smaller air collars tests the simpler geometry without mesh guides.
+
+The [matched 30° quality control](https://github.com/crobarcro/xfemm/actions/runs/48637559347)
+met every independent gate except the default 0° force under both
+backends. At 0° the force error was 0.1266 N against 0.1190 N.
+The worst point B error over the four operating points fell to
+0.01785 T. At the independently loaded 5° point it was 0.01706 T
+against 0.04891 T. Increasing triangle quality can fix the sampled
+fields without settling the weighted-stress cancellation error.
 The matched stator refinement tightens the air labels within 57.8–60 mm
 to 125 µm on both independent meshes and leaves the AGE angle cap at
-0.125°.
+0.125°. The [matched-stator PETSc control](https://github.com/crobarcro/xfemm/actions/runs/48639484856)
+with both minimum triangle angles at 30° lowered the loaded peak B
+error to 0.01134 T against a 0.04871 T limit. B/H and both torques
+met their limits at all four points. The default rotor force still
+missed at the first three states, for example 0.13490 N against
+0.12024 N at balanced 5°. The rotor-only and stator controls therefore
+address different quantifiable errors.
 
 ```sh
 data=mfemm/testing/radial_machine/data
