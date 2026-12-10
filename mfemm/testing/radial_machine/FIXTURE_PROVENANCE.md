@@ -766,6 +766,12 @@ All 128 reported linear solves (including stress masks) returned
 `CONVERGED_RTOL`, with a maximum of 715 iterations.
 The 1,830 s and 2.01 GiB peak RSS were for the entire three-path test
 with comparison and post-processing, not the native solve alone.
+The [repeat with strengthened checks](https://github.com/crobarcro/xfemm/actions/runs/48641428968)
+passed in default PETSc as well. It explicitly measured the
+0.06291 N direct AGE force error against a 0.10944 N limit and the
+0.0697 mT asymmetric field-response error against a 0.1995 mT limit.
+The local CTest setup regenerated the exact 50 µm fixture (SHA-256
+`462521e32244251e06ba2b4c9e57e281ed5af5e638a3743b8ea62d4d3fb447ac`).
 
 The [second graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48642203081)
 also passed, with an independently remeshed 40 µm outer rotor-air band
