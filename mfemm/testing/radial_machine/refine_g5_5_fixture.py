@@ -59,7 +59,7 @@ def refine_local_air(lines, diameter_m, rmin, rmax):
     return "\n".join(lines) + "\n"
 
 
-def guide_full_rotor_air(lines, arc_degrees, phase_deg):
+def guide_full_rotor_air(lines, arc_degrees, phase_deg, outer_air_diameter_m=None):
     """Divide the current-free rotor air collar into three annular mesh regions.
 
     The unmarked edges and copied Air labels do not specify a boundary
@@ -91,15 +91,20 @@ def guide_full_rotor_air(lines, arc_degrees, phase_deg):
         raise ValueError("rotor air guides require the pinned 360-degree RNFoundry fixture")
     air_markers = air_material_indices(lines)
     step = (inner - lower) / 3
-    candidates = [label for label in rows("NumBlockLabels")
-                  if lower + 2 * step < math.hypot(*map(float, label[:2])) < inner
+    # The graded outer band begins just inside the original 57 mm Air
+    # label. It contains the default stress mask's mid-level when the
+    # outer air is substantially finer than the inner part of the collar.
+    outer_guide = 0.05699 if outer_air_diameter_m is not None else lower + 2 * step
+    label_start, _ = section(lines, "NumBlockLabels")
+    candidates = [(i, label) for i, label in enumerate(rows("NumBlockLabels"), label_start + 1)
+                  if outer_guide < math.hypot(*map(float, label[:2])) < inner
                   and int(label[2]) in air_markers and int(label[4]) == 0]
     if len(candidates) != 1:
         raise ValueError("expected one unexcited Air label in the outer rotor collar")
-    air = candidates[0]
+    air_line, air = candidates[0]
     guide_nodes, guide_arcs, guide_labels = [], [], []
     for j in (1, 2):
-        r = lower + step * j
+        r = lower + step if j == 1 else outer_guide
         base = len(nodes) + len(guide_nodes)
         for i in range(10):
             theta = math.radians(phase_deg + 36 * i)
@@ -110,6 +115,10 @@ def guide_full_rotor_air(lines, arc_degrees, phase_deg):
         theta = math.radians(phase_deg + 3.1)
         guide_labels.append("\t".join(
             [f"{r * math.cos(theta):.17g}", f"{r * math.sin(theta):.17g}", *air[2:]]))
+    if outer_air_diameter_m is not None:
+        prior = float(air[3])
+        air[3] = str(min(prior, outer_air_diameter_m) if prior > 0 else outer_air_diameter_m)
+        lines[air_line] = "\t".join(air)
     append("NumPoints", guide_nodes)
     append("NumArcSegments", guide_arcs)
     append("NumBlockLabels", guide_labels)
@@ -127,6 +136,8 @@ if __name__ == "__main__":
     parser.add_argument("--diameter-m", type=float, default=0.00075)
     parser.add_argument("--rotor-air-guide-phase", type=float, default=None,
                         help="add unmarked mesh guides to the conventional full rotor air collar")
+    parser.add_argument("--outer-rotor-air-diameter-m", type=float, default=None,
+                        help="refine only the outer band of the guided rotor air collar")
     parser.add_argument("--rotor-air-diameter-m", type=float, default=None,
                         help="further refine only current-free rotor-side air")
     parser.add_argument("--stator-air-diameter-m", type=float, default=None,
@@ -153,8 +164,13 @@ if __name__ == "__main__":
         if not math.isfinite(args.stator_air_diameter_m) or args.stator_air_diameter_m <= 0:
             parser.error("stator air diameter must be finite and positive")
         output = refine_local_air(output.splitlines(), args.stator_air_diameter_m, 0.0578, 0.060)
+    if args.outer_rotor_air_diameter_m is not None:
+        if (args.rotor_air_guide_phase is None or not math.isfinite(args.outer_rotor_air_diameter_m)
+                or args.outer_rotor_air_diameter_m <= 0):
+            parser.error("outer rotor air refinement requires guides and a positive finite diameter")
     if args.rotor_air_guide_phase is not None:
         if not math.isfinite(args.rotor_air_guide_phase):
             parser.error("rotor air guide phase must be finite")
-        output = guide_full_rotor_air(output.splitlines(), args.arc_degrees, args.rotor_air_guide_phase)
+        output = guide_full_rotor_air(output.splitlines(), args.arc_degrees, args.rotor_air_guide_phase,
+                                      args.outer_rotor_air_diameter_m)
     args.target.write_text(output, encoding="utf-8")
