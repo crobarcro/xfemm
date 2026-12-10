@@ -12,6 +12,7 @@ on:
           - zero-current
           - balanced
           - asymmetric
+          - age-relative
           - independent
           - independent-as-authored
           - independent-refined
@@ -27,7 +28,7 @@ on:
           - independent-collar-air-full
         default: zero-current
   push:
-    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
+    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*", "validation/g-age-relative-*"]
 
 permissions:
   contents: read
@@ -44,6 +45,7 @@ jobs:
     env:
       VALIDATION_SUITE: >-
         ${{ inputs.suite
+        || (startsWith(github.ref_name, 'validation/g-age-relative-') && 'age-relative')
         || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control')
         || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full')
         || (startsWith(github.ref_name, 'validation/g5-8-stator-air-') && 'independent-stator-air-full')
@@ -120,6 +122,9 @@ jobs:
             -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc" \
             -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON "${fixture_args[@]}"
           cmake --build build --target native_machine_g5_5_test -j2
+          if [ "$VALIDATION_SUITE" = age-relative ]; then
+            cmake --build build --target tiled_model_airgap_test -j2
+          fi
       - name: Record build and runtime environment
         run: |
           git rev-parse HEAD
@@ -149,6 +154,7 @@ jobs:
             zero-current) test_name=native_machine_g5_6_full_zero_current ;;
             balanced) test_name=native_machine_g5_7_full_balanced ;;
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
+            age-relative) test_name=native_age_relative_angles ;;
             independent) test_name=native_machine_g5_8_independent_full ;;
             independent-as-authored) test_name=native_machine_g5_8_independent_as_authored ;;
             independent-refined) test_name=native_machine_g5_8_independent_refined ;;
