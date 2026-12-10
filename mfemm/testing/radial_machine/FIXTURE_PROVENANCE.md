@@ -309,3 +309,50 @@ Verify all other inputs match. A corrected pass plus a reproduced
 pre-fix KSP failure is the causal evidence; green refined CI alone is not.
 The original CG+ILU suitability question is separate from this particular
 reproducer. Do not close #81 until the results are recorded.
+
+
+## G5.7a balanced excitation
+
+The same pinned windings are used without changing any circuit assignment:
+the two sides in each slot have signed turns +200 and −200, and the phasing
+per three slots is 1, 3, 2 in both layers. Zero sum of the three phase
+currents and zero net signed turns in each phase are checked independently.
+These are instantaneous phase currents in amperes, not RMS currents.
+The opposite sides and three-slot repetition also mean the fixture's
+loaded excitation should not be labelled as fundamental d/q current for
+the six-pole-pair rotor. The test uses two well-defined phase-vector angles
+instead, retaining the actual pinned winding.
+
+At 5° the fixed-angle sequence is zero, 0.125 A peak, 1.25 A peak, and 5 A
+peak, with phase vector `(I, -I/2, -I/2)`. The effective peak ampere-turns
+per driven side are 25, 250, and 1000 A·turn. At 12.5° mechanical, a
+reversed, quadrature phase vector changes which winding carries the
+current. A conventional Triangle mesh of the checked-in sector gives
+coil-side areas of about 52 mm². The three drives are thus approximately
+0.48, 4.8, and 19 A/mm² spread over each coil pack, or about 0.8, 8,
+and 32 A/mm² at the design's 0.6 copper fill factor. The middle case is a
+representative instantaneous load, not a verified continuous rating, and
+the highest current is a magnetic stress case, not a thermal operating
+recommendation. The 36 AWG material is the fixture's FEMM conductor model,
+not a source for a thermal rating.
+
+The high-current check compares the steel B response at fixed angle with
+the linear extrapolation from the middle current. The weighted-stress
+rotor and Lorentz winding loads are evaluated on separate selections
+using the same two independent solves. Neither loaded mode reads the
+zero-current sector `.fem`; a matched independent model is G5.8.
+
+```sh
+data=mfemm/testing/radial_machine/data
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --excited
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --excited --single
+ctest --test-dir build-g56 -R '^native_machine_g5_7_full_balanced$' -V
+```
+
+The first command drives a five-point sector sweep. The second drives a
+single loaded point in standard CI. The opt-in CTest uses the complete
+360° machine. Set `XFEMM_SOLVER_BACKEND=petsc` on a PETSc-enabled build
+to repeat with default PETSc. The older `--excited` diagnostic (0°, driven
+5°, driven 15°) also converged locally on the corrected master with
+PETSc 3.15.5, without a solver override. It skipped the independent
+physical comparison and did not qualify a loaded 360° machine.

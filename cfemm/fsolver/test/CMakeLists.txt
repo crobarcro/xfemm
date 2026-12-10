@@ -109,16 +109,28 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.5")
 
+set(radial_machine_tiled_fixture
+    "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json")
+add_test(NAME native_machine_g5_7_balanced
+    COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --excited --single)
+set_tests_properties(native_machine_g5_7_balanced PROPERTIES
+    TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.7")
+
 option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
     "Register the opt-in full-ring RNFoundry machine validation" OFF)
 if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     add_test(NAME native_machine_g5_6_full_zero_current
         COMMAND native_machine_g5_5_test
-          "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json"
-          --qualify-full)
+          "${radial_machine_tiled_fixture}" --qualify-full)
     set_tests_properties(native_machine_g5_6_full_zero_current PROPERTIES
         TIMEOUT 7200 RUN_SERIAL TRUE
         LABELS "magnetics;solver;instanced;native;AGE;RNFoundry;G5.6;extended-machine")
+    add_test(NAME native_machine_g5_7_full_balanced
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --excited --full)
+    set_tests_properties(native_machine_g5_7_full_balanced PROPERTIES
+        TIMEOUT 7200 RUN_SERIAL TRUE
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.7;extended-machine")
 endif()
 
 # The original issue #81 mesh is intentionally NOT refined. Keep it separate
