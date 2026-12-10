@@ -1,0 +1,86 @@
+name: Instanced solver baseline
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["validation/g-benchmark-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    name: ${{ matrix.scope }} / ${{ matrix.solver }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [sector, full]
+        solver: [legacy, petsc]
+    env:
+      SCOPE: ${{ matrix.scope }}
+      XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install complex PETSc
+        if: matrix.solver == 'petsc'
+        run: sudo apt-get update && sudo apt-get install -y libpetsc-complex-dev
+      - name: Configure and build the benchmark
+        shell: bash
+        run: |
+          if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
+            compiler=mpicxx
+            use_petsc=ON
+          else
+            compiler=c++
+            use_petsc=OFF
+          fi
+          cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc"
+          cmake --build build --target instanced_solver_benchmark -j2
+      - name: Check the benchmark path and record build and hardware
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          git -C build/_deps/tangle_upstream-src rev-parse HEAD
+          lscpu
+          c++ --version
+          if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
+            pkg-config --modversion PETSc
+          fi
+          ctest --test-dir build --no-tests=error -R '^instanced_benchmark_native_path$' -V
+      - name: Measure each method in a separate process
+        shell: bash
+        run: |
+          data=mfemm/testing/radial_machine/data
+          if [ "$SCOPE" = full ]; then
+            divisor=1
+            conventional="$data/radial_machine_sliding_full.fem"
+          else
+            divisor=6
+            conventional="$data/radial_machine_sliding.fem"
+          fi
+          if [ "$XFEMM_SOLVER_BACKEND" = petsc ]; then
+            export PETSC_OPTIONS=-ksp_converged_reason
+          else
+            unset PETSC_OPTIONS
+          fi
+          for method in conventional materialized native; do
+            /usr/bin/time -v taskset -c 2 cfemm/bin/instanced_solver_benchmark \
+              --method "$method" --tiled "$data/radial_machine_tiled.json" \
+              --redraw "$conventional" --instance-divisor "$divisor" --repeats 3 2>&1 \
+              | tee "$method.log"
+          done
+      - name: Retain raw measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-${{ matrix.scope }}-${{ matrix.solver }}
+          path: |
+            conventional.log
+            materialized.log
+            native.log
+          if-no-files-found: ignore
