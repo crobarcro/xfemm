@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -608,16 +609,21 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
             for (std::size_t i = 0; i < x.size(); ++i)
                 gauge += (x[i] - y[i]) / x.size();
         double peak = 0., sum2 = 0., scale = 0.;
+        std::size_t worst = 0;
         for (std::size_t i = 0; i < x.size(); ++i) {
             const auto delta = x[i] - (y[i] + gauge);
             check(std::isfinite(delta), "nonfinite independent full-ring observable");
-            peak = std::max(peak, std::abs(delta));
+            if (std::abs(delta) > peak) {
+                peak = std::abs(delta);
+                worst = i;
+            }
             sum2 += delta * delta;
             scale = std::max(scale, std::max(std::abs(x[i]), std::abs(y[i] + gauge)));
         }
         const double limit = abs + rel * scale;
         std::cout << "G5.8 path=" << path << " observable=" << name
                   << " conventional_first=" << x.front() << " tiled_first=" << y.front()
+                  << " worst_index=" << worst
                   << " max_delta=" << peak << " rms_delta=" << std::sqrt(sum2 / x.size())
                   << " scale=" << scale << " initial_limit=" << limit << std::endl;
         passed &= peak <= limit;
@@ -652,6 +658,47 @@ void checkConventionalMaterialLaws(const FemmProblem &problem, const tiled::Tile
               a.BHpoints == b.BHpoints && a.Bdata == b.Bdata && a.Hdata == b.Hdata &&
               a.LamType == b.LamType && a.Cduct == b.Cduct,
               "independent machine material law differs: " + a.BlockName);
+    }
+}
+
+// Audit global geometry independently of the field solutions. Partition by
+// the two drawn rings and material names, not by label/element IDs.
+void compareFullRingAreas(const AnalysisSession &conventional, const AnalysisSession &tiled,
+                          double middleRadius)
+{
+    using Areas = std::map<std::pair<bool, std::string>, double>;
+    const auto measure = [&](const AnalysisSession &session, std::vector<int> labels) {
+        const auto mesh = session.mesh();
+        const auto &materials = session.model().problem().blockproplist;
+        Areas area;
+        for (const auto &element : mesh->elements) {
+            const auto &a = mesh->nodes.at(element.nodes[0]);
+            const auto &b = mesh->nodes.at(element.nodes[1]);
+            const auto &c = mesh->nodes.at(element.nodes[2]);
+            const auto radius = std::hypot(a.x + b.x + c.x, a.y + b.y + c.y) / 3.;
+            const auto &name = materials.at(labels.at(element.regionAttribute - 1))->BlockName;
+            area[{radius < middleRadius, name}] +=
+                std::abs((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x)) / 2.;
+        }
+        return area;
+    };
+    std::vector<int> originalLabels, tiledLabels;
+    for (const auto &label : conventional.model().problem().labellist)
+        if (!label->isHole()) originalLabels.push_back(label->BlockType);
+    for (const auto &label : tiled.prepared().labels) tiledLabels.push_back(label.BlockType);
+    const auto a = measure(conventional, originalLabels);
+    const auto b = measure(tiled, tiledLabels);
+    check(a.size() == b.size() && !a.empty(), "independent full ring has different material domains");
+    for (const auto &entry : a) {
+        const auto &key = entry.first;
+        const auto originalArea = entry.second;
+        const auto tiledArea = b.at(key);
+        const auto relative = std::abs(originalArea - tiledArea) / originalArea;
+        std::cout << "G5.8 material_area rotor=" << key.first << " material=" << key.second
+                  << " conventional_m2=" << originalArea << " tiled_m2=" << tiledArea
+                  << " relative_delta=" << relative << std::endl;
+        check(std::isfinite(relative) && relative <= 1e-3,
+              "independent geometry disagrees on the area of " + key.second);
     }
 }
 
@@ -964,7 +1011,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
                 FiveDegreeResult *qualification = nullptr, bool asymmetric = false,
                 bool independentFull = false, double arcCap = 0.,
-                double diameterCap = 0.)
+                double diameterCap = 0., bool coggingOnly = false)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -1122,8 +1169,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
     constexpr double loadPeak = 1.25;
     constexpr double stressPeak = 5.;
-    const std::vector<MachineState> states = independentFull ?
-        std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.),
+    const std::vector<MachineState> states = coggingOnly ?
+        std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.)} :
+        independentFull ? std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.),
                                   balancedState(5., loadPeak), balancedState(5., loadPeak)} :
         asymmetric ?
         std::vector<MachineState>{balancedState(5., loadPeak), balancedState(5., loadPeak)} :
@@ -1151,6 +1199,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
               std::abs(originalMesh->airGaps.front().outerRadius - expanded->airGaps.front().outerRadius) < 1e-10 &&
               original->model().problem().Depth == fixture.reference.model().problem().Depth,
               "independent reference does not model the same 360-degree AGE/depth");
+        const auto &ring = expanded->airGaps.front();
+        compareFullRingAreas(*original, fixture.reference, (ring.innerRadius + ring.outerRadius) / 2.);
         std::cout << "G5.8 conventional_nodes=" << originalMesh->nodes.size()
                   << " conventional_elements=" << originalMesh->elements.size()
                   << " conventional_AGE_intervals=" << originalMesh->airGaps.front().totalArcElements
@@ -1517,14 +1567,17 @@ int main(int argc, char **argv)
 {
     if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
-            check(argc == 4 || argc == 6, "expected full.fem and optionally arc cap and diameter cap");
-            const double arcCap = argc == 6 ? std::stod(argv[4]) : 0.;
-            const double diameterCap = argc == 6 ? std::stod(argv[5]) : 0.;
+            check(argc == 4 || argc == 6 ||
+                  (argc == 7 && std::string(argv[6]) == "--cogging-only"),
+                  "expected full.fem, optional arc and diameter caps, and optional --cogging-only");
+            const double arcCap = argc >= 6 ? std::stod(argv[4]) : 0.;
+            const double diameterCap = argc >= 6 ? std::stod(argv[5]) : 0.;
             check(argc == 4 || (std::isfinite(arcCap) && arcCap > 0. &&
                                 std::isfinite(diameterCap) && diameterCap > 0.),
                   "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
-            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true, arcCap, diameterCap);
+            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true,
+                       arcCap, diameterCap, argc == 7);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 FAILED: " << e.what() << "\n";

@@ -8,7 +8,7 @@ on:
       suite:
         description: Full-ring validation suite
         type: choice
-        options: [zero-current, balanced, asymmetric, independent, independent-refined]
+        options: [zero-current, balanced, asymmetric, independent, independent-refined, independent-fine-cogging]
         default: zero-current
   push:
     branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   full-ring:
-    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
+    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -26,7 +26,7 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
-      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
+      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging') || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined') || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -50,6 +50,12 @@ jobs:
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
               "$data/radial_machine_sliding_full.fem" "$refined" --arc-degrees 0.25
             fixture_args=(-DXFEMM_G58_REFINED_FIXTURE="$refined")
+          elif [ "$VALIDATION_SUITE" = independent-fine-cogging ]; then
+            data=mfemm/testing/radial_machine/data
+            refined="$PWD/radial_machine_sliding_full_fine.fem"
+            python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
+              "$data/radial_machine_sliding_full.fem" "$refined" --arc-degrees 0.125 --diameter-m 0.0004
+            fixture_args=(-DXFEMM_G58_FINE_FIXTURE="$refined")
           fi
           cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc" \
@@ -86,6 +92,7 @@ jobs:
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
             independent) test_name=native_machine_g5_8_independent_full ;;
             independent-refined) test_name=native_machine_g5_8_independent_refined ;;
+            independent-fine-cogging) test_name=native_machine_g5_8_independent_fine_cogging ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \
