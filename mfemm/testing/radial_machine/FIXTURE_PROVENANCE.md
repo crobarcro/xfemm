@@ -461,7 +461,7 @@ coil sample. This comparison does not remove the existing 12%
 point-B gate. It provides a separately measured field observable
 under a justified 3% gate.
 
-Changing only air-gap-region caps, run the next mesh level with:
+Run the matched near-gap refinement with:
 
 ```sh
 data=mfemm/testing/radial_machine/data
@@ -472,7 +472,13 @@ cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" \
 ```
 
 Both paths use the same caps but still draw and mesh independently.
-The test also checks the actual AGE interval counts rather than
+The matched variants follow G5.5 and set the tiled minimum triangle
+angle to the conventional value (15° rather than the pinned tiled
+30°). This controls quality across the two paths at that level but
+does not isolate the effect of the tighter near-gap mesh. The finer
+`--cogging-only --keep-tiled-min-angle` run retains the original
+quality setting of each mesh while changing the arc and area caps.
+The harness checks the actual AGE interval counts rather than
 assuming that matched caps produce identical discretization. None
 of the above evidence warrants relaxing a failing physical tolerance.
 

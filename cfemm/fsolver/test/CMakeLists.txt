@@ -161,6 +161,12 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         set_tests_properties(native_machine_g5_8_independent_fine_cogging PROPERTIES
             TIMEOUT 7200 RUN_SERIAL TRUE
             LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
+        add_test(NAME native_machine_g5_8_independent_quality_control
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+              "${XFEMM_G58_FINE_FIXTURE}" 0.125 0.0004 --cogging-only --keep-tiled-min-angle)
+        set_tests_properties(native_machine_g5_8_independent_quality_control PROPERTIES
+            TIMEOUT 7200 RUN_SERIAL TRUE
+            LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
     endif()
 endif()
 

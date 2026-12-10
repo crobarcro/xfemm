@@ -1011,7 +1011,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
                 FiveDegreeResult *qualification = nullptr, bool asymmetric = false,
                 bool independentFull = false, double arcCap = 0.,
-                double diameterCap = 0., bool coggingOnly = false)
+                double diameterCap = 0., bool coggingOnly = false, bool preserveMinAngle = false)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -1050,7 +1050,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
         checkConventionalMaterialLaws(*conventional, model);
         addConventionalAuxiliaryCircuit(*conventional, model);
         if (arcCap > 0.)
-            refineCoggingTileMesh(model, conventional->MinAngle, arcCap, diameterCap);
+            refineCoggingTileMesh(model, preserveMinAngle ? model.minAngle : conventional->MinAngle,
+                                  arcCap, diameterCap);
     }
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
@@ -1206,6 +1207,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
                   << " conventional_AGE_intervals=" << originalMesh->airGaps.front().totalArcElements
                   << " tiled_AGE_intervals=" << expanded->airGaps.front().totalArcElements
                   << " tiled_arc_cap_deg=" << arcCap << " tiled_diameter_cap_m=" << diameterCap
+                  << " tiled_min_triangle_angle_deg=" << model.minAngle
+                  << " conventional_min_triangle_angle_deg=" << original->model().problem().MinAngle
                   << std::endl;
         if (arcCap > 0.) {
             const auto minimumIntervals = static_cast<std::size_t>(std::ceil(360. / arcCap - 1e-9));
@@ -1407,6 +1410,16 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 nativePotential[reorder[n]] = nativeTrial.real->nodal.magneticVectorPotential[n];
             xfemm_test::prepareCircuitPostprocessor(nativePost, problem, matGeometry,
                                   fixture.nativeBackend->solvedSolver(), nativePotential);
+            if (coggingOnly) {
+                printGapDiagnostics(originalPost, matPost, originalGap, gap, state.angle);
+                CComplex originalFx, originalFy, tiledFx, tiledFy;
+                check(originalPost.gapDCForceIntegral(originalGap, originalFx, originalFy) == FPProcError::NoError &&
+                      matPost.gapDCForceIntegral(gap, tiledFx, tiledFy) == FPProcError::NoError,
+                      "could not compute direct AGE force diagnostic");
+                std::cout << "G5.8 AGE force diagnostic conventional_N=(" << originalFx.re
+                          << "," << originalFy.re << ") tiled_N=(" << tiledFx.re
+                          << "," << tiledFy.re << ")" << std::endl;
+            }
             const auto external = measureFullRing(originalPost, model, originalGap);
             const auto materialized = measureFullRing(matPost, model, gap);
             const auto compressed = measureFullRing(nativePost, model, gap);
@@ -1567,9 +1580,12 @@ int main(int argc, char **argv)
 {
     if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
-            check(argc == 4 || argc == 6 ||
-                  (argc == 7 && std::string(argv[6]) == "--cogging-only"),
-                  "expected full.fem, optional arc and diameter caps, and optional --cogging-only");
+            const bool coggingOnly = argc >= 7 && std::string(argv[6]) == "--cogging-only";
+            const bool preserveMinAngle = argc == 8 &&
+                                          std::string(argv[7]) == "--keep-tiled-min-angle";
+            check(argc == 4 || argc == 6 || (argc == 7 && coggingOnly) ||
+                  (argc == 8 && coggingOnly && preserveMinAngle),
+                  "expected full.fem, optional arc/diameter, --cogging-only, --keep-tiled-min-angle");
             const double arcCap = argc >= 6 ? std::stod(argv[4]) : 0.;
             const double diameterCap = argc >= 6 ? std::stod(argv[5]) : 0.;
             check(argc == 4 || (std::isfinite(arcCap) && arcCap > 0. &&
@@ -1577,7 +1593,7 @@ int main(int argc, char **argv)
                   "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
             runMachine(argv[1], argv[3], true, false, true, nullptr, true, true,
-                       arcCap, diameterCap, argc == 7);
+                       arcCap, diameterCap, coggingOnly, preserveMinAngle);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 FAILED: " << e.what() << "\n";
