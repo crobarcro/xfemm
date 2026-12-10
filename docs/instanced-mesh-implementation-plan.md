@@ -425,10 +425,11 @@ The separate rotor and stator refinements identified a mesh-sensitive
 default stress mask and a stator-side peak field error. Combining a
 graded current-free rotor air collar and matched stator-air refinement
 passed all four states on two independent redraw meshes under default
-PETSc. A third mesh with tighter sizes but no guide edges also passed.
-The registered full-ring test still needs its equivalent legacy pass.
-The independent physical and materialized same-mesh gates remain
-separate. See the fixture provenance for exact profiles and results.
+PETSc. A third mesh with tighter sizes but no guide edges passed all
+four states on both backends and is the release reference. The new
+CTest registration is being verified against that passing input.
+The independent physical and materialized same-mesh gates remain separate.
+See the fixture provenance for exact profiles and results.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
 relative-angle behavior and explain the original sector redraw-contour

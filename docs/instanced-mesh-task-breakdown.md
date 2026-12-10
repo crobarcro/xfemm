@@ -493,8 +493,8 @@ expanded mesh, with the materialized path retained as an oracle.
     initially did not pass. A graded rotor air collar and matched stator
     air caps passed all four states on two independently graded meshes
     under default PETSc without changing the original gates. The size-only
-    control without guide edges also passed. Full close-out still needs
-    legacy confirmation and the registered release run.
+    control without guide edges passed under both legacy and default PETSc.
+    It is the release reference. The registered release run is pending.
     See fixture provenance for the successful and unsuccessful controls.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
