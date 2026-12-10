@@ -702,6 +702,14 @@ missed at all four. An independent remesh can change triangles on
 both sides even when only the rotor geometry is given mesh guides.
 That result is not evidence that a rotor refinement alone controls
 the stator-side field interpolation.
+The [100 µm rotor-only refinement](https://github.com/crobarcro/xfemm/actions/runs/48638023894)
+passed all four default rotor-force comparisons under legacy, including
+an unchanged loaded maximum-component gate, without any mesh guides.
+Tightening only the rotor air reduced its maximum force error to below
+0.084 N. The loaded B error remained 0.05385 T against a 0.05023 T limit,
+at the same stator sample. This isolates the outstanding loaded B/H
+error from rotor-side force discretization. The control with both
+smaller air collars tests the simpler geometry without mesh guides.
 The matched stator refinement tightens the air labels within 57.8–60 mm
 to 125 µm on both independent meshes and leaves the AGE angle cap at
 0.125°.

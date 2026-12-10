@@ -23,6 +23,7 @@ on:
           - independent-matched-quality-full
           - independent-rotor-air-full
           - independent-stator-air-full
+          - independent-collar-air-full
         default: zero-current
   push:
     branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
@@ -45,6 +46,7 @@ jobs:
         || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control')
         || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full')
         || (startsWith(github.ref_name, 'validation/g5-8-stator-air-') && 'independent-stator-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-collar-air-') && 'independent-collar-air-full')
         || (startsWith(github.ref_name, 'validation/g5-8-graded-refined-') && 'independent-graded-refined-full')
         || (startsWith(github.ref_name, 'validation/g5-8-graded-') && 'independent-graded-full')
         || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full')
@@ -101,6 +103,9 @@ jobs:
               mesh_args=(--rotor-air-diameter-m 0.0001)
             elif [ "$VALIDATION_SUITE" = independent-stator-air-full ]; then
               mesh_args=(--minimum-angle-deg 30 --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-collar-air-full ]; then
+              mesh_args=(--rotor-air-diameter-m 0.0001 --stator-air-diameter-m 0.000125)
               fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
             fi
             python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
