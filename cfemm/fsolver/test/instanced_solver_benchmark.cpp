@@ -63,7 +63,8 @@ struct Report {
     std::size_t storedBytes = 0;
     std::size_t expandedBytes = 0;
     double meshSeconds = 0.0;
-    double viewSeconds = 0.0;
+    double setupSeconds = 0.0;
+    double firstSolveSeconds = 0.0;
     double solveSeconds = 0.0;
     double sumA2 = 0.0;
     std::size_t bandwidth = 0;
@@ -114,7 +115,8 @@ double median(std::vector<double> values)
     if (values.empty())
         return 0.0;
     std::sort(values.begin(), values.end());
-    return values[values.size() / 2];
+    const auto middle = values.size() / 2;
+    return values.size() % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2.;
 }
 
 std::unique_ptr<femm::FemmProblem> readProblem(const std::string &path)
@@ -138,16 +140,17 @@ std::string airGapBoundaryName(const femm::tiled::TiledModel &model)
     return {};
 }
 
-double runRepeats(AnalysisSession &session, const Options &options, double &checksum)
+void runRepeats(AnalysisSession &session, const Options &options, Report &report)
 {
     std::vector<double> times;
     for (int repeat = 0; repeat < options.repeats; ++repeat) {
         const auto start = Clock::now();
         const TrialSolution trial = session.solve();
         times.push_back(elapsed(start));
-        checksum = fieldChecksum(trial);
+        report.sumA2 = fieldChecksum(trial);
     }
-    return median(times);
+    report.firstSolveSeconds = times.front();
+    report.solveSeconds = median(times);
 }
 
 Report runTiled(const Options &options, const std::string &method)
@@ -224,17 +227,21 @@ Report runTiled(const Options &options, const std::string &method)
         session.setAirGapAngle(session.model().airGap(gapName), options.innerAngle,
                                options.outerAngle);
 
-    if (method == "native") {
-        // Build and cache the compact view, reporting its construction cost.
-        const auto viewStart = Clock::now();
-        session.ensureMesh();
-        report.viewSeconds = elapsed(viewStart);
-    }
+    // synchronize() selects the logical view or materialized mesh according
+    // to the session mode, and includes the solver's topology/ordering setup.
+    // ensureMesh() would explicitly materialize even a native session.
+    const auto setupStart = Clock::now();
+    session.synchronize();
+    report.setupSeconds = elapsed(setupStart);
 
-    report.solveSeconds = runRepeats(session, options, report.sumA2);
+    runRepeats(session, options, report);
 
     if (method == "native") {
         const auto view = session.logicalView();
+        if (!view || !view->valid() || session.materializationCount() != 0 ||
+            solver->topologyImportCount() != 0 || solver->nativeOrderingBuildCount() != 1 ||
+            solver->nativeSolveCount() != static_cast<std::size_t>(options.repeats))
+            throw std::runtime_error("benchmark did not run exclusively on the compressed native path");
         report.nodes = view ? view->nodeCount() : 0;
         report.elements = view ? view->elementCount() : 0;
         report.storedBytes = view ? view->storedByteCount() : 0;
@@ -268,7 +275,10 @@ Report runConventional(const Options &options)
     report.storedBytes = solverMeshBytes(*mesh);
     report.expandedBytes = report.storedBytes;
 
-    report.solveSeconds = runRepeats(session, options, report.sumA2);
+    const auto setupStart = Clock::now();
+    session.synchronize();
+    report.setupSeconds = elapsed(setupStart);
+    runRepeats(session, options, report);
     report.bandwidth = static_cast<std::size_t>(solver->solvedSolver().BandWidth);
     report.rssKb = peakRssKb();
     return report;
@@ -276,18 +286,18 @@ Report runConventional(const Options &options)
 
 void printHeader()
 {
-    std::printf("%-14s %9s %9s %9s %9s %8s %8s %8s %8s %12s %8s\n", "method", "nodes",
-                "elements", "store_MB", "expand_MB", "mesh_s", "view_s", "solve_s", "band", "sumA2",
+    std::printf("%-14s %9s %9s %9s %9s %8s %8s %8s %8s %8s %12s %8s\n", "method", "nodes",
+                "elements", "store_MB", "expand_MB", "mesh_s", "setup_s", "first_s", "median_s", "band", "sumA2",
                 "rss_MB");
 }
 
 void printReport(const Report &report)
 {
-    std::printf("%-14s %9zu %9zu %9.2f %9.2f %8.2f %8.2f %8.2f %8zu %12.4g %8.1f\n",
+    std::printf("%-14s %9zu %9zu %9.2f %9.2f %8.2f %8.2f %8.2f %8.2f %8zu %12.4g %8.1f\n",
                 report.method.c_str(), report.nodes, report.elements,
                 report.storedBytes / (1024.0 * 1024.0),
                 report.expandedBytes / (1024.0 * 1024.0), report.meshSeconds,
-                report.viewSeconds, report.solveSeconds, report.bandwidth, report.sumA2,
+                report.setupSeconds, report.firstSolveSeconds, report.solveSeconds, report.bandwidth, report.sumA2,
                 report.rssKb / 1024.0);
 }
 

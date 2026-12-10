@@ -211,6 +211,11 @@ set_tests_properties(native_static2d PROPERTIES
 
 add_executable(instanced_solver_benchmark instanced_solver_benchmark.cpp)
 target_link_libraries(instanced_solver_benchmark PRIVATE fsolver)
+add_test(NAME instanced_benchmark_native_path
+    COMMAND instanced_solver_benchmark --method native --instance-divisor 36 --repeats 2
+        --tiled "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/tiled_ring.json")
+set_tests_properties(instanced_benchmark_native_path PROPERTIES
+    LABELS "magnetics;solver;instanced;native;benchmark" TIMEOUT 30)
 
 add_executable(periodic_pbc_without_age_test periodic_pbc_without_age_test.cpp)
 target_link_libraries(periodic_pbc_without_age_test PRIVATE fsolver)

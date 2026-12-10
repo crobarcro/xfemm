@@ -38,29 +38,23 @@ cfemm/bin/instanced_solver_benchmark --method native \
     --instance-divisor 6 --repeats 2 --position 15 0
 ```
 
-## Sample results
+## Historical measurements
 
-Linux x86-64, pinned to one core, `--repeats 2` (reused analysis session),
-60-degree sector of `radial_machine_tiled.json` (40 413 nodes, 80 038 elements,
-nonlinear 1117 steel and NdFeB magnets):
-
-| method | nodes | elements | store MB | expand MB | mesh s | solve s | band | sum A^2 | rss MB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| materialized | 40413 | 80038 | 6.14 | 6.14 | 1.36 | 76.49 | 1132 | 1.243 | 68.4 |
-| native | 40413 | 80038 | 1.57 | 6.14 | 1.24 | 74.17 | 1132 | 1.243 | 47.7 |
-
-The identical `sum A^2` confirms the compressed native path reproduces the
-materialized field. The native path stores about a quarter of the mesh bytes and
-uses about 70% of the peak RSS, because it never builds the expanded `SolverMesh`
-(only the solver's per-element working arrays are sized by the logical element
-count). Solve time is comparable for this excited nonlinear problem; on a
-zero-excitation fixture the assembly overhead dominates and the materialized
-path is faster.
+Older benchmark RSS results are not a valid compressed-path baseline.
+The former native setup called `AnalysisSession::ensureMesh()`, which
+expanded and retained the mesh even though the actual solve used the
+logical view. The revised benchmark uses `synchronize()` and fails if the
+native run materializes or imports topology. Run one method per process
+to measure the peak RSS of that method itself.
 
 ## Notes
 
 - `mesh_s` is the Tangle meshing time for the tiles (instanced) or the whole
-  model (conventional); `view_s` is currently not reported separately.
+  model (conventional). `setup_s` is subsequent session synchronization,
+  including the materialized mesh or logical view and solver ordering.
+- `first_s` reports the first solve after setup. `median_s` includes all
+  solves, including the first. Repeats reuse the analysis session and do
+  not warm start across nonlinear solves.
 - `store_MB` is `LogicalMeshView::storedByteCount()` for the native path and the
   `SolverMesh` byte size otherwise; `expand_MB` is the equivalent expanded size.
 - `--position INNER OUTER` sets the AGE rotor position before solving, which is

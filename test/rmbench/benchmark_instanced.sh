@@ -15,7 +15,7 @@
 # only in whether the mesh is expanded (materialised) or consumed through the
 # compact LogicalMeshView (native). The conventional row is the redrawn .fem
 # reference and is included only with --with-conventional.
-set -u
+set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$(dirname "$HERE")")"
@@ -57,11 +57,11 @@ run_method() { # run_method <method> <extra args...>
         cmd=(taskset -c "$PIN" "${cmd[@]}")
     fi
     # The solver prints progress to stdout; the data row is the last line.
-    "${cmd[@]}" 2>/dev/null | tail -n 1
+    "${cmd[@]}" | tail -n 1
 }
 
-printf '%-14s %9s %9s %9s %9s %8s %8s %8s %8s %12s %8s\n' \
-    "method" "nodes" "elements" "store_MB" "expand_MB" "mesh_s" "view_s" "solve_s" \
+printf '%-14s %9s %9s %9s %9s %8s %8s %8s %8s %8s %12s %8s\n' \
+    "method" "nodes" "elements" "store_MB" "expand_MB" "mesh_s" "setup_s" "first_s" "median_s" \
     "band" "sumA2" "rss_MB"
 
 if [ "$DIVISOR" -gt 1 ]; then
