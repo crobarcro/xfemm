@@ -336,6 +336,19 @@ the highest current is a magnetic stress case, not a thermal operating
 recommendation. The 36 AWG material is the fixture's FEMM conductor model,
 not a source for a thermal rating.
 
+[Hosted run 48620140317](https://github.com/crobarcro/xfemm/actions/runs/48620140317)
+passed the standard driven point and all five full-ring states with legacy
+and default complex PETSc 3.19.6. Across the 201,006 nonlinear steel
+elements, the 5 A response was 0.211 T RMS and the departure from linear
+extrapolation was 10.14 mT RMS with either backend. The worst same-mesh B
+differences over the full-ring sweep were 3.50e-11 T (legacy) and
+1.81e-9 T (PETSc). The largest force/torque differences were
+4.46e-11 N / 3.37e-12 N·m (legacy) and 2.08e-9 N / 1.89e-10 N·m (PETSc).
+Both reused the topology and ordering through the fixed-angle current
+changes. The full run, including diagnostics, took 16m58s and 12m44s
+respectively on the hosted runner (about 0.86 and 1.41 GiB peak process RSS).
+These are same-mesh passes, not independent physical agreement.
+
 The high-current check compares the steel B response at fixed angle with
 the linear extrapolation from the middle current. The weighted-stress
 rotor and Lorentz winding loads are evaluated on separate selections
@@ -370,6 +383,18 @@ signs. Compare changes in B in that slot with the unchanged slot one
 pole-pair away, in addition to the full same-mesh comparisons. The
 explicit circuit metadata and the distinct logical node IDs are
 checked, and the ring has no periodic field constraints.
+
+The [full-ring sweep](https://github.com/crobarcro/xfemm/actions/runs/48621623177)
+passed the strict same-mesh gates under legacy and default PETSc.
+The [nonlinear local-state repeat](https://github.com/crobarcro/xfemm/actions/runs/48625936024)
+also passed on both. The maximum B-vector change in the changed slot
+was 51.08 mT versus 2.52–2.53 µT at the undriven witness. The RMS
+change in element secant relative permeability in the driven slot's
+nonlinear steel was about 143.8, versus 2.26 at the witness. These
+measurements demonstrate separate field and nonlinear material states
+on geometrically identical templates. The two paths still matched on
+the same mesh, topology and order were reused, and the native solver
+did not materialize geometry.
 
 The standard compact test does not require a second checked-in
 fixture. It uses the existing test's rotatable annular templates with
