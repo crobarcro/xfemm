@@ -521,6 +521,7 @@ struct FullRingMeasurements {
     std::vector<double> potential, field, intensity, coilRms, circuits, winding;
     double energy = 0., coenergy = 0.;
     double ageTorque = 0., rotorTorque = 0., rotorFx = 0., rotorFy = 0.;
+    double ageFx = 0., ageFy = 0.;
 };
 
 struct FullRingTraction {
@@ -644,12 +645,15 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
     selectAll(true);
     value.energy = post.BlockIntegral(2).re;
     value.coenergy = post.BlockIntegral(17).re;
-    CComplex gapEnergy;
+    CComplex gapEnergy, ageFx, ageFy;
     check(post.gapTimeAvgStoredEnergyIntegral(gap, gapEnergy) == FPProcError::NoError &&
-          post.gapDCTorqueIntegral(gap, value.ageTorque) == FPProcError::NoError,
+          post.gapDCTorqueIntegral(gap, value.ageTorque) == FPProcError::NoError &&
+          post.gapDCForceIntegral(gap, ageFx, ageFy) == FPProcError::NoError,
           "full-ring AGE observables unavailable");
     value.energy += gapEnergy.re;
     value.coenergy += gapEnergy.re;
+    value.ageFx = ageFx.re;
+    value.ageFy = ageFy.re;
 
     selectFullRingRotor(post, gap);
     check(post.MakeMask() && post.bHasMask, "full-ring rotor stress mask failed");
@@ -733,6 +737,7 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
     checkDifference("coenergy_J", {a.coenergy}, {b.coenergy}, 0., 0.03);
     checkDifference("AGE_torque_Nm", {a.ageTorque}, {b.ageTorque}, 0.02, 0.15);
     checkDifference("rotor_torque_Nm", {a.rotorTorque}, {b.rotorTorque}, 0.02, 0.35);
+    checkDifference("AGE_force_N", {a.ageFx, a.ageFy}, {b.ageFx, b.ageFy}, 0.1, 0.15);
     checkDifference("rotor_force_N", {a.rotorFx, a.rotorFy}, {b.rotorFx, b.rotorFy}, 0.1, 0.15);
     return passed;
 }
@@ -1640,18 +1645,13 @@ void runMachine(const std::string &path, const std::string &originalPath,
             }
             if (coggingOnly)
                 printGapDiagnostics(originalPost, matPost, originalGap, gap, state.angle);
-            CComplex originalFx, originalFy, tiledFx, tiledFy, nativeFx, nativeFy;
-            check(originalPost.gapDCForceIntegral(originalGap, originalFx, originalFy) == FPProcError::NoError &&
-                  matPost.gapDCForceIntegral(gap, tiledFx, tiledFy) == FPProcError::NoError &&
-                  nativePost.gapDCForceIntegral(gap, nativeFx, nativeFy) == FPProcError::NoError,
-                  "could not compute direct AGE force diagnostic");
-            std::cout << "G5.8 AGE force diagnostic conventional_N=(" << originalFx.re
-                      << "," << originalFy.re << ") tiled_N=(" << tiledFx.re
-                      << "," << tiledFy.re << ") native_N=(" << nativeFx.re
-                      << "," << nativeFy.re << ")" << std::endl;
             const auto external = measureFullRing(originalPost, model, originalGap);
             const auto materialized = measureFullRing(matPost, model, gap);
             const auto compressed = measureFullRing(nativePost, model, gap);
+            std::cout << "G5.8 AGE force diagnostic conventional_N=(" << external.ageFx
+                      << "," << external.ageFy << ") tiled_N=(" << materialized.ageFx
+                      << "," << materialized.ageFy << ") native_N=(" << compressed.ageFx
+                      << "," << compressed.ageFy << ")" << std::endl;
             independentPassed &= compareFullRing(external, materialized, "materialized");
             independentPassed &= compareFullRing(external, compressed, "native");
             if (position == 2) {
@@ -1667,11 +1667,28 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 const auto deltaConventional = localChange(originalBalanced, external);
                 const auto deltaMaterialized = localChange(materializedBalanced, materialized);
                 const auto deltaNative = localChange(nativeBalanced, compressed);
+                const double maxLocalFieldError = std::max(std::abs(deltaConventional - deltaMaterialized),
+                                                           std::abs(deltaConventional - deltaNative));
+                const double localFieldLimit = 1e-4 + 0.03 *
+                    std::max({deltaConventional, deltaMaterialized, deltaNative});
+                const auto ageForceChange = [](const FullRingMeasurements &before,
+                                               const FullRingMeasurements &after) {
+                    return std::hypot(after.ageFx - before.ageFx, after.ageFy - before.ageFy);
+                };
+                const double directForceDelta = ageForceChange(originalBalanced, external);
+                const double tiledForceDelta = ageForceChange(materializedBalanced, materialized);
                 std::cout << "G5.8 asymmetric_delta_B_T conventional=" << deltaConventional
                           << " materialized=" << deltaMaterialized << " native=" << deltaNative
+                          << " differential_B_max_error_T=" << maxLocalFieldError
+                          << " differential_B_limit_T=" << localFieldLimit
+                          << " asymmetric_delta_AGE_force_N_conventional=" << directForceDelta
+                          << " asymmetric_delta_AGE_force_N_tiled=" << tiledForceDelta
                           << std::endl;
                 check(std::min({deltaConventional, deltaMaterialized, deltaNative}) > 1e-3,
                       "independent asymmetric excitation did not create a measurable local response");
+                check(std::min(directForceDelta, tiledForceDelta) > 0.05,
+                      "independent asymmetric excitation did not exert a measurable rotor force");
+                independentPassed &= maxLocalFieldError <= localFieldLimit;
             }
             if (state.angle == 2.5)
                 check(std::abs(external.ageTorque) > 0.05 && std::abs(materialized.ageTorque) > 0.05,

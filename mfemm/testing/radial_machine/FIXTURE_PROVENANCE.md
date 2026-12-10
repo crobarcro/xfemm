@@ -648,6 +648,7 @@ the same AGE angles and 3,000 conventional intervals:
 | Rotor air 0.20 mm | 149,993 | +0.087, −0.297 | +0.0301, −0.0296 |
 | Two unmarked concentric air-mesh guides | 137,661 | +0.041, +0.258 | +0.0593, −0.0373 |
 | Fine, 30° minimum | 334,027 | −0.112, +0.071 | +0.0157, −0.0236 |
+| Graded outer rotor-air band, 50 µm | 167,683 | +0.02285, −0.00006 | +0.03639, −0.01844 |
 
 Changing the default mask's support changes even the sign of the
 cancellation residual. The finer rotor-air size is not monotonically
@@ -655,3 +656,54 @@ better. The 30° conventional minimum meets the existing component
 limit at this one location (0.112 N versus 0.117 N) using the **default**
 mask. Its independent four-state run is the qualification, not this
 single reference solve.
+
+The graded mesh adds two ordinary, unmarked circular mesh edges inside
+the conventional rotor-side air and leaves Air on both sides of each
+edge. There are no new boundary conditions, field constraints, circuit
+labels, or magnetic materials. Its outer guide radius is 56.99 mm and the
+outer band's mesh diameter is 50 µm. The default rounded mask uses
+element weights proportional to the square root of the local prescribed
+area. The smaller outer-band weight increases the mask gradient there,
+placing its 0.5 level in the smooth, densely meshed part of the rotor air
+near the coupling ring. This changes the mesh, not the default force
+formula. The first local control met the original force gate by a wide
+margin. The full-ring suite still checks the very same default mask
+and does not substitute the AGE force or a continuous mask.
+On the combined mesh generated below, local default PETSc at 2.5°
+gave (+0.03510, +0.02680) N with default weighted stress and
+(+0.04347, +0.00823) N with AGE. The outermost element centroid with a
+nonconstant default mask moved from 56.879 mm to 57.090 mm. These
+results verify that the grading moves the stress support rather than
+merely changing the reported force or its threshold.
+
+The [first fine four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
+passed all same-mesh gates and all independent torque, linkage and energy
+gates. At loaded 5° the independently sampled stator-air error was
+0.05394 T against a 0.05024 T limit in both balanced and slot-reversed
+states. The sample was the Y component of B at r = 58.15 mm and 293.75°.
+The default weighted-stress force still missed its absolute gate, but
+the asymmetric direct AGE force was (−0.1293, −0.0340) N conventional
+versus (−0.1432, −0.0125) N tiled. This distinguishes the loaded stator-side
+point-field error from the much larger rotor-force integration error.
+There is no change to the sampling points or tolerances in the follow-up.
+The [ungraded-guide PETSc control](https://github.com/crobarcro/xfemm/actions/runs/48635084014)
+met the existing B/H gates at all four points (worst loaded B error
+0.04776 T against a 0.04982 T limit), while the default force still
+missed at all four. An independent remesh can change triangles on
+both sides even when only the rotor geometry is given mesh guides.
+That result is not evidence that a rotor refinement alone controls
+the stator-side field interpolation.
+The matched stator refinement tightens the air labels within 57.8–60 mm
+to 125 µm on both independent meshes and leaves the AGE angle cap at
+0.125°.
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_full_graded.fem --arc-degrees 0.125 --diameter-m 0.0004 \
+  --rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005 \
+  --stator-air-diameter-m 0.000125
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --independent-full \
+  /tmp/radial_machine_full_graded.fem 0.125 0.0004 --keep-tiled-min-angle \
+  --stator-air-diameter-m 0.000125
+```
