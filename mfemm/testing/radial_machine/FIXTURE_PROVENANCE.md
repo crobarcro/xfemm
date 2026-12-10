@@ -233,6 +233,12 @@ the residual is not monotone across every refinement, so these are numerical
 checks rather than a claim of exact mesh convergence. PETSc keeps its default
 solver configuration and is tested independently by CI.
 
+This is the independent sector torque comparison tracked by
+[#82](https://github.com/crobarcro/xfemm/issues/82) and qualified by
+the refined G5.5 regression in [PR #80](https://github.com/crobarcro/xfemm/pull/80).
+It is distinct from both the coarse convergence reproducer (#81)
+and the independent full-ring qualification (G5.8).
+
 
 ## Issue #81: preserved coarse PETSc convergence reproducer
 
@@ -308,7 +314,13 @@ backported, or explicitly resolve the production-only inverse change.
 Verify all other inputs match. A corrected pass plus a reproduced
 pre-fix KSP failure is the causal evidence; green refined CI alone is not.
 The original CG+ILU suitability question is separate from this particular
-reproducer. Do not close #81 until the results are recorded.
+reproducer. The [recorded closure](https://github.com/crobarcro/xfemm/issues/81)
+used the unchanged 1° fixture and default PETSc settings. The corrected
+build converged at all three angles with 60 AGE intervals. Reverting just
+the production corrections gave 61 intervals and `DIVERGED_ITS` at
+5° and 1,000 iterations. [Coarse regression CI](https://github.com/crobarcro/xfemm/actions/runs/47655053215/job/146099461868)
+also passed the two independent convergence runs, parity sweep and cold
+5° control. This closes the original sector reproducer only.
 
 
 ## G5.7a balanced excitation
@@ -451,9 +463,9 @@ are unchanged. The full-ring geometry uses RNG seed 0 for group IDs.
 Octave 10.1.0 regenerated the checked-in fixture byte for byte
 (SHA-256 `8e1b9ace13d38c3600ec1527cc5eaafd96c123af7dc399a19fa4c986118c1cd3`).
 The independent comparison is an opt-in CTest, not part of ordinary
-CI. The qualification CTest generates the graded mesh controls from
-the checked-in drawing with Python only. The unrefined comparison
-is retained as a separate opt-in mesh study. At runtime both signed
+CI. The qualification CTest applies the validated rotor and stator
+size caps to the checked-in drawing with Python only. The unrefined
+comparison is retained as a separate opt-in mesh study. At runtime both signed
 sides of slot 0 are assigned to
 the same auxiliary circuit in all models; it carries the phase-1
 current until deliberately reversed in the last state. This changes
@@ -766,6 +778,43 @@ All 128 reported linear solves (including stress masks) returned
 `CONVERGED_RTOL`, with a maximum of 715 iterations.
 The 1,830 s and 2.01 GiB peak RSS were for the entire three-path test
 with comparison and post-processing, not the native solve alone.
+The [repeat with strengthened checks](https://github.com/crobarcro/xfemm/actions/runs/48641428968)
+passed in default PETSc as well. It explicitly measured the
+0.06291 N direct AGE force error against a 0.10944 N limit and the
+0.0697 mT asymmetric field-response error against a 0.1995 mT limit.
+The local setup regenerated the exact 50 µm study fixture (SHA-256
+`462521e32244251e06ba2b4c9e57e281ed5af5e638a3743b8ea62d4d3fb447ac`).
+
+The [second graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48642203081)
+also passed, with an independently remeshed 40 µm outer rotor-air band
+and a 1.9° guide phase. Its maximum B error was 0.01883 T. The maximum
+weighted-stress and direct AGE force component errors were 0.06302 and
+0.06200 N. The independent versus tiled slot-field response differed
+by 0.0696 mT against a 0.1995 mT limit. The AGE force changed by
+0.1480 N conventional and 0.1438 N tiled when the slot was reversed.
+These checks confirm that the passing force and field results did not
+depend on the original guide position or on a vanishing loaded signal.
+The runtime was 1,429 s and the complete test process peaked at 2.09 GiB.
+
+The [combined size-only control](https://github.com/crobarcro/xfemm/actions/runs/48643613868)
+added no mesh guide edges. It tightened the conventional rotor-side
+air size to 100 µm and both stator-side air sizes to 125 µm. The full
+four-state check passed under both legacy and default PETSc on 249,405
+conventional nodes and 492,081 elements. Peak point B, weighted-stress
+force and direct AGE force errors were 0.01646 T, 0.08598 N and
+0.04526 N. At 2.5° the conventional/tiled AGE torques were
+−1.24671/−1.23955 N·m and their weighted-stress torques were
+−1.26541/−1.25418 N·m. The differential slot-field error was 0.0697 mT,
+and the induced AGE force change was 0.1481 N conventional versus
+0.1438 N tiled. The three-path test took 2,078 s and 1,507 s with
+legacy and PETSc and used 1.35 and 2.14 GiB peak RSS respectively.
+This confirms the comparison without guide interfaces, so the
+registered release CTest uses this size-only reference rather than
+the two more compact graded study meshes.
+The generated local release input has SHA-256
+`fec45974bfa8e5ddbecf49d4384f912df051eaf07fbae25c434feccfa9f97b15`.
+All 128 reported PETSc linear solves, including stress masks,
+returned `CONVERGED_RTOL`, with a maximum of 742 iterations.
 
 
 ## R1 relative-angle invariance
