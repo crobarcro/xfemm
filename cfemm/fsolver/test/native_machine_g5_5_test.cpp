@@ -556,9 +556,9 @@ void probeRedrawContour(const std::string &path, int refinement)
             const auto &node = problem->nodelist.at(arc->n0);
             const auto radius = std::hypot(node->x, node->y);
             if (0.049 < radius && radius < 0.061)
-                arc->MaxSideLength = std::min(arc->MaxSideLength, 0.05);
+                arc->MaxSideLength = std::min(arc->MaxSideLength, arcCap);
         }
-        const auto maxArea = std::acos(-1.) * 0.000125 * 0.000125;
+        const auto maxArea = std::acos(-1.) * radiusCap * radiusCap;
         for (auto &label : problem->labellist) {
             const auto radius = std::hypot(label->x, label->y);
             if (!label->isHole() && 0.048 < radius && radius < 0.060)
