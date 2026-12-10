@@ -760,9 +760,10 @@ cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --independe
   --stator-air-diameter-m 0.000125
 ```
 
-The [graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48639694900)
+The [graded four-state run](https://github.com/crobarcro/xfemm/actions/runs/48639694900)
 passed the unchanged same-mesh checks and every independent physical
-gate at 0°, 2.5°, balanced loaded 5°, and slot-reversed loaded 5°. The
+gate at 0°, 2.5°, balanced loaded 5°, and slot-reversed loaded 5° with
+both legacy and default PETSc. The
 independent mesh had 185,602 nodes and 364,475 elements, and the two
 tiled paths had 304,968 nodes, 602,304 elements and 42 instances.
 At 2.5° the independent/tiled AGE torques were −1.24515/−1.23955 N·m
@@ -784,6 +785,12 @@ passed in default PETSc as well. It explicitly measured the
 0.0697 mT asymmetric field-response error against a 0.1995 mT limit.
 The local setup regenerated the exact 50 µm study fixture (SHA-256
 `462521e32244251e06ba2b4c9e57e281ed5af5e638a3743b8ea62d4d3fb447ac`).
+The [registered graded legacy rerun](https://github.com/crobarcro/xfemm/actions/runs/48646424201)
+passed the stronger checks. Its largest AGE and default weighted-stress
+force errors were 0.06291 and 0.08240 N. The nominal and registered
+legacy runs took 3,664 s and 1,595 s on different hosted runners
+despite reproducing the same numerical result. These are not controlled
+performance comparisons.
 
 The [second graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48642203081)
 also passed, with an independently remeshed 40 µm outer rotor-air band
@@ -815,3 +822,23 @@ The generated local release input has SHA-256
 `fec45974bfa8e5ddbecf49d4384f912df051eaf07fbae25c434feccfa9f97b15`.
 All 128 reported PETSc linear solves, including stress masks,
 returned `CONVERGED_RTOL`, with a maximum of 742 iterations.
+
+The following are the largest independent-reference errors across
+the four size-only operating points and both backends. RMS is the
+largest per-state RMS across the samples or components. For scalar
+observables the one-entry RMS is the absolute error. The materialized
+and native columns in the logs agree to much tighter same-mesh limits.
+
+| Quantity | Maximum absolute error | Largest per-state RMS | Largest fraction of gate |
+| --- | ---: | ---: | ---: |
+| Gauge-aligned A (Wb/m) | 4.13e-6 | 1.48e-6 | 0.9% |
+| Meshed-air B (T) | 0.01646 | 0.00280 | 32.6% |
+| Meshed-air H (A/m) | 13,101 | 2,225 | 32.6% |
+| Coil-area RMS B (T) | 8.42e-5 | 4.43e-5 | 24.4% |
+| Circuit and winding linkage (Wb·turn) | 1.01e-5 | 7.05e-6 | 61.1% |
+| Magnetic energy (J) | 0.00244 | 0.00244 | 0.5% |
+| Magnetic coenergy (J) | 0.00243 | 0.00243 | 0.1% |
+| AGE torque (N·m) | 0.00716 | 0.00716 | 8.5% |
+| Weighted-stress torque (N·m) | 0.01123 | 0.01123 | 14.2% |
+| AGE force (N) | 0.04526 | 0.04358 | 42.4% |
+| Weighted-stress force (N) | 0.08598 | 0.06676 | 76.2% |
