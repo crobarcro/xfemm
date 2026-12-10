@@ -275,6 +275,17 @@ Report runConventional(const Options &options)
     report.storedBytes = solverMeshBytes(*mesh);
     report.expandedBytes = report.storedBytes;
 
+    if (options.setAngle) {
+        const auto &boundaries = session.model().problem().lineproplist;
+        const auto age = std::find_if(boundaries.begin(), boundaries.end(), [](const auto &p) {
+            const auto *magnetic = dynamic_cast<const femm::CMBoundaryProp *>(p.get());
+            return magnetic && (magnetic->BdryFormat == 6 || magnetic->BdryFormat == 7);
+        });
+        if (age == boundaries.end())
+            throw std::runtime_error("specified an AGE angle for a conventional model without an AGE");
+        session.setAirGapAngle(session.model().airGap((*age)->BdryName),
+                               options.innerAngle, options.outerAngle);
+    }
     const auto setupStart = Clock::now();
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);

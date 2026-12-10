@@ -20,7 +20,8 @@ contaminated by an earlier method.
 ```bash
 cmake --build <build-dir> --target instanced_solver_benchmark
 ./test/rmbench/benchmark_instanced.sh --repeats 3 --pin 2          # 60-degree sector
-./test/rmbench/benchmark_instanced.sh --full --with-conventional   # whole machine
+./test/rmbench/benchmark_instanced.sh --full --with-conventional \
+  --redraw mfemm/testing/radial_machine/data/radial_machine_sliding_full.fem
 ```
 
 The shell runner defaults to `--instance-divisor 6`, which divides every tile's
@@ -49,6 +50,10 @@ to measure the peak RSS of that method itself.
 
 ## Notes
 
+- The opt-in **Instanced solver baseline** workflow runs independent
+  conventional, materialized, and native measurements for sector
+  and full-ring inputs on both backends. The benchmark's historical
+  `--redraw` argument can also accept a sliding-AGE conventional file.
 - `mesh_s` is the Tangle meshing time for the tiles (instanced) or the whole
   model (conventional). `setup_s` is subsequent session synchronization,
   including the materialized mesh or logical view and solver ordering.
