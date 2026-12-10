@@ -544,10 +544,12 @@ void probeVirtualWork(const std::string &path, bool refined, double midpoint)
 
 // The FEMM contour is not an independent torque reference until it is
 // insensitive to angular sampling, radial location, and mesh refinement.
-void probeRedrawContour(const std::string &path, bool refined)
+void probeRedrawContour(const std::string &path, int refinement)
 {
     auto problem = readConventional(path);
-    if (refined) {
+    if (refinement > 0) {
+        const double arcCap = refinement == 1 ? 0.05 : 0.025;
+        const double radiusCap = refinement == 1 ? 0.000125 : 0.0000875;
         // A titled problem is otherwise re-read from the unchanged .fem.
         problem->pathName.clear();
         for (auto &arc : problem->arclist) {
@@ -567,7 +569,7 @@ void probeRedrawContour(const std::string &path, bool refined)
     AnalysisSession session(ModelDefinition(std::move(problem)),
         std::make_shared<fmesher::TangleMesherBackend>(), backend);
     const auto mesh = session.ensureMesh();
-    std::cout << "redraw " << (refined ? "refined" : "as-authored") << " nodes=" << mesh->nodes.size() << std::endl;
+    std::cout << "redraw refinement=" << refinement << " nodes=" << mesh->nodes.size() << std::endl;
     const auto trial = session.solve();
     FPProc post;
     const auto &geometry = backend->solvedSolver();
@@ -1336,12 +1338,14 @@ int main(int argc, char **argv)
         try {
             const bool virtualWork = std::string(argv[2]) == "--virtual-work";
             check(argc <= (virtualWork ? 5 : 4), "too many R2 diagnostic arguments");
-            const bool refined = argc >= 4 && std::string(argv[3]) == "--refined";
-            check(argc < 4 || refined, "expected --refined");
+            const auto level = argc >= 4 ? std::string(argv[3]) : "";
+            const bool refined = level == "--refined";
+            const bool finest = !virtualWork && level == "--finest";
+            check(argc < 4 || refined || finest, "expected a supported refinement mode");
             const auto center = argc == 5 ? std::stod(argv[4]) : 2.5;
             check(std::isfinite(center), "invalid virtual-work center angle");
             if (virtualWork) probeVirtualWork(argv[1], refined, center);
-            else probeRedrawContour(argv[1], refined);
+            else probeRedrawContour(argv[1], finest ? 2 : (refined ? 1 : 0));
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "R2 diagnostic failed: " << e.what() << "\n";

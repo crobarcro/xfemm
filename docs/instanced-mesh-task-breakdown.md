@@ -383,18 +383,19 @@ match the redraw at 0 degrees, while its stator-side gap matches the redraw at
 Details and the two torque-integral constructions are in
 `FIXTURE_PROVENANCE.md`.
 
-- [ ] **R1: Confirm the relative-angle invariance directly.** Verify that the
-  AGE solution depends only on `InnerAngle - OuterAngle`, e.g. that
-  `(Delta, 0)` and `(2*Delta, Delta)` give the same field up to the expected
-  frame rotation, and that `(Delta, 0)` and `(0, -Delta)` agree.
-- [ ] **R2: Settle whether torque is comparable across the two models.** The
-  AGE's gap integral and block integral agree with each other, and the tiled and
-  sliding values agree, but the redraw's sampled shared-contour value differs by
-  40-62%. Determine whether that is the redraw's mesh-sensitive sampled contour
-  or a real coupling error, for example by evaluating the same air-gap harmonic
-  torque on a common contour for both models, or by comparing the AGE torque
-  against a coenergy/virtual-work derivative. Either tighten the shared-contour
-  tolerance or document why torque is not compared across the two models.
+- [x] **R1: Relative-angle invariance.** Periodic-sector and closed-ring
+  regressions passed under legacy and default PETSc for fractional
+  repartitioning of the same relative angle, negative angles and full
+  wraparound. A common fractional shift changes the discrete stencil;
+  the observed field and torque deviations are documented and small.
+- [x] **R2: Diagnose the original redraw-versus-AGE torque discrepancy.**
+  At the pinned 13⅓° point the two refined redraw weighted-stress
+  torques agree with refined AGE virtual work to within 0.5%; direct
+  AGE stress is about 2% from virtual work. The sampled redraw contour
+  is mesh-, radius-, and smoothing-sensitive and is not a valid
+  independent torque gate. See the reproducible diagnostics in
+  `FIXTURE_PROVENANCE.md`. This does not close the independent
+  full-ring weighted-stress comparisons in G5.8.
 
 ## Milestone G — Native compressed solver path
 

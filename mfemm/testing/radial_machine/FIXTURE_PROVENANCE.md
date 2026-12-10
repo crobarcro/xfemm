@@ -402,11 +402,12 @@ between different fractional stencils. The measured maximum A change
 is 4.21e-9 Wb/m (about 3.2e-6 of scale) and the largest torque change
 is under 0.3% on the tested ring. A whole 360° wrap leaves the grid
 unchanged and is checked at a roundoff-scale tolerance (observed maximum
-1.2e-14 Wb/m). Both legacy and default PETSc passed locally. The test
+1.2e-14 Wb/m). Both legacy and default PETSc passed locally and in
+[hosted run 48626706537](https://github.com/crobarcro/xfemm/actions/runs/48626706537). The test
 does not apply a common rigid rotation to the mesh coordinates when
 comparing the values in their respective drawn frames.
 
-## R2 virtual work and redraw contour (open)
+## R2 virtual work and redraw contour
 
 Run the zero-current materialized-sector diagnostics using the standard
 solver settings:
@@ -417,6 +418,8 @@ cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --virtual-w
 cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --virtual-work --refined
 cfemm/bin/native_machine_g5_5_test "$data/radial_machine_redraw_05.fem" --redraw-contour
 cfemm/bin/native_machine_g5_5_test "$data/radial_machine_redraw_05.fem" --redraw-contour --refined
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_redraw_05.fem" --redraw-contour --finest
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --virtual-work --refined 13.333333333333333
 ```
 
 For a fixed zero winding current, use the negative angle derivative
@@ -450,9 +453,26 @@ different Maxwell-stress torques on circles within the air gap. At
 57.5 mm and 3840 points, the unsmoothed field gave −1.44 N·m and the
 smoothed field +2.21 N·m. Across the five sampled radii the unsmoothed
 estimate ranged from −6.99 to +2.47 N·m; weighted stress was −0.984 N·m.
-Increasing angular samples did not resolve the radial spread. This
-shows why the raw sampled redraw contour is not a settled physical
-reference. R2 remains open pending spatial convergence of a redraw
-torque reference and the equivalent-angle cross-check. It should
-be separately tracked as broader torque-model validation if maintainers
-agree that the remaining redraw/reference work is outside instancing.
+Increasing angular samples did not resolve the radial spread.
+
+At the same 13⅓° mechanical angle, the two independently refined
+redraw meshes (33,867 and 51,138 nodes) gave weighted stress
+−0.78935 and −0.79014 N·m. Their near-gap arc/diameter caps were
+0.05°/0.25 mm and 0.025°/0.175 mm. In contrast, the unsmoothed
+mid-gap contour changed from −0.84683 to −1.34538 N·m and the
+smoothed contour from −0.97511 to −0.82753 N·m. On the G5.5-refined
+AGE sector, the fixed-current virtual-work value was −0.78642 N·m
+(0.125° half step) versus −0.77045 N·m AGE stress and −0.75518 N·m
+weighted stress. The as-authored AGE gave −0.87024 N·m virtual work
+versus −0.83686 N·m AGE stress at the same position.
+
+The independently refined redraw weighted-stress values agree with
+the refined AGE virtual-work estimate to within 0.5%. Direct AGE
+stress differs from its virtual-work estimate by about 2%. This
+explains the original pinned redraw-contrast discrepancy: the
+sampled contour is not a converged reference, while two physically
+different torque evaluations give consistent results. Keep the
+redraw contour diagnostic, but do not use it as a torque gate.
+This disposition is specific to R2's original sector discrepancy;
+it does not settle full-ring weighted-stress or near-zero torque
+comparisons in G5.8.
