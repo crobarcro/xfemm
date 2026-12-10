@@ -420,12 +420,14 @@ native mesh materialization are checked. See [G5.6](https://github.com/crobarcro
 
 The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
 converged at all required initial points under both backends. It did not
-pass the physical equivalence gates. In particular, localized peak gap B/H
-differences and weighted-stress discrepancies survive matched near-gap
-refinement. Keep the materialized same-mesh oracle and the independent
-cross-mesh test as separate acceptance requirements. Do not infer G5.8 from
-matching circuit linkage, energy, the finite cogging torque, or the tight
-native/materialized residuals alone.
+pass the physical equivalence gates. The fine cogging control that retained
+the original tiled triangle-quality setting cleared point B/H and both
+torque comparisons at 0° and 2.5°, but the rotor weighted-stress force
+still missed its gate. Independently meshed loaded and asymmetric points
+are not qualified. Keep the materialized same-mesh oracle and the
+independent cross-mesh test as separate acceptance requirements. Do not
+infer G5.8 from matching circuit linkage, energy, finite cogging torque,
+or strict native/materialized residuals alone.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
 relative-angle behavior and explain the original sector redraw-contour

@@ -558,3 +558,37 @@ drawn coordinates) at both angles and with legacy or PETSc. The
 pattern is localized to a repeatable physical sampling point, not
 to a nonlinear or linear convergence event. This finer cogging
 study did not rerun loaded points.
+
+The final 0.125°/0.4 mm control held the tiled minimum triangle angle
+at its original 30° and left the conventional mesh unchanged
+([run 48629658163](https://github.com/crobarcro/xfemm/actions/runs/48629658163)).
+Both backends converged and passed the strict same-mesh checks.
+Peak near-gap B and H, coil RMS B, and both torques met their
+independent limits at 0° and 2.5°. At 2.5°, the PETSc peak B error
+fell to 0.05152 T against its unchanged 0.05185 T limit (0.00985 T
+RMS), and the largest component error in the reconstructed AGE
+mid-gap field was 0.00452 T. Keeping the original triangle-quality
+setting matters even at the same angle cap and AGE interval count.
+
+Rotor weighted-stress force still failed on both backends at both
+angles. At 2.5° its maximum component error was 0.269 N against a
+0.140 N limit. On the same PETSc solution, the direct AGE force was
+approximately (+0.02579, −0.02234) N conventional versus (−0.44,
+−1.02) µN tiled. At zero current the physical repeat of the geometry
+and magnetization predicts zero net rotor force, without imposing
+periodic field constraints on either mesh. The direct AGE result
+shows nonzero conventional-mesh force imbalance and substantially
+less sensitivity than weighted stress. It does not establish that
+the entire weighted-stress discrepancy is a post-processing error.
+
+The earlier four-state tests supply a second force diagnostic. At
+5°, subtracting the balanced reference on the same mesh from the
+slot-reversed case gives a weighted-stress X-force change of
+−0.1480/−0.1438 N (conventional/tiled) as authored and
+−0.1479/−0.1437 N after 0.25° refinement, even though their
+absolute force comparisons failed. This is evidence of a
+mesh-dependent baseline imbalance, not grounds for replacing the
+absolute gate with a difference. A follow-up should vary the
+conventional mesh realization and stress integration on the same
+solutions, then rerun the four-state suite. The fine control only
+covered cogging. G5.8 and Stage 5 remain open.
