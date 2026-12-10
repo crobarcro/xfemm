@@ -110,3 +110,50 @@ not sparse matrices, preconditioners, nonlinear working arrays or FPProc
 storage. The test checks the materialization counter and that the native
 solver retains no expanded node or element arrays. All production solving
 is unchanged.
+
+
+## Corrected isolated-process baseline (2026-12-10)
+
+[Workflow 48625079260](https://github.com/crobarcro/xfemm/actions/runs/48625079260)
+completed all four combinations on commit `6600de2`. Each method ran in
+its own process pinned to logical CPU 2, three solves per session at
+zero current and initial AGE angle 0°. CMake Release, Ubuntu 24.04,
+GCC 13.3.0 and pinned Tangle `b5d51ad8`. PETSc was complex 3.19.6 with
+default CG + ILU(3), and only convergence-reason logging enabled.
+Runner CPUs differ: sector/legacy AMD EPYC 7763, sector/PETSc and
+full/legacy AMD EPYC 9V45, full/PETSc Intel Xeon 6975P-C. Do not
+interpret time differences between runner configurations as solver speedups.
+
+Both extents use `radial_machine_tiled.json` for instancing and the
+independently drawn conventional sliding fixtures for the conventional
+method. Their node counts are intentionally different. The full-ring
+conventional benchmark is a timing reference, not passing evidence
+for the independent G5.8 tolerances.
+
+| Extent | Backend | Method | Nodes | Elements | Stored / expanded MiB | Mesh (s) | Setup (s) | First (s) | Median (s) | Peak RSS (MiB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| sector | legacy | conventional | 19,052 | 37,333 | 2.91 / 2.91 | 0.21 | 0.03 | 2.89 | 2.96 | 28.4 |
+| sector | legacy | materialized | 40,329 | 79,750 | 6.12 / 6.12 | 0.04 | 0.10 | 5.70 | 6.04 | 72.0 |
+| sector | legacy | native | 40,329 | 79,750 | 1.59 / 6.12 | 0.04 | 0.03 | 5.34 | 5.49 | 30.4 |
+| sector | petsc | conventional | 19,052 | 37,333 | 2.91 / 2.91 | 0.18 | 0.02 | 1.71 | 1.48 | 79.9 |
+| sector | petsc | materialized | 40,329 | 79,750 | 6.12 / 6.12 | 0.03 | 0.07 | 3.11 | 2.86 | 130.8 |
+| sector | petsc | native | 40,329 | 79,750 | 1.59 / 6.12 | 0.03 | 0.02 | 3.06 | 2.84 | 104.1 |
+| full | legacy | conventional | 101,773 | 201,717 | 15.50 / 15.50 | 0.98 | 0.06 | 23.76 | 28.74 | 130.8 |
+| full | legacy | materialized | 240,906 | 478,500 | 36.67 / 36.67 | 0.03 | 0.75 | 67.83 | 88.46 | 381.0 |
+| full | legacy | native | 240,906 | 478,500 | 2.03 / 36.67 | 0.03 | 0.08 | 104.58 | 102.79 | 124.7 |
+| full | petsc | conventional | 101,773 | 201,717 | 15.50 / 15.50 | 0.99 | 0.07 | 20.62 | 20.62 | 291.7 |
+| full | petsc | materialized | 240,906 | 478,500 | 36.67 / 36.67 | 0.03 | 0.78 | 91.64 | 73.66 | 604.5 |
+| full | petsc | native | 240,906 | 478,500 | 2.03 / 36.67 | 0.03 | 0.10 | 74.49 | 74.53 | 420.9 |
+
+Here mesh storage includes geometry and connectivity only. Process RSS
+also includes solver-side working vectors, sparse storage and
+preconditioner memory. The baseline executable performs no field/torque
+post-processing and does not capture the linear-system matrix for
+equivalence; the separate G5.6 test above reports comparison and
+post-processing time. `setup` includes the logical-view or expanded
+topology construction and ordering, not element or AGE assembly.
+The solve column includes both forms of assembly and the linear
+solves; PETSc iteration logs are retained per process. The benchmark
+smoke test and the actual native runs check zero materialization and
+zero reference topology imports. Repeated solves reuse just the
+session topology and ordering, not a previous nonlinear solution.
