@@ -2,6 +2,7 @@
 
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
+#include "fpproc.h"
 #include "CBlockLabel.h"
 #include "CCircuit.h"
 #include "CMaterialProp.h"
@@ -115,6 +116,28 @@ InstancedMesh makeRing(bool opposing)
     return result;
 }
 
+bool verifyNativeResult(const FemmProblem &problem,
+                        const FSolverAnalysisBackend &backend,
+                        const xfemm_test::CircuitEnergyMeasurements &expected)
+{
+    FPProc post;
+    if (!require(post.OpenNativeDocument(problem, backend), "open native postprocessor"))
+        return false;
+    if (!require(post.circproplist.size() == expected.circuits.size(), "native visible circuits"))
+        return false;
+    for (std::size_t i = 0; i < expected.circuits.size(); ++i) {
+        if (!require(std::abs(post.GetFluxLinkage(static_cast<int>(i)).re -
+                              expected.circuits[i].fluxLinkage) <= 1e-12,
+                     "production native flux linkage")) return false;
+        if (!require(post.circproplist[i].Amps.re == expected.circuits[i].current,
+                     "production native circuit current")) return false;
+    }
+    for (auto &label : post.blocklist) label.IsSelected = true;
+    return require(std::abs(post.BlockIntegral(2).re - expected.energy) <= 1e-12 &&
+                   std::abs(post.BlockIntegral(17).re - expected.coenergy) <= 1e-12,
+                   "production native energy and coenergy");
+}
+
 struct Fixture {
     std::shared_ptr<FSolverAnalysisBackend> referenceSolver =
         std::make_shared<FSolverAnalysisBackend>();
@@ -143,6 +166,8 @@ bool testLinearSeries()
         setup.reference, *setup.referenceSolver,
         setup.native, *setup.nativeSolver, opts);
     if (!require(result.passed, "linear series", result.message)) return false;
+    if (!verifyNativeResult(setup.native.model().problem(), *setup.nativeSolver, result.native))
+        return false;
     if (!require(result.reference.circuits.size() == 1, "one series circuit")) return false;
     if (!require(result.reference.circuits[0].fluxLinkage != 0,
                  "series circuit does not silently report placeholder zero")) return false;
@@ -165,6 +190,8 @@ bool testOpposingAndPassive()
         setup.reference, *setup.referenceSolver,
         setup.native, *setup.nativeSolver, opts);
     if (!require(result.passed, "opposing and passive circuits", result.message))
+        return false;
+    if (!verifyNativeResult(setup.native.model().problem(), *setup.nativeSolver, result.native))
         return false;
     if (!require(result.reference.circuits.size() == 2,
                  "two original user-visible circuits")) return false;
@@ -210,6 +237,8 @@ bool testNonlinearEnergy()
         setup.reference, *setup.referenceSolver,
         setup.native, *setup.nativeSolver, opts);
     if (!require(result.passed, "nonlinear energy/coenergy", result.message))
+        return false;
+    if (!verifyNativeResult(setup.native.model().problem(), *setup.nativeSolver, result.native))
         return false;
     if (!require(result.reference.energy > 0 && result.reference.coenergy > 0,
                  "nonlinear magnetic energy and coenergy are positive")) return false;

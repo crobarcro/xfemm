@@ -55,6 +55,7 @@
 class FSolver;
 
 namespace femm {
+class FSolverAnalysisBackend;
 template <typename Scalar> class LinearSystemBackend;
 }
 
@@ -285,6 +286,14 @@ public:
     bool NewDocument();
 //     virtual void Serialize(CArchive& ar);
     bool OpenDocument(std::string lpszPathName) override;
+
+    /** Open the last native planar magnetostatic solution without solving again.
+     * This explicitly constructs expanded post-processing storage (linear in
+     * the logical mesh size). It does not materialize the native session.
+     * Use GetFluxLinkage() here, not the placeholder in TrialSolution.
+     */
+    bool OpenNativeDocument(const femm::FemmProblem &problem,
+                            const femm::FSolverAnalysisBackend &backend);
     /** Load a solved static magnetic analysis without serializing an .ans file. */
     bool OpenDocument(const femm::FemmProblem &problem, const FSolver &solver,
                       const femm::LinearSystemBackend<double> &solution);
@@ -314,7 +323,7 @@ private:
     bool openDocumentPotentials(const femm::FemmProblem &problem,
                                 const FSolver &solver,
                                 const double *nodalPotential,
-                                std::size_t nodeCount);
+                                std::size_t nodeCount, bool forceSolverLabels = false);
     void copySolutionFrom(const FPProc &source);
 
     char warnBuf [1028];

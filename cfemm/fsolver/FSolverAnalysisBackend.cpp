@@ -160,6 +160,7 @@ void FSolverAnalysisBackend::synchronizeNative(
     const std::vector<std::size_t> &labelBases,
     const std::map<std::string, std::pair<double, double>> &airGapPositions, Dirty)
 {
+    m_hasNativeSessionResult = false;
     if (!view)
         throw std::invalid_argument("native synchronize requires a logical view");
     configure(model, parameters, prepared);
@@ -187,6 +188,7 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
                                          std::shared_ptr<const mesh::SolverMesh> mesh,
                                          std::uint64_t topologyIdentity, Dirty)
 {
+    m_hasNativeSessionResult = false;
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
     m_nativeMode = false;
@@ -214,6 +216,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
                                             const SolveParameters &parameters,
                                             const PreparedAnalysis &prepared)
 {
+    m_hasNativeSessionResult = false;
     // Static2D/StaticAxisymmetric currently assemble both parts of a fresh
     // linear system on every evaluation.  Keep the two counters separate so
     // future dirty-flag based reuse can be introduced without changing the API.
@@ -273,6 +276,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
                 realVoltage = voltage->re;
             result.real->circuits.push_back({CircuitId{i}, current.re, 0.0, realVoltage});
         }
+        m_hasNativeSessionResult = true;
         return result;
     }
     m_lastSystem = femm::create_backend<double>(femm::default_backend_kind());
@@ -322,6 +326,8 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
 
 void FSolverAnalysisBackend::writeSolution(const std::string &ansPath)
 {
+    if (m_nativeMode)
+        throw std::logic_error("native .ans export is unsupported; use the in-memory native postprocessor");
     if (!m_lastSystem)
         throw std::logic_error("there is no solved field to export");
     if (ansPath.size() < 4 || ansPath.substr(ansPath.size() - 4) != ".ans")
@@ -379,6 +385,64 @@ const femm::LinearSystemBackend<double> &FSolverAnalysisBackend::nativeSystem() 
     if (!m_lastSystem)
         throw std::logic_error("there is no solved field; call solveNative first");
     return *m_lastSystem;
+}
+
+std::unique_ptr<FSolver> FSolverAnalysisBackend::expandNativePostprocessingGeometry() const
+{
+    if (!m_hasNativeSessionResult || !m_nativeView || !m_lastSystem)
+        throw std::logic_error("post-processing requires a completed native session solve");
+
+    const auto &view = *m_nativeView;
+    mesh::SolverMesh geometry;
+    geometry.nodes.resize(view.nodeCount());
+    std::vector<std::size_t> logicalToDof(view.nodeCount());
+    for (std::size_t i = 0; i < m_nativeNewToOld.size(); ++i) {
+        const auto logical = m_nativeNewToOld[i];
+        logicalToDof.at(logical) = i;
+        view.nodeCoordinates(logical, geometry.nodes[i].x, geometry.nodes[i].y);
+        geometry.nodes[i].boundaryMarker = view.nodeBoundaryMarker(logical);
+    }
+    geometry.elements.resize(view.elementCount());
+    for (std::size_t i = 0; i < geometry.elements.size(); ++i) {
+        auto &element = geometry.elements[i];
+        const auto nodes = view.elementNodes(i);
+        for (std::size_t j = 0; j < nodes.size(); ++j)
+            element.nodes[j] = logicalToDof.at(nodes[j]);
+        const auto attribute = view.elementRegionAttribute(i);
+        if (attribute > 0)
+            element.regionAttribute = static_cast<int>(
+                m_nativeLabelBases.at(view.elementInstance(i)) + attribute);
+    }
+    geometry.airGaps = view.airGaps();
+    for (auto &gap : geometry.airGaps) {
+        for (auto &point : gap.quadraturePoints)
+            for (auto &node : point.nodes) node = logicalToDof.at(node);
+        for (auto &point : gap.innerRing) point.node = logicalToDof.at(point.node);
+        for (auto &point : gap.outerRing) point.node = logicalToDof.at(point.node);
+        for (auto &node : gap.nodeIndices) node = logicalToDof.at(node);
+    }
+
+    auto output = std::make_unique<FSolver>();
+    output->Frequency = m_solver->Frequency;
+    output->LengthUnits = m_solver->LengthUnits;
+    output->ProblemType = m_solver->ProblemType;
+    output->NumBlockLabels = m_solver->NumBlockLabels;
+    output->NumBlockProps = m_solver->NumBlockProps;
+    output->NumCircProps = m_solver->NumCircProps;
+    output->NumCircPropsOrig = m_solver->NumCircPropsOrig;
+    output->labellist = m_solver->labellist;
+    output->blockproplist = m_solver->blockproplist;
+    output->circproplist = m_solver->circproplist;
+    output->nodeproplist = m_solver->nodeproplist;
+    output->lineproplist = m_solver->lineproplist;
+    if (output->LoadMesh(geometry) != NOERROR)
+        throw std::runtime_error("could not open expanded native post-processing geometry");
+    for (auto &gap : output->agelist) {
+        const auto requested = m_nativeAirGapPositions.find(gap.BdryName);
+        if (requested != m_nativeAirGapPositions.end())
+            gap.positionRings(requested->second.first, requested->second.second);
+    }
+    return output;
 }
 
 const FSolver &FSolverAnalysisBackend::solvedSolver() const
