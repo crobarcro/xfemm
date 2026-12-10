@@ -450,8 +450,11 @@ The ordinary sector generator path and original coarse reproducer
 are unchanged. The full-ring geometry uses RNG seed 0 for group IDs.
 Octave 10.1.0 regenerated the checked-in fixture byte for byte
 (SHA-256 `8e1b9ace13d38c3600ec1527cc5eaafd96c123af7dc399a19fa4c986118c1cd3`).
-The initial independent comparison is an opt-in CTest, not part of
-ordinary CI. At runtime both signed sides of slot 0 are assigned to
+The independent comparison is an opt-in CTest, not part of ordinary
+CI. The qualification CTest generates the graded mesh controls from
+the checked-in drawing with Python only. The unrefined comparison
+is retained as a separate opt-in mesh study. At runtime both signed
+sides of slot 0 are assigned to
 the same auxiliary circuit in all models; it carries the phase-1
 current until deliberately reversed in the last state. This changes
 only the drive and not the geometry. Compare the actual independent
@@ -460,7 +463,12 @@ mesh indices. The provisional full-ring checks require validation
 and refinement before closing G5.8.
 
 ```sh
-ctest --test-dir build-g56 -R '^native_machine_g5_8_independent_full$' -V
+cmake -S cfemm -B build-g58 -DCMAKE_BUILD_TYPE=Release -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+cmake --build build-g58 --target native_machine_g5_5_test
+ctest --test-dir build-g58 -R '^native_machine_g5_8_independent_full$' -V
+# To reproduce the as-authored sensitivity failure, configure with
+# -DXFEMM_ENABLE_G58_AS_AUTHORED_STUDY=ON and select
+# '^native_machine_g5_8_independent_as_authored$' instead.
 ```
 
 
@@ -648,6 +656,7 @@ the same AGE angles and 3,000 conventional intervals:
 | Rotor air 0.20 mm | 149,993 | +0.087, −0.297 | +0.0301, −0.0296 |
 | Two unmarked concentric air-mesh guides | 137,661 | +0.041, +0.258 | +0.0593, −0.0373 |
 | Fine, 30° minimum | 334,027 | −0.112, +0.071 | +0.0157, −0.0236 |
+| Graded outer rotor-air band, 50 µm | 167,683 | +0.02285, −0.00006 | +0.03639, −0.01844 |
 
 Changing the default mask's support changes even the sign of the
 cancellation residual. The finer rotor-air size is not monotonically
@@ -655,3 +664,105 @@ better. The 30° conventional minimum meets the existing component
 limit at this one location (0.112 N versus 0.117 N) using the **default**
 mask. Its independent four-state run is the qualification, not this
 single reference solve.
+
+The graded mesh adds two ordinary, unmarked circular mesh edges inside
+the conventional rotor-side air and leaves Air on both sides of each
+edge. There are no new boundary conditions, field constraints, circuit
+labels, or magnetic materials. Its outer guide radius is 56.99 mm and the
+outer band's mesh diameter is 50 µm. The default rounded mask uses
+element weights proportional to the square root of the local prescribed
+area. The smaller outer-band weight increases the mask gradient there,
+placing its 0.5 level in the smooth, densely meshed part of the rotor air
+near the coupling ring. This changes the mesh, not the default force
+formula. The first local control met the original force gate by a wide
+margin. The full-ring suite still checks the very same default mask
+and does not substitute the AGE force or a continuous mask.
+On the combined mesh generated below, local default PETSc at 2.5°
+gave (+0.03510, +0.02680) N with default weighted stress and
+(+0.04347, +0.00823) N with AGE. The outermost element centroid with a
+nonconstant default mask moved from 56.879 mm to 57.090 mm. These
+results verify that the grading moves the stress support rather than
+merely changing the reported force or its threshold.
+An independent local PETSc robustness control changed the guide phase
+from 0.7° to 1.9° and tightened the outer band from 50 to 40 µm. Its
+203,343-node mesh gave (+0.05552, −0.04209) N with the default mask
+and (+0.05665, −0.04161) N with AGE at 2.5°. The default mask support
+extended to 57.127 mm. Both graded meshes meet the unchanged one-point
+force limit. The exact combined 50 µm fixture also preserved the
+asymmetric 5°/1.25 A force locally, with default weighted stress
+(−0.10094, +0.01257) N and direct AGE stress (−0.09119, −0.01500) N.
+These single-reference solves do not replace the complete comparisons.
+
+The [first fine four-state run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
+passed all same-mesh gates and all independent torque, linkage and energy
+gates under legacy and default PETSc. At loaded 5° the independently
+sampled stator-air error was 0.05394 T against a 0.05024 T limit in
+both balanced and slot-reversed states. The sample was the Y component
+of B at r = 58.15 mm and 293.75°.
+The default weighted-stress force still missed its absolute gate, but
+the asymmetric direct AGE force was (−0.1293, −0.0340) N conventional
+versus (−0.1432, −0.0125) N tiled. This distinguishes the loaded stator-side
+point-field error from the much larger rotor-force integration error.
+There is no change to the sampling points or tolerances in the follow-up.
+The [ungraded-guide PETSc control](https://github.com/crobarcro/xfemm/actions/runs/48635084014)
+met the existing B/H gates at all four points (worst loaded B error
+0.04776 T against a 0.04982 T limit), while the default force still
+missed at all four. An independent remesh can change triangles on
+both sides even when only the rotor geometry is given mesh guides.
+That result is not evidence that a rotor refinement alone controls
+the stator-side field interpolation.
+The [100 µm rotor-only refinement](https://github.com/crobarcro/xfemm/actions/runs/48638023894)
+passed all four default rotor-force comparisons under both backends
+without any mesh guides.
+Tightening only the rotor air reduced its maximum force error to below
+0.084 N. The loaded B error remained 0.05385 T against a 0.05023 T limit,
+at the same stator sample. This isolates the outstanding loaded B/H
+error from rotor-side force discretization. The control with both
+smaller air collars tests the simpler geometry without mesh guides.
+
+The [matched 30° quality control](https://github.com/crobarcro/xfemm/actions/runs/48637559347)
+met every independent gate except the default 0° force under both
+backends. At 0° the force error was 0.1266 N against 0.1190 N.
+The worst point B error over the four operating points fell to
+0.01785 T. At the independently loaded 5° point it was 0.01706 T
+against 0.04891 T. Increasing triangle quality can fix the sampled
+fields without settling the weighted-stress cancellation error.
+The matched stator refinement tightens the air labels within 57.8–60 mm
+to 125 µm on both independent meshes and leaves the AGE angle cap at
+0.125°. The [matched-stator PETSc control](https://github.com/crobarcro/xfemm/actions/runs/48639484856)
+with both minimum triangle angles at 30° lowered the loaded peak B
+error to 0.01134 T against a 0.04871 T limit. B/H and both torques
+met their limits at all four points. The default rotor force still
+missed at the first three states, for example 0.13490 N against
+0.12024 N at balanced 5°. The rotor-only and stator controls therefore
+address different quantifiable errors.
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_full_graded.fem --arc-degrees 0.125 --diameter-m 0.0004 \
+  --rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005 \
+  --stator-air-diameter-m 0.000125
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --independent-full \
+  /tmp/radial_machine_full_graded.fem 0.125 0.0004 --keep-tiled-min-angle \
+  --stator-air-diameter-m 0.000125
+```
+
+The [graded four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48639694900)
+passed the unchanged same-mesh checks and every independent physical
+gate at 0°, 2.5°, balanced loaded 5°, and slot-reversed loaded 5°. The
+independent mesh had 185,602 nodes and 364,475 elements, and the two
+tiled paths had 304,968 nodes, 602,304 elements and 42 instances.
+At 2.5° the independent/tiled AGE torques were −1.24515/−1.23955 N·m
+and the weighted-stress torques were −1.26223/−1.25418 N·m. Across the
+four points the largest B error was 0.01929 T (0.00284 T RMS at that
+point), and the largest weighted-stress force component error was
+0.08240 N. The independent and tiled slot-field changes were 3.3183
+and 3.2486 mT. The largest direct AGE force component error was
+0.06292 N, and reversing the slot changed the force by about 0.148 N
+on the independent mesh, versus 0.144 N on both tiled paths. This
+run used default complex PETSc 3.19.6 with convergence logging only.
+All 128 reported linear solves (including stress masks) returned
+`CONVERGED_RTOL`, with a maximum of 715 iterations.
+The 1,830 s and 2.01 GiB peak RSS were for the entire three-path test
+with comparison and post-processing, not the native solve alone.
