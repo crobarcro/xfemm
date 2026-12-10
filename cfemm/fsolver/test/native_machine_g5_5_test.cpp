@@ -29,6 +29,7 @@
 #include <iomanip>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <map>
 #include <sstream>
@@ -86,11 +87,13 @@ std::unique_ptr<FemmProblem> readConventional(const std::string &path)
 // deriving either mesh from the other or changing the pinned geometry.
 void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle,
                            double maximumArcDegrees = 0.125,
-                           double maximumDiameterMetres = 0.00075)
+                           double maximumDiameterMetres = 0.00075,
+                           double statorAirDiameterMetres = 0.)
 {
     constexpr double pi = 3.141592653589793238462643383279502884;
     const double maximumArea =
         pi * (maximumDiameterMetres / 2.) * (maximumDiameterMetres / 2.);
+    const double statorAirArea = pi * (statorAirDiameterMetres / 2.) * (statorAirDiameterMetres / 2.);
     model.minAngle = minimumAngle;
     for (auto &tile : model.tiles) {
         const int airGap = tiled::boundaryIndexByName(model, tile.airGapBoundary);
@@ -108,6 +111,9 @@ void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle,
             if (!label.hole && radius > 0.048 && radius < 0.060)
                 label.maxArea = label.maxArea > 0. ? std::min(label.maxArea, maximumArea)
                                                   : maximumArea;
+            if (statorAirArea > 0. && tile.name == "stator" && radius > 0.0578 && radius < 0.060 &&
+                label.material >= 0 && model.materialProps.at(label.material)->BlockName == "Air")
+                label.maxArea = std::min(label.maxArea, statorAirArea);
         }
     }
 }
@@ -708,6 +714,7 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
         std::cout << "G5.8 path=" << path << " observable=" << name
                   << " conventional_first=" << x.front() << " tiled_first=" << y.front()
                   << " worst_index=" << worst
+                  << " conventional_at_worst=" << x[worst] << " tiled_at_worst=" << y[worst]
                   << " max_delta=" << peak << " rms_delta=" << std::sqrt(sum2 / x.size())
                   << " scale=" << scale << " initial_limit=" << limit << std::endl;
         passed &= peak <= limit;
@@ -897,6 +904,25 @@ void probeConventionalForce(const std::string &modelPath, const std::string &fem
         check(post.MakeMask(), "force probe weighted-stress mask failed");
         print("weighted_stress_scheme=" + std::to_string(scheme),
               {post.BlockIntegral(18).re, post.BlockIntegral(19).re, post.BlockIntegral(22).re});
+        double sum = 0., radiusSum = 0.;
+        double minRadius = std::numeric_limits<double>::infinity(), maxRadius = 0.;
+        for (std::size_t i = 0; i < post.meshelem.size(); ++i) {
+            const auto &el = post.meshelem[i];
+            const double a = post.meshnode[el.p[0]].msk, b = post.meshnode[el.p[1]].msk;
+            const double c = post.meshnode[el.p[2]].msk;
+            if (std::max({a, b, c}) - std::min({a, b, c}) < 1e-12)
+                continue;
+            const double weight = abs(post.HenrotteVector(i)) * post.ElmArea(i);
+            const double r = abs(el.ctr);
+            sum += weight;
+            radiusSum += weight * r;
+            minRadius = std::min(minRadius, r);
+            maxRadius = std::max(maxRadius, r);
+        }
+        check(sum > 0., "force probe stress mask has empty support");
+        std::cout << "mask_support_scheme=" << scheme << " radius_min_m=" << minRadius
+                  << " radius_weighted_mean_m=" << radiusSum / sum
+                  << " radius_max_m=" << maxRadius << std::endl;
     }
     for (bool smooth : {false, true}) {
         post.Smooth = smooth;
@@ -1197,7 +1223,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
                 FiveDegreeResult *qualification = nullptr, bool asymmetric = false,
                 bool independentFull = false, double arcCap = 0.,
-                double diameterCap = 0., bool coggingOnly = false, bool preserveMinAngle = false)
+                double diameterCap = 0., bool coggingOnly = false, bool preserveMinAngle = false,
+                double statorAirDiameter = 0.)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -1237,7 +1264,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
         addConventionalAuxiliaryCircuit(*conventional, model);
         if (arcCap > 0.)
             refineCoggingTileMesh(model, preserveMinAngle ? model.minAngle : conventional->MinAngle,
-                                  arcCap, diameterCap);
+                                  arcCap, diameterCap, statorAirDiameter);
     }
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
@@ -1396,6 +1423,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
                   << " conventional_AGE_intervals=" << originalMesh->airGaps.front().totalArcElements
                   << " tiled_AGE_intervals=" << expanded->airGaps.front().totalArcElements
                   << " tiled_arc_cap_deg=" << arcCap << " tiled_diameter_cap_m=" << diameterCap
+                  << " tiled_stator_air_diameter_cap_m=" << statorAirDiameter
                   << " tiled_min_triangle_angle_deg=" << model.minAngle
                   << " conventional_min_triangle_angle_deg=" << original->model().problem().MinAngle
                   << std::endl;
@@ -1825,16 +1853,21 @@ int main(int argc, char **argv)
     }
     if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
-            check(argc == 4 || (argc >= 6 && argc <= 8),
-                  "expected full.fem, optional arc/diameter, --cogging-only, --keep-tiled-min-angle");
+            check(argc == 4 || (argc >= 6 && argc <= 10),
+                  "expected full.fem, optional arc/diameter and independent refinement options");
             bool coggingOnly = false, preserveMinAngle = false;
+            double statorAirDiameter = 0.;
             for (int i = 6; i < argc; ++i) {
                 const std::string option = argv[i];
                 if (option == "--cogging-only" && !coggingOnly)
                     coggingOnly = true;
                 else if (option == "--keep-tiled-min-angle" && !preserveMinAngle)
                     preserveMinAngle = true;
-                else
+                else if (option == "--stator-air-diameter-m" && statorAirDiameter == 0. && i + 1 < argc) {
+                    statorAirDiameter = std::stod(argv[++i]);
+                    check(std::isfinite(statorAirDiameter) && statorAirDiameter > 0.,
+                          "stator air diameter must be finite and positive");
+                } else
                     throw std::runtime_error("invalid or repeated independent option: " + option);
             }
             const double arcCap = argc >= 6 ? std::stod(argv[4]) : 0.;
@@ -1844,7 +1877,7 @@ int main(int argc, char **argv)
                   "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
             runMachine(argv[1], argv[3], true, false, true, nullptr, true, true,
-                       arcCap, diameterCap, coggingOnly, preserveMinAngle);
+                       arcCap, diameterCap, coggingOnly, preserveMinAngle, statorAirDiameter);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 FAILED: " << e.what() << "\n";

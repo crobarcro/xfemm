@@ -45,13 +45,13 @@ def refine(lines, arc_degrees=0.125, diameter_m=0.00075):
     return "\n".join(lines) + "\n"
 
 
-def refine_rotor_air(lines, diameter_m):
-    """Tighten rotor-side air region sizes without changing the AGE mesh cap."""
+def refine_local_air(lines, diameter_m, rmin, rmax):
+    """Tighten local air region sizes without changing the AGE mesh cap."""
     i, count = section(lines, "NumBlockLabels")
     markers = air_material_indices(lines)
     for k in range(i + 1, i + count + 1):
         label = lines[k].split()
-        if int(label[2]) not in markers or not 0.048 < math.hypot(*map(float, label[:2])) < 0.05717:
+        if int(label[2]) not in markers or not rmin < math.hypot(*map(float, label[:2])) < rmax:
             continue
         prior = float(label[3])
         label[3] = str(min(prior, diameter_m) if prior > 0 else diameter_m)
@@ -129,6 +129,8 @@ if __name__ == "__main__":
                         help="add unmarked mesh guides to the conventional full rotor air collar")
     parser.add_argument("--rotor-air-diameter-m", type=float, default=None,
                         help="further refine only current-free rotor-side air")
+    parser.add_argument("--stator-air-diameter-m", type=float, default=None,
+                        help="further refine only current-free stator-side air")
     parser.add_argument("--minimum-angle-deg", type=float, default=None,
                         help="set the conventional minimum triangle angle")
     args = parser.parse_args()
@@ -146,7 +148,11 @@ if __name__ == "__main__":
     if args.rotor_air_diameter_m is not None:
         if not math.isfinite(args.rotor_air_diameter_m) or args.rotor_air_diameter_m <= 0:
             parser.error("rotor air diameter must be finite and positive")
-        output = refine_rotor_air(output.splitlines(), args.rotor_air_diameter_m)
+        output = refine_local_air(output.splitlines(), args.rotor_air_diameter_m, 0.048, 0.05717)
+    if args.stator_air_diameter_m is not None:
+        if not math.isfinite(args.stator_air_diameter_m) or args.stator_air_diameter_m <= 0:
+            parser.error("stator air diameter must be finite and positive")
+        output = refine_local_air(output.splitlines(), args.stator_air_diameter_m, 0.0578, 0.060)
     if args.rotor_air_guide_phase is not None:
         if not math.isfinite(args.rotor_air_guide_phase):
             parser.error("rotor air guide phase must be finite")

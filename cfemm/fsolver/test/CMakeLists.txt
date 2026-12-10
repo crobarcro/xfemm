@@ -154,6 +154,8 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     endif()
     set(XFEMM_G58_FINE_FIXTURE "" CACHE FILEPATH
         "Optional 0.125-degree/0.4-mm conventional input for the G5.8 fine controls")
+    set(XFEMM_G58_STATOR_AIR_DIAMETER "" CACHE STRING
+        "Optional matched stator-air diameter cap in metres for the G5.8 fine full-ring control")
     if(XFEMM_G58_FINE_FIXTURE)
         add_test(NAME native_machine_g5_8_independent_fine_cogging
             COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
@@ -167,9 +169,13 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         set_tests_properties(native_machine_g5_8_independent_quality_control PROPERTIES
             TIMEOUT 7200 RUN_SERIAL TRUE
             LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
+        set(g58_fine_full_args --keep-tiled-min-angle)
+        if(XFEMM_G58_STATOR_AIR_DIAMETER)
+            list(APPEND g58_fine_full_args --stator-air-diameter-m "${XFEMM_G58_STATOR_AIR_DIAMETER}")
+        endif()
         add_test(NAME native_machine_g5_8_independent_fine_full
             COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
-              "${XFEMM_G58_FINE_FIXTURE}" 0.125 0.0004 --keep-tiled-min-angle)
+              "${XFEMM_G58_FINE_FIXTURE}" 0.125 0.0004 ${g58_fine_full_args})
         set_tests_properties(native_machine_g5_8_independent_fine_full PROPERTIES
             TIMEOUT 7200 RUN_SERIAL TRUE
             LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
