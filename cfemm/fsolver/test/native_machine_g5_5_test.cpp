@@ -82,12 +82,12 @@ std::unique_ptr<FemmProblem> readConventional(const std::string &path)
 
 // Match the independent refined .fem fixture's meshing controls without
 // deriving either mesh from the other or changing the pinned geometry.
-void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle)
+void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle,
+                           double maximumArcDegrees = 0.125,
+                           double maximumDiameterMetres = 0.00075)
 {
-    constexpr double maximumArcDegrees = 0.125;
-    constexpr double maximumDiameterMetres = 0.00075;
     constexpr double pi = 3.141592653589793238462643383279502884;
-    constexpr double maximumArea =
+    const double maximumArea =
         pi * (maximumDiameterMetres / 2.) * (maximumDiameterMetres / 2.);
     model.minAngle = minimumAngle;
     for (auto &tile : model.tiles) {
@@ -248,8 +248,26 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
 // instanced models. These are different meshes, so compare *physical*
 // quantities, not node numbering or constrained assembly patterns. Tolerances
 // are copied from compare_radial_machine_static_results.m (milestone F).
+// Region-integrated B does not depend on which side of a triangle edge
+// contains a fixed sample point. It is useful alongside (not in place of)
+// the existing independent point-B comparison.
+std::vector<double> coilRegionRmsB(FPProc &post)
+{
+    std::vector<double> area(post.blocklist.size(), 0.), squaredB(area.size(), 0.);
+    for (std::size_t k = 0; k < post.meshelem.size(); ++k) {
+        const auto &element = post.meshelem[k];
+        const auto a = post.ElmArea(static_cast<int>(k));
+        area.at(element.lbl) += a;
+        squaredB.at(element.lbl) += a * (element.B1.re * element.B1.re +
+                                         element.B2.re * element.B2.re);
+    }
+    for (std::size_t i = 0; i < area.size(); ++i)
+        squaredB[i] = area[i] > 0. ? std::sqrt(squaredB[i] / area[i]) : 0.;
+    return squaredB;
+}
+
 struct IndependentMachineSamples {
-    std::vector<double> coilB;
+    std::vector<double> coilB, coilRegionRms;
     std::vector<double> airGapA;
     double airGapTorque = 0.;
 };
@@ -293,6 +311,7 @@ IndependentMachineSamples measureIndependentMachine(
             coils.emplace_back(label.x, label.y);
     check(coils.size() == 2, "missing paired stator coil sample labels");
     const double pi = std::acos(-1.0);
+    const auto regionRms = coilRegionRmsB(post);
     for (int slot = 0; slot < 6; ++slot) {
         const double angle = slot * 10. * pi / 180.;
         for (const auto &label : coils) {
@@ -301,6 +320,9 @@ IndependentMachineSamples measureIndependentMachine(
             const double y = label.first * std::sin(angle) +
                              label.second * std::cos(angle);
             result.coilB.push_back(pointB(post, x, y));
+            const auto element = post.InTriangle(x, y);
+            check(element >= 0, "coil RMS sample cannot identify its region");
+            result.coilRegionRms.push_back(regionRms.at(post.meshelem.at(element).lbl));
         }
     }
     // Both sides of the AGE; never sample the unmeshed gap between arcs.
@@ -456,6 +478,16 @@ void compareIndependentMachine(
     // against a ~0.0039 T signal (below 12%, above the original 3% setting).
     compareSamples("coil B magnitude (T)", original.coilB, instanced.coilB,
                    0.12, 1e-4, false);
+    double rmsRegionDifference = 0., rmsRegionScale = 0.;
+    for (std::size_t k = 0; k < original.coilRegionRms.size(); ++k) {
+        const auto a = original.coilRegionRms[k];
+        const auto b = instanced.coilRegionRms.at(k);
+        rmsRegionDifference = std::max(rmsRegionDifference, std::abs(a - b));
+        rmsRegionScale = std::max(rmsRegionScale, std::max(a, b));
+    }
+    std::cout << "G5.5 independent coil-area RMS B max_delta_T=" << rmsRegionDifference
+              << " scale_T=" << rmsRegionScale
+              << " 3pct_limit_T=" << 0.03 * rmsRegionScale + 1e-4 << '\n';
     compareSamples("mean-removed air-gap A (Wb/m)", original.airGapA,
                    instanced.airGapA, 0.05, 0., true);
     // The original is a 60-degree sector. Both oracles are also sectors, so
@@ -502,14 +534,7 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
             value.intensity.push_back(point.H2.re);
         }
     }
-    std::vector<double> area(post.blocklist.size(), 0.), squaredB(area.size(), 0.);
-    for (std::size_t k = 0; k < post.meshelem.size(); ++k) {
-        const auto &element = post.meshelem[k];
-        const auto a = post.ElmArea(static_cast<int>(k));
-        area.at(element.lbl) += a;
-        squaredB.at(element.lbl) += a * (element.B1.re * element.B1.re +
-                                         element.B2.re * element.B2.re);
-    }
+    const auto regionRms = coilRegionRmsB(post);
     auto selectAll = [&](bool state) {
         for (auto &label : post.blocklist) label.IsSelected = state;
     };
@@ -527,8 +552,8 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
             const auto labelIndex = post.meshelem[element].lbl;
             const auto &label = post.blocklist.at(labelIndex);
             check(label.Turns == prototype.turns && label.InCircuit >= 0 &&
-                  area.at(labelIndex) > 0., "full-ring sample has wrong coil label");
-            value.coilRms.push_back(std::sqrt(squaredB.at(labelIndex) / area.at(labelIndex)));
+                  regionRms.at(labelIndex) > 0., "full-ring sample has wrong coil label");
+            value.coilRms.push_back(regionRms.at(labelIndex));
             selectAll(false);
             post.blocklist.at(labelIndex).IsSelected = true;
             const auto physicalArea = post.BlockIntegral(5).re;
@@ -936,7 +961,8 @@ void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
                 FiveDegreeResult *qualification = nullptr, bool asymmetric = false,
-                bool independentFull = false)
+                bool independentFull = false, double arcCap = 0.,
+                double diameterCap = 0.)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -974,6 +1000,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
     if (independentFull) {
         checkConventionalMaterialLaws(*conventional, model);
         addConventionalAuxiliaryCircuit(*conventional, model);
+        if (arcCap > 0.)
+            refineCoggingTileMesh(model, conventional->MinAngle, arcCap, diameterCap);
     }
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
@@ -1124,7 +1152,15 @@ void runMachine(const std::string &path, const std::string &originalPath,
         std::cout << "G5.8 conventional_nodes=" << originalMesh->nodes.size()
                   << " conventional_elements=" << originalMesh->elements.size()
                   << " conventional_AGE_intervals=" << originalMesh->airGaps.front().totalArcElements
-                  << " tiled_AGE_intervals=" << expanded->airGaps.front().totalArcElements << std::endl;
+                  << " tiled_AGE_intervals=" << expanded->airGaps.front().totalArcElements
+                  << " tiled_arc_cap_deg=" << arcCap << " tiled_diameter_cap_m=" << diameterCap
+                  << std::endl;
+        if (arcCap > 0.) {
+            const auto minimumIntervals = static_cast<std::size_t>(std::ceil(360. / arcCap - 1e-9));
+            check(originalMesh->airGaps.front().totalArcElements >= minimumIntervals &&
+                  expanded->airGaps.front().totalArcElements >= minimumIntervals,
+                  "requested the refined case but supplied a coarse full-ring AGE mesh");
+        }
     }
     if (asymmetric) {
         check(logical->periodicConstraints().empty() && expanded->periodicConstraints.empty(),
@@ -1477,10 +1513,16 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && std::string(argv[2]) == "--independent-full") {
+    if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
+            check(argc == 4 || argc == 6, "expected full.fem and optionally arc cap and diameter cap");
+            const double arcCap = argc == 6 ? std::stod(argv[4]) : 0.;
+            const double diameterCap = argc == 6 ? std::stod(argv[5]) : 0.;
+            check(argc == 4 || (std::isfinite(arcCap) && arcCap > 0. &&
+                                std::isfinite(diameterCap) && diameterCap > 0.),
+                  "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
-            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true);
+            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true, arcCap, diameterCap);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 FAILED: " << e.what() << "\n";
@@ -1547,7 +1589,7 @@ int main(int argc, char **argv)
                   << "       native_machine_g5_5_test tiled.json --excited [--full] [--single]\n"
                   << "       native_machine_g5_5_test tiled_machine.json --qualify-full\n"
                   << "       native_machine_g5_5_test tiled_machine.json --asymmetric\n"
-                  << "       native_machine_g5_5_test tiled_machine.json --independent-full full.fem\n";
+                  << "       native_machine_g5_5_test tiled_machine.json --independent-full full.fem [ARC_DEG DIAMETER_M]\n";
         return 2;
     }
     bool full = false, single = false;
