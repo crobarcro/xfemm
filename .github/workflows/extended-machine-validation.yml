@@ -8,17 +8,33 @@ on:
       suite:
         description: Full-ring validation suite
         type: choice
-        options: [zero-current, balanced, asymmetric]
+        options:
+          - zero-current
+          - balanced
+          - asymmetric
+          - independent
+          - independent-as-authored
+          - independent-refined
+          - independent-fine-cogging
+          - independent-quality-control
+          - independent-fine-full
+          - independent-guided-full
+          - independent-graded-full
+          - independent-graded-refined-full
+          - independent-matched-quality-full
+          - independent-rotor-air-full
+          - independent-stator-air-full
+          - independent-collar-air-full
         default: zero-current
   push:
-    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*"]
+    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
 
 permissions:
   contents: read
 
 jobs:
   full-ring:
-    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
+    name: Machine ${{ inputs.suite || github.ref_name }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -26,7 +42,24 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
-      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
+      VALIDATION_SUITE: >-
+        ${{ inputs.suite
+        || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control')
+        || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-stator-air-') && 'independent-stator-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-collar-air-') && 'independent-collar-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-graded-refined-') && 'independent-graded-refined-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-graded-') && 'independent-graded-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-fine-full-') && 'independent-fine-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-fine-') && 'independent-fine-cogging')
+        || (startsWith(github.ref_name, 'validation/g5-8-refined-') && 'independent-refined')
+        || (startsWith(github.ref_name, 'validation/g5-8-as-authored-') && 'independent-as-authored')
+        || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent')
+        || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric')
+        || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced')
+        || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -43,9 +76,49 @@ jobs:
             compiler=mpicxx
             use_petsc=ON
           fi
+          fixture_args=()
+          if [ "$VALIDATION_SUITE" = independent-as-authored ]; then
+            fixture_args=(-DXFEMM_ENABLE_G58_AS_AUTHORED_STUDY=ON)
+          elif [ "$VALIDATION_SUITE" = independent-refined ]; then
+            data=mfemm/testing/radial_machine/data
+            refined="$PWD/radial_machine_sliding_full_refined.fem"
+            python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
+              "$data/radial_machine_sliding_full.fem" "$refined" --arc-degrees 0.25
+            fixture_args=(-DXFEMM_G58_REFINED_FIXTURE="$refined")
+          elif [[ "$VALIDATION_SUITE" == independent-*-full ||
+              "$VALIDATION_SUITE" == independent-fine-cogging ||
+              "$VALIDATION_SUITE" == independent-quality-control ]]; then
+            data=mfemm/testing/radial_machine/data
+            refined="$PWD/radial_machine_sliding_full_fine.fem"
+            mesh_args=()
+            if [ "$VALIDATION_SUITE" = independent-guided-full ]; then
+              mesh_args=(--rotor-air-guide-phase 0.7)
+            elif [ "$VALIDATION_SUITE" = independent-graded-full ]; then
+              mesh_args=(--rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005
+                         --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-graded-refined-full ]; then
+              mesh_args=(--rotor-air-guide-phase 1.9 --outer-rotor-air-diameter-m 0.00004
+                         --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-matched-quality-full ]; then
+              mesh_args=(--minimum-angle-deg 30)
+            elif [ "$VALIDATION_SUITE" = independent-rotor-air-full ]; then
+              mesh_args=(--rotor-air-diameter-m 0.0001)
+            elif [ "$VALIDATION_SUITE" = independent-stator-air-full ]; then
+              mesh_args=(--minimum-angle-deg 30 --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-collar-air-full ]; then
+              mesh_args=(--rotor-air-diameter-m 0.0001 --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            fi
+            python3 mfemm/testing/radial_machine/refine_g5_5_fixture.py \
+              "$data/radial_machine_sliding_full.fem" "$refined" --arc-degrees 0.125 --diameter-m 0.0004 "${mesh_args[@]}"
+            fixture_args+=(-DXFEMM_G58_FINE_FIXTURE="$refined")
+          fi
           cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc" \
-            -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+            -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON "${fixture_args[@]}"
           cmake --build build --target native_machine_g5_5_test -j2
       - name: Record build and runtime environment
         run: |
@@ -76,6 +149,12 @@ jobs:
             zero-current) test_name=native_machine_g5_6_full_zero_current ;;
             balanced) test_name=native_machine_g5_7_full_balanced ;;
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
+            independent) test_name=native_machine_g5_8_independent_full ;;
+            independent-as-authored) test_name=native_machine_g5_8_independent_as_authored ;;
+            independent-refined) test_name=native_machine_g5_8_independent_refined ;;
+            independent-fine-cogging) test_name=native_machine_g5_8_independent_fine_cogging ;;
+            independent-quality-control) test_name=native_machine_g5_8_independent_quality_control ;;
+            independent-*-full) test_name=native_machine_g5_8_independent_fine_full ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \
