@@ -15,12 +15,14 @@ function [results, design, simoptions] = radial_machine_static_case (rnfoundryRo
 %   NPositions     - number of positions over one pole pitch (default 10)
 %   OutputFile     - optional MAT file to which results is saved
 %   Quiet          - suppress xfemm solver output (default true)
+%   PrepareDesignOnly - prepare inputs for fixture drawing without solving
 
     options.SolveMethod = 'femmsession';
     options.RotationMethod = 'SlidingMesh';
     options.NPositions = 10;
     options.OutputFile = '';
     options.Quiet = true;
+    options.PrepareDesignOnly = false;
     options = parse_options (options, varargin{:});
 
     assert (ischar (rnfoundryRoot) && exist (rnfoundryRoot, 'dir') == 7, ...
@@ -54,7 +56,21 @@ function [results, design, simoptions] = radial_machine_static_case (rnfoundryRo
     simoptions.MagFEASim.UseFemm = false;
     simoptions.MagFEASim.QuietFemm = options.Quiet;
 
+    if options.PrepareDesignOnly
+        simoptions.SkipMainFEA = true;
+        % RNFoundry ordinarily gets CoilArea from the first conventional
+        % sector solve and still needs it for checkcoilprops_AM when skipped.
+        % This is the measured sector coil area in m^2. The drawing uses the
+        % original slot dimensions/turns and the selected FEMM material.
+        design.CoilArea = 5.1955072065725166e-5;
+        design.FemmDirectFluxLinkage = [];
+    end
     [design, simoptions] = simfun_RADIAL_SLOTTED (design, simoptions);
+
+    if options.PrepareDesignOnly
+        results = struct ();
+        return;
+    end
 
     results.schemaVersion = 1;
     results.solveMethod = options.SolveMethod;

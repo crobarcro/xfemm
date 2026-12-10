@@ -136,6 +136,12 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_7_full_asymmetry PROPERTIES
         TIMEOUT 7200 RUN_SERIAL TRUE
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.7;extended-machine")
+    add_test(NAME native_machine_g5_8_independent_full
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
+          "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_sliding_full.fem")
+    set_tests_properties(native_machine_g5_8_independent_full PROPERTIES
+        TIMEOUT 7200 RUN_SERIAL TRUE
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
 endif()
 
 # The original issue #81 mesh is intentionally NOT refined. Keep it separate

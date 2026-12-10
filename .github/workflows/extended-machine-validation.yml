@@ -8,17 +8,17 @@ on:
       suite:
         description: Full-ring validation suite
         type: choice
-        options: [zero-current, balanced, asymmetric]
+        options: [zero-current, balanced, asymmetric, independent]
         default: zero-current
   push:
-    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*"]
+    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g5-8-*"]
 
 permissions:
   contents: read
 
 jobs:
   full-ring:
-    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
+    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -26,7 +26,7 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
-      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
+      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-8-') && 'independent') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -76,6 +76,7 @@ jobs:
             zero-current) test_name=native_machine_g5_6_full_zero_current ;;
             balanced) test_name=native_machine_g5_7_full_balanced ;;
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
+            independent) test_name=native_machine_g5_8_independent_full ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \

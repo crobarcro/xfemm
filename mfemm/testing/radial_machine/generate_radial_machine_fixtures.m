@@ -1,14 +1,46 @@
-function generate_radial_machine_fixtures (rnfoundryRoot, outputDirectory)
+function generate_radial_machine_fixtures (rnfoundryRoot, outputDirectory, fullRingOnly)
 %GENERATE_RADIAL_MACHINE_FIXTURES Regenerate the checked-in FEM fixtures.
 %
 % This maintenance helper requires RNFoundry. The generated fixtures do not,
 % so the actual xfemm regression tests remain self-contained and CI-friendly.
+% Pass true as the third argument to generate only the independently drawn
+% conventional 360-degree sliding-AGE machine, without a sector solve.
 
     if nargin < 2 || isempty (outputDirectory)
         outputDirectory = fullfile (fileparts (mfilename ('fullpath')), 'data');
     end
     if exist (outputDirectory, 'dir') ~= 7
         mkdir (outputDirectory);
+    end
+
+    if nargin >= 3 && fullRingOnly
+        [~, design, simoptions] = radial_machine_static_case (rnfoundryRoot, ...
+            'SolveMethod', 'xfemm_legacy', 'RotationMethod', 'MagnetRedraw', ...
+            'NPositions', 2, 'PrepareDesignOnly', true);
+        rng (0);
+        problem = draw_problem (design, simoptions, design.Poles / 2, 0, 'SlidingMesh');
+        % RNFoundry marks the rotor bore with <No Mesh>. XFEMM writes
+        % true hole seeds in the separate Holes list. The closed unmeshed
+        % AGE annulus also needs a seed, unlike the open sector gap.
+        for k = numel (problem.BlockLabels):-1:1
+            label = problem.BlockLabels(k);
+            if strcmp (label.BlockType, '<No Mesh>')
+                problem.Holes(end + 1).Coords = label.Coords;
+                problem.Holes(end).InGroup = label.InGroup;
+                problem.BlockLabels(k) = [];
+            end
+        end
+        assert (numel(problem.Holes) == 1 && norm(problem.Holes(1).Coords) == 0, ...
+                'The full-ring model must have a separate central rotor bore.');
+        % The pinned Tangle revision did not remove the annulus when
+        % these two seeds were supplied in the opposite order.
+        bore = problem.Holes;
+        problem.Holes(1).Coords = [design.Rmo + design.g / 2, 0];
+        problem.Holes(1).InGroup = 0;
+        problem.Holes(2) = bore;
+        writefemmfile (fullfile (outputDirectory, ...
+                                'radial_machine_sliding_full.fem'), problem);
+        return;
     end
 
     % A short redraw run performs the same design completion and simulation

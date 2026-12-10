@@ -384,3 +384,54 @@ reordering occurs when the auxiliary current changes.
 ctest --test-dir build -R '^native_machine_g5_7_compact_asymmetry$' -V
 ctest --test-dir build-g56 -R '^native_machine_g5_7_full_asymmetry$' -V
 ```
+
+
+## G5.8 conventional 360° sliding reference
+
+`data/radial_machine_sliding_full.fem` is drawn directly by the pinned
+RNFoundry `slottedfemmprob_radial` at `NPolePairs = 6`, `Position = 0`,
+and `DrawingType = 'SlidingMesh'`. It does not copy or materialize any
+tiled mesh. It uses the same two-slot layers, signed ±200 turns and
+circuit order, 1117 steel curve and NdFeB magnet, 88.9 mm depth, and
+radii 57.1667 and 57.8333 mm. The generator requests the full drawn
+geometry, not a periodic 60° sector. The one unused format-4 boundary
+property is not attached to any segment or arc; the meshed reference
+has zero periodic node constraints.
+
+The full redraw routine leaves a `<No Mesh>` label in the bore. The
+XFEMM writer omitted that label's record but included it in the label
+header count, producing a malformed input. This generator relocates
+it to the FEM hole list and supplies the missing seed for the closed
+AGE annulus. The annulus seed comes first because pinned Tangle left
+1,100 unassigned triangles in the annulus when the two seeds were
+reversed. With the documented order Tangle gives 101,773 nodes,
+201,717 elements, 550 AGE intervals and zero unassigned elements.
+This was a fixture/meshing failure, not a KSP failure. No hole is
+introduced in an iron, magnet, coil or modeled air region.
+
+From XFEMM's root, with the check package `matlab-octave-input-checking`
+and pinned RNFoundry MEX winding dependency available:
+
+```matlab
+addpath('/path/to/matlab-octave-input-checking');
+addpath(genpath(fullfile(pwd, 'mfemm')));
+addpath(genpath('/path/to/rnfoundry'), '-end');
+rnfoundry.em.test.ensureLegacyWindingLayout();
+generate_radial_machine_fixtures('/path/to/rnfoundry', ...
+    fullfile(pwd, 'mfemm', 'testing', 'radial_machine', 'data'), true);
+```
+
+The ordinary sector generator path and original coarse reproducer
+are unchanged. The full-ring geometry uses RNG seed 0 for group IDs.
+The initial independent comparison is an opt-in CTest, not part of
+ordinary CI. At runtime both signed sides of slot 0 are assigned to
+the same auxiliary circuit in all models; it carries the phase-1
+current until deliberately reversed in the last state. This changes
+only the drive and not the geometry. Compare the actual independent
+fields and physical observables, including coil-area RMS B, not raw
+mesh indices. The provisional full-ring checks require validation
+and refinement before closing G5.8.
+
+```sh
+ctest --test-dir build-g56 -R '^native_machine_g5_8_independent_full$' -V
+```
