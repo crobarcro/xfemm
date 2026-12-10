@@ -675,6 +675,15 @@ gave (+0.03510, +0.02680) N with default weighted stress and
 nonconstant default mask moved from 56.879 mm to 57.090 mm. These
 results verify that the grading moves the stress support rather than
 merely changing the reported force or its threshold.
+An independent local PETSc robustness control changed the guide phase
+from 0.7° to 1.9° and tightened the outer band from 50 to 40 µm. Its
+203,343-node mesh gave (+0.05552, −0.04209) N with the default mask
+and (+0.05665, −0.04161) N with AGE at 2.5°. The default mask support
+extended to 57.127 mm. Both graded meshes meet the unchanged one-point
+force limit. The exact combined 50 µm fixture also preserved the
+asymmetric 5°/1.25 A force locally, with default weighted stress
+(−0.10094, +0.01257) N and direct AGE stress (−0.09119, −0.01500) N.
+These single-reference solves do not replace the complete comparisons.
 
 The [first fine four-state PETSc run](https://github.com/crobarcro/xfemm/actions/runs/48634089524)
 passed all same-mesh gates and all independent torque, linkage and energy

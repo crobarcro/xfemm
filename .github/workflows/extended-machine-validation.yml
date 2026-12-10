@@ -19,6 +19,7 @@ on:
           - independent-fine-full
           - independent-guided-full
           - independent-graded-full
+          - independent-graded-refined-full
           - independent-matched-quality-full
           - independent-rotor-air-full
           - independent-stator-air-full
@@ -44,6 +45,7 @@ jobs:
         || (startsWith(github.ref_name, 'validation/g5-8-quality-') && 'independent-quality-control')
         || (startsWith(github.ref_name, 'validation/g5-8-rotor-air-') && 'independent-rotor-air-full')
         || (startsWith(github.ref_name, 'validation/g5-8-stator-air-') && 'independent-stator-air-full')
+        || (startsWith(github.ref_name, 'validation/g5-8-graded-refined-') && 'independent-graded-refined-full')
         || (startsWith(github.ref_name, 'validation/g5-8-graded-') && 'independent-graded-full')
         || (startsWith(github.ref_name, 'validation/g5-8-guided-') && 'independent-guided-full')
         || (startsWith(github.ref_name, 'validation/g5-8-fine-full-matched-') && 'independent-matched-quality-full')
@@ -87,6 +89,10 @@ jobs:
               mesh_args=(--rotor-air-guide-phase 0.7)
             elif [ "$VALIDATION_SUITE" = independent-graded-full ]; then
               mesh_args=(--rotor-air-guide-phase 0.7 --outer-rotor-air-diameter-m 0.00005
+                         --stator-air-diameter-m 0.000125)
+              fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
+            elif [ "$VALIDATION_SUITE" = independent-graded-refined-full ]; then
+              mesh_args=(--rotor-air-guide-phase 1.9 --outer-rotor-air-diameter-m 0.00004
                          --stator-air-diameter-m 0.000125)
               fixture_args+=(-DXFEMM_G58_STATOR_AIR_DIAMETER=0.000125)
             elif [ "$VALIDATION_SUITE" = independent-matched-quality-full ]; then
