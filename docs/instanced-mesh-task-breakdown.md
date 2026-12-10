@@ -476,8 +476,10 @@ expanded mesh, with the materialized path retained as an oracle.
     opt-in `extended-machine` CTest on both backends for 0° → 5° → 15° in
     reused sessions and a separate fresh 5° solve. Compare the fresh and
     reused 5° fields and physical outputs independently for each path.
-  - [ ] **G5.7a: balanced nonzero current.** Qualify multiple load levels and
-    rotor positions, including current changes at fixed angle.
+  - [x] **G5.7a: balanced nonzero current.** The sector smoke and the
+    [full-ring five-state sweep](https://github.com/crobarcro/xfemm/actions/runs/48620140317)
+    passed under legacy and default PETSc, including fixed-angle load
+    changes and a measurable nonlinear response in the steel.
   - [ ] **G5.7b: asymmetric per-instance excitation.** Show measurable
     differences between identical slots under independent drives without
     introducing electromagnetic periodicity.

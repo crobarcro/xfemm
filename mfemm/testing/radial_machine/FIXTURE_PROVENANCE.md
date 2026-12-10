@@ -336,6 +336,19 @@ the highest current is a magnetic stress case, not a thermal operating
 recommendation. The 36 AWG material is the fixture's FEMM conductor model,
 not a source for a thermal rating.
 
+[Hosted run 48620140317](https://github.com/crobarcro/xfemm/actions/runs/48620140317)
+passed the standard driven point and all five full-ring states with legacy
+and default complex PETSc 3.19.6. Across the 201,006 nonlinear steel
+elements, the 5 A response was 0.211 T RMS and the departure from linear
+extrapolation was 10.14 mT RMS with either backend. The worst same-mesh B
+differences over the full-ring sweep were 3.50e-11 T (legacy) and
+1.81e-9 T (PETSc). The largest force/torque differences were
+4.46e-11 N / 3.37e-12 N·m (legacy) and 2.08e-9 N / 1.89e-10 N·m (PETSc).
+Both reused the topology and ordering through the fixed-angle current
+changes. The full run, including diagnostics, took 16m58s and 12m44s
+respectively on the hosted runner (about 0.86 and 1.41 GiB peak process RSS).
+These are same-mesh passes, not independent physical agreement.
+
 The high-current check compares the steel B response at fixed angle with
 the linear extrapolation from the middle current. The weighted-stress
 rotor and Lorentz winding loads are evaluated on separate selections
