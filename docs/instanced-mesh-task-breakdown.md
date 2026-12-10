@@ -472,10 +472,11 @@ expanded mesh, with the materialized path retained as an oracle.
     PETSc at 15° and at a fresh 5° start was not rerun with both fixes.
     The coarse-sector convergence issue [#81](https://github.com/crobarcro/xfemm/issues/81)
     was closed separately after #83.
-  - [ ] **G5.6: complete full-ring zero-current qualification.** Use the
-    opt-in `extended-machine` CTest on both backends for 0° → 5° → 15° in
-    reused sessions and a separate fresh 5° solve. Compare the fresh and
-    reused 5° fields and physical outputs independently for each path.
+  - [x] **G5.6: full-ring zero-current qualification.** Both backends
+    passed 0° → 5° → 15° with one ordering per path and a separate fresh
+    5° solve. The gauge-aligned nodal fields and measured flux linkage,
+    energy, coenergy, force and torques were identical between fresh and
+    reused at 5° in each path. See the [recorded run](instanced-mesh-benchmark.md#g56-hosted-results-2026-12-10).
   - [x] **G5.7a: balanced nonzero current.** The sector smoke and the
     [full-ring five-state sweep](https://github.com/crobarcro/xfemm/actions/runs/48620140317)
     passed under legacy and default PETSc, including fixed-angle load
