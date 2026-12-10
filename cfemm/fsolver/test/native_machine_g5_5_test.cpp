@@ -548,6 +548,8 @@ void probeRedrawContour(const std::string &path, bool refined)
 {
     auto problem = readConventional(path);
     if (refined) {
+        // A titled problem is otherwise re-read from the unchanged .fem.
+        problem->pathName.clear();
         for (auto &arc : problem->arclist) {
             const auto &node = problem->nodelist.at(arc->n0);
             const auto radius = std::hypot(node->x, node->y);
