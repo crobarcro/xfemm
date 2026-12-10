@@ -11,14 +11,14 @@
      - planar coordinates;
      - linear and nonlinear isotropic materials (B-H curve), including the
        lamination types handled by Static2D;
-     - constant magnetisation direction (no Lua MagDirFctn);
+     - constant and position-dependent Lua magnetisation directions;
      - prescribed-current circuits, point currents, and line boundary
        conditions 0 and 2;
      - ordinary periodic constraints and air-gap elements.
 
-   Incremental/frozen previous solutions, functional magnetisation, harmonic
-   problems, and axisymmetric coordinates are rejected with a zero return value
-   so a caller can fall back to the materialised path.
+   Analyses using a previous solution (incremental/frozen permeability),
+   harmonic problems, and axisymmetric coordinates are outside this path.
+   This entry point rejects them and does not select another solver.
 
    Per-logical-element permeability (mu1, mu2, v12) and element coordinates are
    solver working state, not part of the stored mesh; the stored topology stays

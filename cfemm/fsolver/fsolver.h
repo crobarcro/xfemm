@@ -105,13 +105,12 @@ public:
     std::function<void(femm::LinearSystemBackend<double> &)> staticAssemblyObserver;
     int Static2D(femm::LinearSystemBackend<double> &L);
     /**
-     * Assemble and solve a planar, linear, isotropic magnetostatic problem by
-     * iterating a compact logical instanced view instead of a fully expanded
-     * mesh. Per-instance region attributes are resolved with instanceLabelBase,
-     * whose entry i is the first solver label index of instance i (the same
-     * base used by AnalysisSession::remapInstancedRegions). Returns non-zero on
-     * success. Nonlinear materials, functional magnetisation, non-planar
-     * coordinates, and incremental previous solutions are rejected.
+     * Solve planar magnetostatics with supported linear or nonlinear isotropic
+     * materials and constant or functional magnetisation. Iterate a compact
+     * logical instanced view instead of a fully expanded mesh. The entry i of
+     * instanceLabelBase is the first solver label index of instance i.
+     * Returns nonzero on success. Axisymmetric, harmonic and previous-solution
+     * analyses (incremental/frozen permeability) are outside this path.
      */
     int Static2DNative(const femm::mesh::LogicalMeshView &view,
                        const std::vector<std::size_t> &instanceLabelBase,
