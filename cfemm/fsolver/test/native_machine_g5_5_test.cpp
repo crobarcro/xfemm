@@ -1432,16 +1432,17 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 nativePotential[reorder[n]] = nativeTrial.real->nodal.magneticVectorPotential[n];
             xfemm_test::prepareCircuitPostprocessor(nativePost, problem, matGeometry,
                                   fixture.nativeBackend->solvedSolver(), nativePotential);
-            if (coggingOnly) {
+            if (coggingOnly)
                 printGapDiagnostics(originalPost, matPost, originalGap, gap, state.angle);
-                CComplex originalFx, originalFy, tiledFx, tiledFy;
-                check(originalPost.gapDCForceIntegral(originalGap, originalFx, originalFy) == FPProcError::NoError &&
-                      matPost.gapDCForceIntegral(gap, tiledFx, tiledFy) == FPProcError::NoError,
-                      "could not compute direct AGE force diagnostic");
-                std::cout << "G5.8 AGE force diagnostic conventional_N=(" << originalFx.re
-                          << "," << originalFy.re << ") tiled_N=(" << tiledFx.re
-                          << "," << tiledFy.re << ")" << std::endl;
-            }
+            CComplex originalFx, originalFy, tiledFx, tiledFy, nativeFx, nativeFy;
+            check(originalPost.gapDCForceIntegral(originalGap, originalFx, originalFy) == FPProcError::NoError &&
+                  matPost.gapDCForceIntegral(gap, tiledFx, tiledFy) == FPProcError::NoError &&
+                  nativePost.gapDCForceIntegral(gap, nativeFx, nativeFy) == FPProcError::NoError,
+                  "could not compute direct AGE force diagnostic");
+            std::cout << "G5.8 AGE force diagnostic conventional_N=(" << originalFx.re
+                      << "," << originalFy.re << ") tiled_N=(" << tiledFx.re
+                      << "," << tiledFy.re << ") native_N=(" << nativeFx.re
+                      << "," << nativeFy.re << ")" << std::endl;
             const auto external = measureFullRing(originalPost, model, originalGap);
             const auto materialized = measureFullRing(matPost, model, gap);
             const auto compressed = measureFullRing(nativePost, model, gap);
@@ -1622,12 +1623,18 @@ int main(int argc, char **argv)
 {
     if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
-            const bool coggingOnly = argc >= 7 && std::string(argv[6]) == "--cogging-only";
-            const bool preserveMinAngle = argc == 8 &&
-                                          std::string(argv[7]) == "--keep-tiled-min-angle";
-            check(argc == 4 || argc == 6 || (argc == 7 && coggingOnly) ||
-                  (argc == 8 && coggingOnly && preserveMinAngle),
+            check(argc == 4 || (argc >= 6 && argc <= 8),
                   "expected full.fem, optional arc/diameter, --cogging-only, --keep-tiled-min-angle");
+            bool coggingOnly = false, preserveMinAngle = false;
+            for (int i = 6; i < argc; ++i) {
+                const std::string option = argv[i];
+                if (option == "--cogging-only" && !coggingOnly)
+                    coggingOnly = true;
+                else if (option == "--keep-tiled-min-angle" && !preserveMinAngle)
+                    preserveMinAngle = true;
+                else
+                    throw std::runtime_error("invalid or repeated independent option: " + option);
+            }
             const double arcCap = argc >= 6 ? std::stod(argv[4]) : 0.;
             const double diameterCap = argc >= 6 ? std::stod(argv[5]) : 0.;
             check(argc == 4 || (std::isfinite(arcCap) && arcCap > 0. &&
