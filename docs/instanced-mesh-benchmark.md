@@ -203,3 +203,17 @@ solves; PETSc iteration logs are retained per process. The benchmark
 smoke test and the actual native runs check zero materialization and
 zero reference topology imports. Repeated solves reuse just the
 session topology and ordering, not a previous nonlinear solution.
+
+### Qualified independent full-ring test
+
+The later G5.8 [size-only qualification](https://github.com/crobarcro/xfemm/actions/runs/48643613868)
+passed four operating points under legacy and default PETSc. It uses
+249,405 independently meshed conventional nodes and 304,968 tiled
+nodes, unlike the as-authored benchmark inputs above. The full
+three-path qualification took 2,078 s with legacy and 1,507 s with
+PETSc and peaked at 1.35 and 2.14 GiB respectively. These totals
+include both tiled paths, the conventional solve, matrix/residual
+capture, expanded test post-processing and the force masks. They are
+not isolated native timings and cannot be used to infer a speedup.
+The exact mesh controls and observable errors are in the radial-machine
+fixture provenance.
