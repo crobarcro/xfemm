@@ -85,10 +85,10 @@ cmake -S cfemm -B build-g56 -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-g56 --target native_machine_g5_5_test -j
 env -u PETSC_OPTIONS XFEMM_SOLVER_BACKEND=legacy OMP_NUM_THREADS=1 \
   OPENBLAS_NUM_THREADS=1 /usr/bin/time -v \
-  ctest --test-dir build-g56 -L '^extended-machine$' -V > g56-legacy.log 2>&1
+  ctest --test-dir build-g56 -R '^native_machine_g5_6_full_zero_current$' -V > g56-legacy.log 2>&1
 env XFEMM_SOLVER_BACKEND=petsc PETSC_OPTIONS=-ksp_converged_reason \
   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 /usr/bin/time -v \
-  ctest --test-dir build-g56 -L '^extended-machine$' -V > g56-petsc.log 2>&1
+  ctest --test-dir build-g56 -R '^native_machine_g5_6_full_zero_current$' -V > g56-petsc.log 2>&1
 ```
 
 `-ksp_converged_reason` only reports KSP convergence status and iterations.
