@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -82,12 +83,12 @@ std::unique_ptr<FemmProblem> readConventional(const std::string &path)
 
 // Match the independent refined .fem fixture's meshing controls without
 // deriving either mesh from the other or changing the pinned geometry.
-void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle)
+void refineCoggingTileMesh(tiled::TiledModel &model, double minimumAngle,
+                           double maximumArcDegrees = 0.125,
+                           double maximumDiameterMetres = 0.00075)
 {
-    constexpr double maximumArcDegrees = 0.125;
-    constexpr double maximumDiameterMetres = 0.00075;
     constexpr double pi = 3.141592653589793238462643383279502884;
-    constexpr double maximumArea =
+    const double maximumArea =
         pi * (maximumDiameterMetres / 2.) * (maximumDiameterMetres / 2.);
     model.minAngle = minimumAngle;
     for (auto &tile : model.tiles) {
@@ -248,8 +249,26 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
 // instanced models. These are different meshes, so compare *physical*
 // quantities, not node numbering or constrained assembly patterns. Tolerances
 // are copied from compare_radial_machine_static_results.m (milestone F).
+// Region-integrated B does not depend on which side of a triangle edge
+// contains a fixed sample point. It is useful alongside (not in place of)
+// the existing independent point-B comparison.
+std::vector<double> coilRegionRmsB(FPProc &post)
+{
+    std::vector<double> area(post.blocklist.size(), 0.), squaredB(area.size(), 0.);
+    for (std::size_t k = 0; k < post.meshelem.size(); ++k) {
+        const auto &element = post.meshelem[k];
+        const auto a = post.ElmArea(static_cast<int>(k));
+        area.at(element.lbl) += a;
+        squaredB.at(element.lbl) += a * (element.B1.re * element.B1.re +
+                                         element.B2.re * element.B2.re);
+    }
+    for (std::size_t i = 0; i < area.size(); ++i)
+        squaredB[i] = area[i] > 0. ? std::sqrt(squaredB[i] / area[i]) : 0.;
+    return squaredB;
+}
+
 struct IndependentMachineSamples {
-    std::vector<double> coilB;
+    std::vector<double> coilB, coilRegionRms;
     std::vector<double> airGapA;
     double airGapTorque = 0.;
 };
@@ -293,6 +312,7 @@ IndependentMachineSamples measureIndependentMachine(
             coils.emplace_back(label.x, label.y);
     check(coils.size() == 2, "missing paired stator coil sample labels");
     const double pi = std::acos(-1.0);
+    const auto regionRms = coilRegionRmsB(post);
     for (int slot = 0; slot < 6; ++slot) {
         const double angle = slot * 10. * pi / 180.;
         for (const auto &label : coils) {
@@ -301,6 +321,9 @@ IndependentMachineSamples measureIndependentMachine(
             const double y = label.first * std::sin(angle) +
                              label.second * std::cos(angle);
             result.coilB.push_back(pointB(post, x, y));
+            const auto element = post.InTriangle(x, y);
+            check(element >= 0, "coil RMS sample cannot identify its region");
+            result.coilRegionRms.push_back(regionRms.at(post.meshelem.at(element).lbl));
         }
     }
     // Both sides of the AGE; never sample the unmeshed gap between arcs.
@@ -456,6 +479,16 @@ void compareIndependentMachine(
     // against a ~0.0039 T signal (below 12%, above the original 3% setting).
     compareSamples("coil B magnitude (T)", original.coilB, instanced.coilB,
                    0.12, 1e-4, false);
+    double rmsRegionDifference = 0., rmsRegionScale = 0.;
+    for (std::size_t k = 0; k < original.coilRegionRms.size(); ++k) {
+        const auto a = original.coilRegionRms[k];
+        const auto b = instanced.coilRegionRms.at(k);
+        rmsRegionDifference = std::max(rmsRegionDifference, std::abs(a - b));
+        rmsRegionScale = std::max(rmsRegionScale, std::max(a, b));
+    }
+    std::cout << "G5.5 independent coil-area RMS B max_delta_T=" << rmsRegionDifference
+              << " scale_T=" << rmsRegionScale
+              << " 3pct_limit_T=" << 0.03 * rmsRegionScale + 1e-4 << '\n';
     compareSamples("mean-removed air-gap A (Wb/m)", original.airGapA,
                    instanced.airGapA, 0.05, 0., true);
     // The original is a 60-degree sector. Both oracles are also sectors, so
@@ -502,14 +535,7 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
             value.intensity.push_back(point.H2.re);
         }
     }
-    std::vector<double> area(post.blocklist.size(), 0.), squaredB(area.size(), 0.);
-    for (std::size_t k = 0; k < post.meshelem.size(); ++k) {
-        const auto &element = post.meshelem[k];
-        const auto a = post.ElmArea(static_cast<int>(k));
-        area.at(element.lbl) += a;
-        squaredB.at(element.lbl) += a * (element.B1.re * element.B1.re +
-                                         element.B2.re * element.B2.re);
-    }
+    const auto regionRms = coilRegionRmsB(post);
     auto selectAll = [&](bool state) {
         for (auto &label : post.blocklist) label.IsSelected = state;
     };
@@ -527,14 +553,16 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
             const auto labelIndex = post.meshelem[element].lbl;
             const auto &label = post.blocklist.at(labelIndex);
             check(label.Turns == prototype.turns && label.InCircuit >= 0 &&
-                  area.at(labelIndex) > 0., "full-ring sample has wrong coil label");
-            value.coilRms.push_back(std::sqrt(squaredB.at(labelIndex) / area.at(labelIndex)));
+                  regionRms.at(labelIndex) > 0., "full-ring sample has wrong coil label");
+            value.coilRms.push_back(regionRms.at(labelIndex));
             selectAll(false);
             post.blocklist.at(labelIndex).IsSelected = true;
             const auto physicalArea = post.BlockIntegral(5).re;
             check(physicalArea > 0., "full-ring winding area is zero");
+            // For planar problems BlockIntegral(1) includes depth.
+            // Divide by cross-section only to obtain Wb-turn, not Wb/m-turn.
             value.winding.at(label.InCircuit) += label.Turns * post.BlockIntegral(1).re /
-                                                 (physicalArea * post.Depth);
+                                                 physicalArea;
         }
     }
     selectAll(true);
@@ -581,16 +609,21 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
             for (std::size_t i = 0; i < x.size(); ++i)
                 gauge += (x[i] - y[i]) / x.size();
         double peak = 0., sum2 = 0., scale = 0.;
+        std::size_t worst = 0;
         for (std::size_t i = 0; i < x.size(); ++i) {
             const auto delta = x[i] - (y[i] + gauge);
             check(std::isfinite(delta), "nonfinite independent full-ring observable");
-            peak = std::max(peak, std::abs(delta));
+            if (std::abs(delta) > peak) {
+                peak = std::abs(delta);
+                worst = i;
+            }
             sum2 += delta * delta;
             scale = std::max(scale, std::max(std::abs(x[i]), std::abs(y[i] + gauge)));
         }
         const double limit = abs + rel * scale;
         std::cout << "G5.8 path=" << path << " observable=" << name
                   << " conventional_first=" << x.front() << " tiled_first=" << y.front()
+                  << " worst_index=" << worst
                   << " max_delta=" << peak << " rms_delta=" << std::sqrt(sum2 / x.size())
                   << " scale=" << scale << " initial_limit=" << limit << std::endl;
         passed &= peak <= limit;
@@ -625,6 +658,47 @@ void checkConventionalMaterialLaws(const FemmProblem &problem, const tiled::Tile
               a.BHpoints == b.BHpoints && a.Bdata == b.Bdata && a.Hdata == b.Hdata &&
               a.LamType == b.LamType && a.Cduct == b.Cduct,
               "independent machine material law differs: " + a.BlockName);
+    }
+}
+
+// Audit global geometry independently of the field solutions. Partition by
+// the two drawn rings and material names, not by label/element IDs.
+void compareFullRingAreas(const AnalysisSession &conventional, const AnalysisSession &tiled,
+                          double middleRadius)
+{
+    using Areas = std::map<std::pair<bool, std::string>, double>;
+    const auto measure = [&](const AnalysisSession &session, std::vector<int> labels) {
+        const auto mesh = session.mesh();
+        const auto &materials = session.model().problem().blockproplist;
+        Areas area;
+        for (const auto &element : mesh->elements) {
+            const auto &a = mesh->nodes.at(element.nodes[0]);
+            const auto &b = mesh->nodes.at(element.nodes[1]);
+            const auto &c = mesh->nodes.at(element.nodes[2]);
+            const auto radius = std::hypot(a.x + b.x + c.x, a.y + b.y + c.y) / 3.;
+            const auto &name = materials.at(labels.at(element.regionAttribute - 1))->BlockName;
+            area[{radius < middleRadius, name}] +=
+                std::abs((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x)) / 2.;
+        }
+        return area;
+    };
+    std::vector<int> originalLabels, tiledLabels;
+    for (const auto &label : conventional.model().problem().labellist)
+        if (!label->isHole()) originalLabels.push_back(label->BlockType);
+    for (const auto &label : tiled.prepared().labels) tiledLabels.push_back(label.BlockType);
+    const auto a = measure(conventional, originalLabels);
+    const auto b = measure(tiled, tiledLabels);
+    check(a.size() == b.size() && !a.empty(), "independent full ring has different material domains");
+    for (const auto &entry : a) {
+        const auto &key = entry.first;
+        const auto originalArea = entry.second;
+        const auto tiledArea = b.at(key);
+        const auto relative = std::abs(originalArea - tiledArea) / originalArea;
+        std::cout << "G5.8 material_area rotor=" << key.first << " material=" << key.second
+                  << " conventional_m2=" << originalArea << " tiled_m2=" << tiledArea
+                  << " relative_delta=" << relative << std::endl;
+        check(std::isfinite(relative) && relative <= 1e-3,
+              "independent geometry disagrees on the area of " + key.second);
     }
 }
 
@@ -850,27 +924,49 @@ void checkSaturation(const std::vector<CComplex> &zero, const std::vector<CCompl
 // Compare the same locations in the changed slot and an untouched slot
 // one pole-pair away. Compare each slot to its own baseline first so that
 // small deterministic mesh effects are not counted as the physical signal.
-std::array<CComplex, 4> observeAsymmetricSlots(
+struct AsymmetricSlotResponse {
+    std::array<CComplex, 4> coilB;
+    std::array<std::vector<double>, 2> steelSecantMu;
+};
+
+AsymmetricSlotResponse observeAsymmetricSlots(
     const Machine &fixture, const std::vector<std::size_t> &coils,
-    const TrialSolution &materialized)
+    const TrialSolution &materialized, std::size_t firstStatorLabel, std::size_t labelsPerSlot)
 {
     FPProc post;
     const auto &geometry = fixture.referenceBackend->solvedSolver();
     xfemm_test::prepareCircuitPostprocessor(
         post, fixture.reference.model().problem(), geometry, geometry,
         materialized.real->nodal.magneticVectorPotential);
-    std::array<CComplex, 4> b;
+    AsymmetricSlotResponse response;
     const auto &labels = fixture.reference.prepared().labels;
-    for (std::size_t i = 0; i < b.size(); ++i) {
+    for (std::size_t i = 0; i < response.coilB.size(); ++i) {
         const auto labelIndex = coils.at(i < 2 ? i : 12 + i - 2);
         const auto &label = labels.at(labelIndex);
         CMPointVals point;
         check(post.GetPointValues(label.x, label.y, point) &&
               std::isfinite(point.B1.re) && std::isfinite(point.B2.re),
               "asymmetric coil sample is missing or nonfinite");
-        b[i] = CComplex(point.B1.re, point.B2.re);
+        response.coilB[i] = CComplex(point.B1.re, point.B2.re);
     }
-    return b;
+    constexpr double mu0 = 4. * 3.14159265358979323846e-7;
+    for (std::size_t i = 0; i < post.meshelem.size(); ++i) {
+        const auto &element = post.meshelem[i];
+        const auto index = static_cast<std::size_t>(element.lbl);
+        if (index < firstStatorLabel) continue;
+        const auto slot = (index - firstStatorLabel) / labelsPerSlot;
+        if (slot != 0 && slot != 6) continue;
+        const auto &material = post.blockproplist.at(element.blk);
+        if (material.BHpoints <= 0) continue;
+        double hx = 0., hy = 0.;
+        post.GetH(element.B1.re, element.B2.re, hx, hy, static_cast<int>(i));
+        const auto h = std::hypot(hx, hy);
+        const auto b = std::hypot(element.B1.re, element.B2.re);
+        const auto mu = h > 1e-12 ? b / (mu0 * h) : material.mu_x;
+        check(std::isfinite(mu) && mu > 0., "invalid secant permeability in stator steel");
+        response.steelSecantMu[slot == 0 ? 0 : 1].push_back(mu);
+    }
+    return response;
 }
 
 struct FiveDegreeResult {
@@ -936,7 +1032,8 @@ void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
                 FiveDegreeResult *qualification = nullptr, bool asymmetric = false,
-                bool independentFull = false)
+                bool independentFull = false, double arcCap = 0.,
+                double diameterCap = 0., bool coggingOnly = false, bool preserveMinAngle = false)
 {
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> diagnostics;
@@ -974,6 +1071,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
     if (independentFull) {
         checkConventionalMaterialLaws(*conventional, model);
         addConventionalAuxiliaryCircuit(*conventional, model);
+        if (arcCap > 0.)
+            refineCoggingTileMesh(model, preserveMinAngle ? model.minAngle : conventional->MinAngle,
+                                  arcCap, diameterCap);
     }
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
@@ -1092,8 +1192,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
     constexpr double loadPeak = 1.25;
     constexpr double stressPeak = 5.;
-    const std::vector<MachineState> states = independentFull ?
-        std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.),
+    const std::vector<MachineState> states = coggingOnly ?
+        std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.)} :
+        independentFull ? std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.),
                                   balancedState(5., loadPeak), balancedState(5., loadPeak)} :
         asymmetric ?
         std::vector<MachineState>{balancedState(5., loadPeak), balancedState(5., loadPeak)} :
@@ -1108,7 +1209,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
                std::vector<MachineState>{{0., 0., 0., 0.}, {2.5, 0., 0., 0.},
                                          {5., 0., 0., 0.}, {15., 0., 0., 0.}};
     std::vector<CComplex> zeroSteel, loadedSteel;
-    std::array<CComplex, 4> baselineSlots;
+    AsymmetricSlotResponse baselineSlots;
     bool independentPassed = true;
     FullRingMeasurements originalBalanced, materializedBalanced, nativeBalanced;
     if (independentFull) {
@@ -1121,10 +1222,22 @@ void runMachine(const std::string &path, const std::string &originalPath,
               std::abs(originalMesh->airGaps.front().outerRadius - expanded->airGaps.front().outerRadius) < 1e-10 &&
               original->model().problem().Depth == fixture.reference.model().problem().Depth,
               "independent reference does not model the same 360-degree AGE/depth");
+        const auto &ring = expanded->airGaps.front();
+        compareFullRingAreas(*original, fixture.reference, (ring.innerRadius + ring.outerRadius) / 2.);
         std::cout << "G5.8 conventional_nodes=" << originalMesh->nodes.size()
                   << " conventional_elements=" << originalMesh->elements.size()
                   << " conventional_AGE_intervals=" << originalMesh->airGaps.front().totalArcElements
-                  << " tiled_AGE_intervals=" << expanded->airGaps.front().totalArcElements << std::endl;
+                  << " tiled_AGE_intervals=" << expanded->airGaps.front().totalArcElements
+                  << " tiled_arc_cap_deg=" << arcCap << " tiled_diameter_cap_m=" << diameterCap
+                  << " tiled_min_triangle_angle_deg=" << model.minAngle
+                  << " conventional_min_triangle_angle_deg=" << original->model().problem().MinAngle
+                  << std::endl;
+        if (arcCap > 0.) {
+            const auto minimumIntervals = static_cast<std::size_t>(std::ceil(360. / arcCap - 1e-9));
+            check(originalMesh->airGaps.front().totalArcElements >= minimumIntervals &&
+                  expanded->airGaps.front().totalArcElements >= minimumIntervals,
+                  "requested the refined case but supplied a coarse full-ring AGE mesh");
+        }
     }
     if (asymmetric) {
         check(logical->periodicConstraints().empty() && expanded->periodicConstraints.empty(),
@@ -1319,6 +1432,16 @@ void runMachine(const std::string &path, const std::string &originalPath,
                 nativePotential[reorder[n]] = nativeTrial.real->nodal.magneticVectorPotential[n];
             xfemm_test::prepareCircuitPostprocessor(nativePost, problem, matGeometry,
                                   fixture.nativeBackend->solvedSolver(), nativePotential);
+            if (coggingOnly) {
+                printGapDiagnostics(originalPost, matPost, originalGap, gap, state.angle);
+                CComplex originalFx, originalFy, tiledFx, tiledFy;
+                check(originalPost.gapDCForceIntegral(originalGap, originalFx, originalFy) == FPProcError::NoError &&
+                      matPost.gapDCForceIntegral(gap, tiledFx, tiledFy) == FPProcError::NoError,
+                      "could not compute direct AGE force diagnostic");
+                std::cout << "G5.8 AGE force diagnostic conventional_N=(" << originalFx.re
+                          << "," << originalFy.re << ") tiled_N=(" << tiledFx.re
+                          << "," << tiledFy.re << ")" << std::endl;
+            }
             const auto external = measureFullRing(originalPost, model, originalGap);
             const auto materialized = measureFullRing(matPost, model, gap);
             const auto compressed = measureFullRing(nativePost, model, gap);
@@ -1370,24 +1493,44 @@ void runMachine(const std::string &path, const std::string &originalPath,
             check(std::abs(local.current - localCurrent) < 1e-12,
                   "solved machine did not carry the requested independent current");
             if (!independentFull || position >= 2) {
-                const auto slots = observeAsymmetricSlots(fixture, coils, referenceTrial);
+                const auto slots = observeAsymmetricSlots(fixture, coils, referenceTrial,
+                    rotorEnd, model.tiles[1].geometry.labels.size());
                 if (!overrideCurrent) {
                     baselineSlots = slots;
                     // Both slots have equal excitation at first. Rotate witness B
                     // by -60° to compare in the changed slot's drawn frame.
                     const auto rotation = exp(CComplex(0., -std::acos(-1.) / 3.));
                     for (std::size_t i = 0; i < 2; ++i)
-                        check(abs(slots[i] - rotation * slots[i + 2]) < 1e-4,
+                        check(abs(slots.coilB[i] - rotation * slots.coilB[i + 2]) < 1e-4,
                               "baseline slot pair should agree with matched excitation");
                 } else {
-                    const auto localDelta = std::max(abs(slots[0] - baselineSlots[0]),
-                                                     abs(slots[1] - baselineSlots[1]));
-                    const auto witnessDelta = std::max(abs(slots[2] - baselineSlots[2]),
-                                                       abs(slots[3] - baselineSlots[3]));
+                    const auto coilChange = [&](std::size_t slot) {
+                        const auto i = 2 * slot;
+                        return std::max(abs(slots.coilB[i] - baselineSlots.coilB[i]),
+                                        abs(slots.coilB[i + 1] - baselineSlots.coilB[i + 1]));
+                    };
+                    const auto steelChange = [&](std::size_t slot) {
+                        const auto &before = baselineSlots.steelSecantMu[slot];
+                        const auto &after = slots.steelSecantMu[slot];
+                        check(!before.empty() && before.size() == after.size(),
+                              "asymmetric saturation test has no matching stator steel");
+                        double sum2 = 0.;
+                        for (std::size_t i = 0; i < before.size(); ++i) {
+                            const auto delta = after[i] - before[i];
+                            sum2 += delta * delta;
+                        }
+                        return std::sqrt(sum2 / before.size());
+                    };
+                    const auto localDelta = coilChange(0), witnessDelta = coilChange(1);
+                    const auto localMu = steelChange(0), witnessMu = steelChange(1);
                     std::cout << "G5.7b local_max_delta_B_T=" << localDelta
-                              << " witness_max_delta_B_T=" << witnessDelta << std::endl;
+                              << " witness_max_delta_B_T=" << witnessDelta
+                              << " local_rms_delta_relative_mu=" << localMu
+                              << " witness_rms_delta_relative_mu=" << witnessMu << std::endl;
                     check(localDelta > 1e-3 && localDelta > 2. * witnessDelta,
                           "independent drive did not produce a local electromagnetic response");
+                    check(localMu > 1. && localMu > 2. * witnessMu,
+                          "independent drive did not change the local nonlinear steel state");
                 }
             }
         }
@@ -1477,10 +1620,22 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && std::string(argv[2]) == "--independent-full") {
+    if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
         try {
+            const bool coggingOnly = argc >= 7 && std::string(argv[6]) == "--cogging-only";
+            const bool preserveMinAngle = argc == 8 &&
+                                          std::string(argv[7]) == "--keep-tiled-min-angle";
+            check(argc == 4 || argc == 6 || (argc == 7 && coggingOnly) ||
+                  (argc == 8 && coggingOnly && preserveMinAngle),
+                  "expected full.fem, optional arc/diameter, --cogging-only, --keep-tiled-min-angle");
+            const double arcCap = argc >= 6 ? std::stod(argv[4]) : 0.;
+            const double diameterCap = argc >= 6 ? std::stod(argv[5]) : 0.;
+            check(argc == 4 || (std::isfinite(arcCap) && arcCap > 0. &&
+                                std::isfinite(diameterCap) && diameterCap > 0.),
+                  "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
-            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true);
+            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true,
+                       arcCap, diameterCap, coggingOnly, preserveMinAngle);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 FAILED: " << e.what() << "\n";
@@ -1547,7 +1702,7 @@ int main(int argc, char **argv)
                   << "       native_machine_g5_5_test tiled.json --excited [--full] [--single]\n"
                   << "       native_machine_g5_5_test tiled_machine.json --qualify-full\n"
                   << "       native_machine_g5_5_test tiled_machine.json --asymmetric\n"
-                  << "       native_machine_g5_5_test tiled_machine.json --independent-full full.fem\n";
+                  << "       native_machine_g5_5_test tiled_machine.json --independent-full full.fem [ARC_DEG DIAMETER_M]\n";
         return 2;
     }
     bool full = false, single = false;

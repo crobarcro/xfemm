@@ -112,6 +112,52 @@ solver retains no expanded node or element arrays. All production solving
 is unchanged.
 
 
+### G5.6 hosted results (2026-12-10)
+
+[Extended run 48618288930](https://github.com/crobarcro/xfemm/actions/runs/48618288930)
+passed both backends on commit `4b09122`. It used Ubuntu 24.04 x86-64
+(4 virtual CPUs, Intel Xeon 6975P-C), GCC 13.3.0 Release, Tangle
+`b5d51ad8639526a83576b42aee5ce1ef82d96e9b` and complex PETSc 3.19.6
+with default CG + ILU(3). [Ordinary CI](https://github.com/crobarcro/xfemm/actions/runs/48618298409)
+also passed all seven jobs, including the original coarse issue #81 tests.
+
+| State | Legacy solve, mat./native (s) | PETSc solve, mat./native (s) | Comparison and post-processing, legacy/PETSc (s) | Max. B error, legacy/PETSc (T) | Max. torque error, legacy/PETSc (N·m) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0° fresh | 51.29 / 72.24 | 75.90 / 75.76 | 10.12 / 10.05 | 1.67e-12 / 1.59e-10 | 2.35e-13 / 1.96e-12 |
+| 5° reused | 51.89 / 81.70 | 68.97 / 74.46 | 9.89 / 10.56 | 5.83e-12 / 3.20e-10 | 5.36e-13 / 7.19e-13 |
+| 15° reused | 52.16 / 90.04 | 66.46 / 69.31 | 9.92 / 10.69 | 5.72e-12 / 4.66e-11 | 2.66e-12 / 2.83e-12 |
+| 5° fresh | 50.17 / 68.21 | 68.32 / 73.76 | 9.75 / 10.07 | 5.83e-12 / 3.20e-10 | 5.36e-13 / 7.19e-13 |
+
+Every magnetic solve used nine static assemblies (the initial linear solve
+and eight nonlinear updates). PETSc returned `CONVERGED_RTOL` at every
+assembly, with identical KSP counts for both paths:
+
+| Angle | PETSc iterations per assembly |
+| --- | --- |
+| 0° | 600, 562, 531, 508, 502, 437, 69, 35, 4 |
+| 5°, reused and fresh | 600, 576, 535, 528, 523, 449, 66, 37, 4 |
+| 15° | 599, 577, 548, 529, 504, 482, 65, 37, 4 |
+
+Across all states, the largest A error was 9.46e-14 Wb/m for legacy
+and 4.58e-13 Wb/m for PETSc. The largest RMS B errors were 7.07e-13 T
+and 4.69e-12 T respectively. The normalized true residual never
+exceeded 3.93e-9 for legacy or 1.97e-10 for PETSc. The largest
+circuit linkage differences were 9.41e-15 and 2.03e-14 Wb·turn.
+See the retained verbose logs for the per-angle matrix, RHS, H, energy,
+force and coenergy diagnostics. Fresh and reused 5° gave **zero**
+difference in nodal A (including without a gauge shift), circuit
+linkage, energy/coenergy, stress force/torque and AGE torque on each path.
+
+The mesh had 240,906 nodes and 478,500 elements. The stored logical mesh
+was 2,127,622 bytes versus 38,452,048 expanded-equivalent bytes.
+Meshing the templates took about 0.03 s. Initial materialized setup
+(including ordering) took 0.76–0.83 s, versus 0.09–0.10 s for the native
+view and ordering. End-to-end elapsed time was 561.40 s and 618.15 s, and
+peak process RSS was 841,300 KiB and 1,275,632 KiB, for legacy and PETSc
+respectively. These are single instrumented runs per backend, not
+statistical performance results or standalone native-RSS figures.
+
+
 ## Corrected isolated-process baseline (2026-12-10)
 
 [Workflow 48625079260](https://github.com/crobarcro/xfemm/actions/runs/48625079260)

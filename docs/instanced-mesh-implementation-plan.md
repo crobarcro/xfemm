@@ -408,6 +408,36 @@ Exit criteria:
 - The materialised compatibility path remains available behind a test/debug
   option for at least one release cycle.
 
+#### Qualification status (2026-12-10)
+
+**Stage 5 remains open.** The passing same-mesh evidence now covers full-ring
+zero-current sweeps and fresh-session controls, balanced load including
+nonlinear steel, and asymmetric per-instance excitation under both legacy and
+default PETSc. Topology and ordering reuse and the absence of production
+native mesh materialization are checked. See [G5.6](https://github.com/crobarcro/xfemm/pull/86),
+[balanced excitation](https://github.com/crobarcro/xfemm/pull/87), and
+[asymmetric excitation](https://github.com/crobarcro/xfemm/pull/88).
+
+The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
+converged at all required initial points under both backends. It did not
+pass the physical equivalence gates. In particular, localized peak gap B/H
+differences and weighted-stress discrepancies survive matched near-gap
+refinement. Keep the materialized same-mesh oracle and the independent
+cross-mesh test as separate acceptance requirements. Do not infer G5.8 from
+matching circuit linkage, energy, the finite cogging torque, or the tight
+native/materialized residuals alone.
+
+The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
+relative-angle behavior and explain the original sector redraw-contour
+discrepancy with independent refined redraw weighted stress and fixed-current
+virtual work. They do not remove G5.8's full-ring force/torque requirement.
+The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
+expands geometry only when explicitly opening FPProc, and the corrected
+[standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
+solves without that adapter or expanded native topology. Each PR remains
+subject to maintainer review. Do not start Stage 6 on the basis of these
+partial results.
+
 #### G5.5 validation evidence (2026-12-08)
 
 The `native_machine_g5_5_test --full` sweep passed locally on Linux on
@@ -480,6 +510,21 @@ cover 15°, a fresh 5° start, or nonzero currents. A separately generated
 The historical coarse-sector convergence issue
 [#81](https://github.com/crobarcro/xfemm/issues/81) was closed separately after
 [PR #83](https://github.com/crobarcro/xfemm/pull/83).
+
+#### G5.6 full-ring zero-current qualification (2026-12-10)
+
+Both legacy and default PETSc passed the complete 0° → 5° → 15° sequence
+and independent fresh-session 5° comparisons on the 240,906-node full
+ring. G5.6 covers the same-mesh physics gates through force and both
+weighted-stress and AGE torque, verifies topology/ordering reuse in
+both paths, and checks that the native solver retains no expanded
+node or element arrays. The fresh and reused 5° solutions were identical
+within each path. See [commands, timings, and full diagnostics](instanced-mesh-benchmark.md#g56-full-ring-zero-current-qualification).
+
+This completes the zero-current same-mesh qualification only. Loaded
+and asymmetric validation, independent conventional 360° physics,
+the AGE follow-ups, and production result access are separate
+Stage 5 acceptance work.
 
 ### Stage 6 — Repeated-element optimisation and persistence
 

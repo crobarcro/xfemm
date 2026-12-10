@@ -336,6 +336,19 @@ the highest current is a magnetic stress case, not a thermal operating
 recommendation. The 36 AWG material is the fixture's FEMM conductor model,
 not a source for a thermal rating.
 
+[Hosted run 48620140317](https://github.com/crobarcro/xfemm/actions/runs/48620140317)
+passed the standard driven point and all five full-ring states with legacy
+and default complex PETSc 3.19.6. Across the 201,006 nonlinear steel
+elements, the 5 A response was 0.211 T RMS and the departure from linear
+extrapolation was 10.14 mT RMS with either backend. The worst same-mesh B
+differences over the full-ring sweep were 3.50e-11 T (legacy) and
+1.81e-9 T (PETSc). The largest force/torque differences were
+4.46e-11 N / 3.37e-12 N·m (legacy) and 2.08e-9 N / 1.89e-10 N·m (PETSc).
+Both reused the topology and ordering through the fixed-angle current
+changes. The full run, including diagnostics, took 16m58s and 12m44s
+respectively on the hosted runner (about 0.86 and 1.41 GiB peak process RSS).
+These are same-mesh passes, not independent physical agreement.
+
 The high-current check compares the steel B response at fixed angle with
 the linear extrapolation from the middle current. The weighted-stress
 rotor and Lorentz winding loads are evaluated on separate selections
@@ -370,6 +383,18 @@ signs. Compare changes in B in that slot with the unchanged slot one
 pole-pair away, in addition to the full same-mesh comparisons. The
 explicit circuit metadata and the distinct logical node IDs are
 checked, and the ring has no periodic field constraints.
+
+The [full-ring sweep](https://github.com/crobarcro/xfemm/actions/runs/48621623177)
+passed the strict same-mesh gates under legacy and default PETSc.
+The [nonlinear local-state repeat](https://github.com/crobarcro/xfemm/actions/runs/48625936024)
+also passed on both. The maximum B-vector change in the changed slot
+was 51.08 mT versus 2.52–2.53 µT at the undriven witness. The RMS
+change in element secant relative permeability in the driven slot's
+nonlinear steel was about 143.8, versus 2.26 at the witness. These
+measurements demonstrate separate field and nonlinear material states
+on geometrically identical templates. The two paths still matched on
+the same mesh, topology and order were reused, and the native solver
+did not materialize geometry.
 
 The standard compact test does not require a second checked-in
 fixture. It uses the existing test's rotatable annular templates with
@@ -435,3 +460,82 @@ and refinement before closing G5.8.
 ```sh
 ctest --test-dir build-g56 -R '^native_machine_g5_8_independent_full$' -V
 ```
+
+
+### Initial independent comparisons and refinement
+
+The corrected conventional mesh converged under local default complex
+PETSc 3.15.5 at 2.5°, giving AGE torque −1.35307 N·m. At 0° the
+three-path comparison gave +0.01188 N·m conventional and +0.01097
+N·m tiled, but **did not pass** the provisional physical gates.
+With either tiled solver path, the largest point-sampled gap B
+difference was 0.137 T (0.0156 T RMS) versus a 0.0547 T peak cap.
+Rotor weighted-stress torque differed by 0.118 N·m and resultant
+force components by up to 0.145 N. The strict native/materialized
+physics comparison passed. This separates the cross-mesh differences
+from a compressed-solver error at the same operating point.
+
+The coil-area RMS B comparison at 0° differed by at most 0.170 mT
+with an 8.28 mT peak scale, satisfying the 3% test with the existing
+0.1 mT absolute floor. On the G5.5 refined sector at 5°, the fixed
+point comparison differed by 0.218 mT on a 3.64 mT scale, while
+coil-area RMS B differed by only 0.0912 mT on an 8.56 mT scale.
+The latter passes 3% even without the floor. The area integral is
+not sensitive to the triangle edge or point interpolation at the
+coil sample. This comparison does not remove the existing 12%
+point-B gate. It provides a separately measured field observable
+under a justified 3% gate.
+
+Run the matched near-gap refinement with:
+
+```sh
+data=mfemm/testing/radial_machine/data
+python3 "$data/../refine_g5_5_fixture.py" "$data/radial_machine_sliding_full.fem" \
+  /tmp/radial_machine_sliding_full_refined.fem --arc-degrees 0.25
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" \
+  --independent-full /tmp/radial_machine_sliding_full_refined.fem 0.25 0.00075
+```
+
+Both paths use the same caps but still draw and mesh independently.
+The matched variants follow G5.5 and set the tiled minimum triangle
+angle to the conventional value (15° rather than the pinned tiled
+30°). This controls quality across the two paths at that level but
+does not isolate the effect of the tighter near-gap mesh. The finer
+`--cogging-only --keep-tiled-min-angle` run retains the original
+quality setting of each mesh while changing the arc and area caps.
+The harness checks the actual AGE interval counts rather than
+assuming that matched caps produce identical discretization. None
+of the above evidence warrants relaxing a failing physical tolerance.
+
+
+[Run 48624162936](https://github.com/crobarcro/xfemm/actions/runs/48624162936)
+completed all four states under both backends with converged independent
+solves and passing same-mesh comparisons, but the independent physical
+acceptance failed on both. The full-ring nonzero 2.5° cogging point
+gave −1.35307 N·m conventional and −1.33852 N·m tiled in default PETSc.
+At loaded 5°, however, the independent AGE torques differed by about
+0.0358 N·m, with opposite signs near zero. The independent slot change
+was measurable on both meshes: 3.309 mT conventional versus 3.249 mT
+tiled in the change of coil-region RMS B. This is a different observable
+from the peak vector change reported in G5.7b.
+
+The 0.25°/0.75 mm refinement matched the AGE rings at 1,440 intervals
+([run 48625409546](https://github.com/crobarcro/xfemm/actions/runs/48625409546)).
+For default PETSc it removed the loaded 5° AGE torque failure and
+reduced the worst gap B error from 0.139 to 0.115 T, and the worst RMS
+gap B error from 0.0160 to 0.0113 T. It did not meet the peak B/H
+limits. Weighted-stress force/torque disagreement did not converge
+monotonically and the zero-current coil RMS B comparison exceeded
+3% on this mesh level. The maximum independent per-material area
+difference was 5.27e-5 relative on the as-authored meshes and 3.97e-6
+after refinement, split by rotor and stator. There is no missing
+air, coil, magnet or steel volume of the size needed to explain the
+differences. The material curves, gap radii, depth and applied
+currents are checked directly.
+
+These data rule out a default-PETSc convergence failure as the
+cause of the missed physics gates, and they show that matching the
+AGE angle cap alone is insufficient. Disagreement in gap B/H is
+localized (RMS is an order of magnitude lower than the peak).
+These comparisons do not yet isolate the weighted-stress error
+near cancellation or justify a larger tolerance. G5.8 remains open.
