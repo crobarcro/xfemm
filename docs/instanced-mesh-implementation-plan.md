@@ -481,6 +481,21 @@ The historical coarse-sector convergence issue
 [#81](https://github.com/crobarcro/xfemm/issues/81) was closed separately after
 [PR #83](https://github.com/crobarcro/xfemm/pull/83).
 
+#### G5.6 full-ring zero-current qualification (2026-12-10)
+
+Both legacy and default PETSc passed the complete 0° → 5° → 15° sequence
+and independent fresh-session 5° comparisons on the 240,906-node full
+ring. G5.6 covers the same-mesh physics gates through force and both
+weighted-stress and AGE torque, verifies topology/ordering reuse in
+both paths, and checks that the native solver retains no expanded
+node or element arrays. The fresh and reused 5° solutions were identical
+within each path. See [commands, timings, and full diagnostics](instanced-mesh-benchmark.md#g56-full-ring-zero-current-qualification).
+
+This completes the zero-current same-mesh qualification only. Loaded
+and asymmetric validation, independent conventional 360° physics,
+the AGE follow-ups, and production result access are separate
+Stage 5 acceptance work.
+
 ### Stage 6 — Repeated-element optimisation and persistence
 
 **Goal:** optimise only after the representation and solver path are proven.
