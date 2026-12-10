@@ -8,17 +8,17 @@ on:
       suite:
         description: Full-ring validation suite
         type: choice
-        options: [zero-current, balanced, asymmetric]
+        options: [zero-current, balanced, asymmetric, age-relative]
         default: zero-current
   push:
-    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*"]
+    branches: ["validation/g5-6-*", "validation/g5-7a-*", "validation/g5-7b-*", "validation/g-age-relative-*"]
 
 permissions:
   contents: read
 
 jobs:
   full-ring:
-    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
+    name: Full-ring ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g-age-relative-') && 'age-relative') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     timeout-minutes: 135
     strategy:
@@ -26,7 +26,7 @@ jobs:
       matrix:
         solver: [legacy, petsc]
     env:
-      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
+      VALIDATION_SUITE: ${{ inputs.suite || (startsWith(github.ref_name, 'validation/g-age-relative-') && 'age-relative') || (startsWith(github.ref_name, 'validation/g5-7b-') && 'asymmetric') || (startsWith(github.ref_name, 'validation/g5-7a-') && 'balanced') || 'zero-current' }}
       XFEMM_SOLVER_BACKEND: ${{ matrix.solver }}
       OMP_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
@@ -47,6 +47,9 @@ jobs:
             -DCMAKE_CXX_COMPILER="$compiler" -DXFEMM_USE_PETSc="$use_petsc" \
             -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
           cmake --build build --target native_machine_g5_5_test -j2
+          if [ "$VALIDATION_SUITE" = age-relative ]; then
+            cmake --build build --target tiled_model_airgap_test -j2
+          fi
       - name: Record build and runtime environment
         run: |
           git rev-parse HEAD
@@ -76,6 +79,7 @@ jobs:
             zero-current) test_name=native_machine_g5_6_full_zero_current ;;
             balanced) test_name=native_machine_g5_7_full_balanced ;;
             asymmetric) test_name=native_machine_g5_7_full_asymmetry ;;
+            age-relative) test_name=native_age_relative_angles ;;
             *) exit 2 ;;
           esac
           /usr/bin/time -v ctest --test-dir build --no-tests=error \

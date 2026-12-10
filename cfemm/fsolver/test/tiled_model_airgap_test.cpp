@@ -3,7 +3,7 @@
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
 #include "NativeMatrixFieldEquivalence.h"
-#include "NativeCircuitEnergyEquivalence.h"
+#include "NativeForceTorqueEquivalence.h"
 #include "fpproc.h"
 
 #include "TangleMesherBackend.h"
@@ -331,15 +331,136 @@ int checkIndependentExcitation()
     return 0;
 }
 
+int checkRelativeAngleInvariance()
+{
+    using namespace femm;
+    for (const bool full : {false, true}) {
+        auto model = makeTwoTileModel();
+        for (auto &tile : model.tiles) {
+            if (full) {
+                tile.repeat.count *= 6;
+                tile.repeat.closure = tiled::Closure::Closed;
+            }
+        }
+        // Deliberately break axisymmetry in both rings. A rotation test
+        // without a nonzero gap torque can pass on an uncoupled solution.
+        tiled::TileLabelOverride rotor, stator;
+        rotor.tile = "rotor";
+        stator.tile = "stator";
+        rotor.label = stator.label = "coil";
+        for (const auto &tile : model.tiles) {
+            auto &override = tile.name == "rotor" ? rotor : stator;
+            override.turnScale.assign(tile.repeat.count, -1.);
+            override.turnScale.at(tile.name == "rotor" ? 0 : 2) = 10.;
+        }
+        model.overrides = {rotor, stator};
+        fmesher::TangleMesherBackend mesher;
+        auto mesh = fmesher::meshTiledModel(model, mesher);
+        if (!mesh.ok)
+            return fail("relative-angle test could not mesh the two rings");
+        const auto makeProblem = [&] {
+            auto p = tiled::buildTileProblem(model, 0);
+            p->nodelist.clear(); p->linelist.clear(); p->arclist.clear(); p->labellist.clear();
+            p->Precision = 1e-10;
+            return p;
+        };
+        auto reference = std::make_shared<FSolverAnalysisBackend>();
+        auto native = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession mat(ModelDefinition(makeProblem()), reference);
+        AnalysisSession nat(ModelDefinition(makeProblem()), native);
+        mat.setInstancedMesh(mesh.instanced);
+        nat.setInstancedMesh(std::move(mesh.instanced));
+        nat.setNativeInstanced(true);
+        mat.synchronize();
+        nat.synchronize();
+        const auto view = nat.logicalView();
+        if (!view || view->airGaps().size() != 1 ||
+            std::abs(view->airGaps().front().totalArcLengthDegrees - (full ? 360. : 60.)) > 1e-9 ||
+            view->periodicConstraints().empty() != full)
+            return fail("relative-angle test has the wrong ring topology");
+
+        const auto solve = [&](double inner, double outer,
+                               TrialSolution &outA, TrialSolution &outB) {
+            mat.setAirGapAngle(mat.model().airGap("gap"), inner, outer);
+            nat.setAirGapAngle(nat.model().airGap("gap"), inner, outer);
+            xfemm_test::ForceTorqueOptions options;
+            options.airGapBoundary = "gap";
+            options.baseline.field.maximumRelativeResidual = 2e-3;
+            options.requireNonzeroAirGapTorque = true;
+            const auto result = xfemm_test::compareForceTorqueSessions(
+                mat, *reference, nat, *native, options, &outA, &outB);
+            if (!result.passed) throw std::runtime_error(result.message);
+            return result;
+        };
+
+        // 3.7 degrees is not an integer shift on either ring. Coordinates
+        // on each drawn mesh stay fixed, so their vector potential can be
+        // compared after only aligning the additive gauge. Integrated
+        // energy and torque do not require rotation of vector components.
+        constexpr double delta = 3.7;
+        TrialSolution ref0, nat0;
+        const auto baseline = solve(delta, 0., ref0, nat0);
+        if (std::abs(baseline.reference.airGapTorque) < 1e-6)
+            return fail("relative-angle test did not generate a useful AGE torque");
+        const std::array<std::pair<double, double>, 3> angles{{
+            {2 * delta, delta}, {0., -delta}, {delta + 360., 0.}}};
+        for (std::size_t i = 0; i < angles.size(); ++i) {
+            TrialSolution ref, natTrial;
+            const auto &angle = angles[i];
+            const auto result = solve(angle.first, angle.second, ref, natTrial);
+            xfemm_test::EquivalenceOptions options;
+            options.removeGaugeOffset = true;
+            // Fractional common rotation moves both rings relative to the
+            // discrete AGE grid. Do not demand algebraic equality between
+            // different fractional stencils. A full wrap does not change
+            // the grid, and is checked against a stricter roundoff bound.
+            const bool wrap = i == angles.size() - 1;
+            options.absoluteTolerance = wrap ? 1e-11 : 1e-10;
+            options.relativeTolerance = wrap ? 1e-9 : 1e-5;
+            const auto a = xfemm_test::compareNodalSolutions(ref0, ref, options);
+            const auto b = xfemm_test::compareNodalSolutions(nat0, natTrial, options);
+            if (!a.passed || !b.passed)
+                return fail("relative-angle nodal field changed: " + a.message + " / " + b.message);
+
+            const auto comparable = [wrap](double expected, double actual, double rel) {
+                return std::isfinite(expected) && std::isfinite(actual) &&
+                       std::abs(expected - actual) <= 1e-11 +
+                           (wrap ? 1e-7 : rel) * std::max(std::abs(expected), std::abs(actual));
+            };
+            std::cout << "relative-angle full=" << full << " inner=" << angle.first
+                      << " outer=" << angle.second << " A_max_error=" << a.maxAbsoluteError
+                      << " native_A_max_error=" << b.maxAbsoluteError
+                      << " AGE_torque_baseline=" << baseline.reference.airGapTorque
+                      << " AGE_torque_shifted=" << result.reference.airGapTorque << std::endl;
+            if (!comparable(baseline.reference.airGapTorque, result.reference.airGapTorque, 0.01) ||
+                !comparable(baseline.native.airGapTorque, result.native.airGapTorque, 0.01) ||
+                !comparable(baseline.baseline.reference.energy, result.baseline.reference.energy, 1e-5) ||
+                !comparable(baseline.baseline.native.energy, result.baseline.native.energy, 1e-5) ||
+                !comparable(baseline.baseline.reference.coenergy, result.baseline.reference.coenergy, 1e-5) ||
+                !comparable(baseline.baseline.native.coenergy, result.baseline.native.coenergy, 1e-5))
+                return fail("relative-angle energy/coenergy or AGE torque changed");
+        }
+        if (nat.materializationCount() || nat.viewGenerationCount() != 1 ||
+            native->nativeOrderingBuildCount() != 1 ||
+            mat.materializationCount() != 1 || reference->orderingCount() != 1)
+            return fail("relative-angle test rebuilt mesh or ordering");
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--relative-angles") {
+        try { return checkRelativeAngleInvariance(); }
+        catch (const std::exception &e) { return fail(e.what()); }
+    }
     if (argc == 2 && std::string(argv[1]) == "--asymmetry") {
         try { return checkIndependentExcitation(); }
         catch (const std::exception &e) { return fail(e.what()); }
     }
-    if (argc != 1) return fail("usage: tiled_model_airgap_test [--asymmetry]");
+    if (argc != 1) return fail("usage: tiled_model_airgap_test [--asymmetry|--relative-angles]");
     if (const int status = checkCompactRingPositioning())
         return status;
     femm::tiled::TiledModel model = makeTwoTileModel();

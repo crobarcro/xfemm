@@ -384,3 +384,75 @@ reordering occurs when the auxiliary current changes.
 ctest --test-dir build -R '^native_machine_g5_7_compact_asymmetry$' -V
 ctest --test-dir build-g56 -R '^native_machine_g5_7_full_asymmetry$' -V
 ```
+
+
+## R1 relative-angle invariance
+
+The synthetic periodic and closed-ring test gives both rings nonuniform
+current drive so that AGE coupling has a nontrivial torque signal. The
+meshes remain in their respective drawn coordinate frames. With
+Δ = 3.7°, compare (Δ, 0), (2Δ, Δ), (0, −Δ) and (Δ+360°, 0).
+Check materialized/native matrix and B/H parity at each state, and
+compare gauge-aligned A, energy/coenergy, and AGE torque against the
+original angle specification separately on each path.
+
+A common fractional shift moves both rings relative to the discrete
+annular interpolation grid. The results need not be bit-identical
+between different fractional stencils. The measured maximum A change
+is 4.21e-9 Wb/m (about 3.2e-6 of scale) and the largest torque change
+is under 0.3% on the tested ring. A whole 360° wrap leaves the grid
+unchanged and is checked at a roundoff-scale tolerance (observed maximum
+1.2e-14 Wb/m). Both legacy and default PETSc passed locally. The test
+does not apply a common rigid rotation to the mesh coordinates when
+comparing the values in their respective drawn frames.
+
+## R2 virtual work and redraw contour (open)
+
+Run the zero-current materialized-sector diagnostics using the standard
+solver settings:
+
+```sh
+data=mfemm/testing/radial_machine/data
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --virtual-work
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_tiled.json" --virtual-work --refined
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_redraw_05.fem" --redraw-contour
+cfemm/bin/native_machine_g5_5_test "$data/radial_machine_redraw_05.fem" --redraw-contour --refined
+```
+
+For a fixed zero winding current, use the negative angle derivative
+of stored magnetic energy, including the PM's coercivity offset and
+the annular AGE energy. This uses the nonlinear steel B-H law rather
+than differentiating `BlockIntegral(17)` alone, which is not the PM
+fixed-current virtual-work functional. Convert angle steps from
+degrees to radians before differentiation. Sector block energy and
+weighted-stress torque are multiplied by six; the AGE harmonic
+integrals already give full-ring values.
+
+At 2.5°, default PETSc on the as-authored 60° tiled sector gave AGE
+torque −1.33852 N·m and weighted stress −1.40485 N·m. The G5.5-refined
+near-gap mesh gave −1.26056 and −1.24952 N·m. Central differences gave:
+
+| Half step | As-authored −dW/dθ (N·m) | Refined −dW/dθ (N·m) |
+| --- | ---: | ---: |
+| 0.25° | −1.35682 | −1.28825 |
+| 0.125° | −1.36663 | −1.28922 |
+| 0.0625° | −1.37331 | −1.28951 |
+
+The refined step study is stable, and its virtual-work result is
+within about 2.3% of direct AGE Maxwell stress at this point. The
+remaining difference includes discretization and the harmonic
+mid-gap approximation for energy. The change between meshes exceeds
+the refined step-size effect. This is evidence for AGE torque on
+that model, not a full nonlinear PM torque convergence proof.
+
+For the independent redraw at 13.333°, the same solved field gave very
+different Maxwell-stress torques on circles within the air gap. At
+57.5 mm and 3840 points, the unsmoothed field gave −1.44 N·m and the
+smoothed field +2.21 N·m. Across the five sampled radii the unsmoothed
+estimate ranged from −6.99 to +2.47 N·m; weighted stress was −0.984 N·m.
+Increasing angular samples did not resolve the radial spread. This
+shows why the raw sampled redraw contour is not a settled physical
+reference. R2 remains open pending spatial convergence of a redraw
+torque reference and the equivalent-angle cross-check. It should
+be separately tracked as broader torque-model validation if maintainers
+agree that the remaining redraw/reference work is outside instancing.
