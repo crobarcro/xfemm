@@ -410,7 +410,8 @@ Exit criteria:
 
 #### Qualification status (2026-12-10)
 
-**Stage 5 remains open.** The passing same-mesh evidence now covers full-ring
+**Stage 5 numerical qualification passed on the unmerged validation stack.**
+The same-mesh evidence covers full-ring
 zero-current sweeps and fresh-session controls, balanced load including
 nonlinear steel, and asymmetric per-instance excitation under both legacy and
 default PETSc. Topology and ordering reuse and the absence of production
@@ -419,15 +420,19 @@ native mesh materialization are checked. See [G5.6](https://github.com/crobarcro
 [asymmetric excitation](https://github.com/crobarcro/xfemm/pull/88).
 
 The [independent 360° reference](https://github.com/crobarcro/xfemm/pull/89)
-converged at all required initial points under both backends. It did not
-pass the physical equivalence gates. The fine cogging control that retained
-the original tiled triangle-quality setting cleared point B/H and both
-torque comparisons at 0° and 2.5°, but the rotor weighted-stress force
-still missed its gate. Independently meshed loaded and asymmetric points
-are not qualified. Keep the materialized same-mesh oracle and the
-independent cross-mesh test as separate acceptance requirements. Do not
-infer G5.8 from matching circuit linkage, energy, finite cogging torque,
-or strict native/materialized residuals alone.
+converged at all required initial points under both backends. The
+as-authored and some refined meshes did not pass the physical gates.
+The separate rotor and stator refinements identified a mesh-sensitive
+default stress mask and a stator-side peak field error. Combining a
+graded current-free rotor air collar and matched stator-air refinement
+passed all four states on two independent redraw meshes under both
+legacy and default PETSc. A third mesh with tighter sizes but no guide
+edges also passed both backends and is the release reference. The
+[registered CTest](https://github.com/crobarcro/xfemm/actions/runs/48650982691)
+generated that reference and passed all four states under legacy and
+default PETSc. The independent physical and materialized same-mesh gates
+remain separate. See the fixture provenance for exact profiles, acceptance
+margins and the historical unsuccessful mesh controls.
 
 The [AGE follow-ups](https://github.com/crobarcro/xfemm/pull/92) verify
 relative-angle behavior and explain the original sector redraw-contour
@@ -437,11 +442,13 @@ The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
 expands geometry only when explicitly opening FPProc, and the corrected
 [standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
 solves without that adapter or expanded native topology. An
-[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48641793605)
+[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48651071453)
 of the seven review branches passed all seven ordinary jobs, including
 Triangle, Tangle, PETSc, the original issue #81 regressions, sanitizers,
-Python, GNU Octave and MATLAB. Each PR remains subject to maintainer
-review. Do not start Stage 6 on the basis of these partial results.
+Python, GNU Octave and MATLAB. The numerical exit criteria are met in the
+validated stack. The branches remain subject to maintainer review and
+landing before closing Stage 5 on master. Stage 6 and PR #59 are not part
+of this qualification.
 
 #### G5.5 validation evidence (2026-12-08)
 
@@ -474,7 +481,8 @@ native/materialised comparison, not all Stage 5 exit criteria.
 On [`bddca82`](https://github.com/crobarcro/xfemm/commit/bddca82af199debc50a2c8acc2218527e7a3d15c),
 the same zero-current fixture was tested with pinned Tangle and PETSc 3.19.6
 (complex double, MPIUNI), using default xfemm CG + ILU(3). The local harness
-limited the warm sweep to 0° and 5° without changing the checks or tolerances.
+limited the reused-session sweep to 0° and 5° without changing the checks
+or tolerances.
 The independent sliding `.fem` solver converged at 0°, but the materialised
 instanced solver aborted while preallocating its sparse matrix. A separate
 cold 5° run (`--full --single`) also completed the independent solve and
@@ -482,7 +490,7 @@ aborted at the same materialised allocation. In both runs PETSc requested
 15,231,040,960 bytes in `MatSeqAIJSetPreallocation_SeqAIJ`, reported out of
 memory, then exited with a segmentation fault/abort.
 
-The warm 5° step, native solve and native/materialised comparisons were not
+The subsequent 5° step, native solve and native/materialised comparisons were not
 reached. This is an allocation failure, not evidence of PETSc nonconvergence
 at either angle. No solver fallback or settings changes were used.
 

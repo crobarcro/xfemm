@@ -18,9 +18,10 @@ respective focused checks.
 The G5.6 and G5.7 review branches passed the 360° zero-current sweep and
 fresh 5° control, as well as balanced and asymmetric excitation, under
 legacy and default PETSc. Reused sessions restart the nonlinear solve.
-G5.8's independent full-ring physical gates remain open.
-**Milestone G is not complete**; G6 memory scaling is independently verified.
-Milestone H remains future work.
+G5.8's independent physical gates and the registered release CTest
+passed under both backends on the size-only reference. G6 memory scaling
+is verified. The validation stack meets the exit criteria and is ready
+for maintainer review. Milestone H remains future work.
 
 ## Tracker conventions
 
@@ -445,7 +446,7 @@ expanded mesh, with the materialized path retained as an oracle.
     topology. `tiled_model_airgap_test` solves the two-tile coupled AGE
     materialized and natively at the default and at a 15-degree relative rotor
     position; the fields agree and the materialization count is unchanged.
-- [ ] **G5: Run full native/materialized equivalence suite.**
+- [x] **G5: Run full native/materialized equivalence suite.**
   - Depends on: G4 and F5.
   - Compare sparsity, residual, nodal solution modulo gauge, circuit quantities,
     fields, energy, forces, and torque for every earlier fixture.
@@ -470,7 +471,7 @@ expanded mesh, with the materialized path retained as an oracle.
     assembly. Maximum native/materialized differences were 1.96e-12 N·m in
     torque and 3.20e-10 T in B. See the
     [PETSc run details](instanced-mesh-implementation-plan.md#default-petsc-full-ring-check-2026-12-09-0-to-5-passed).
-    PETSc at 15° and at a fresh 5° start was not rerun with both fixes.
+    That run did not cover 15° or a fresh 5° start. G5.6 below covers both.
     The coarse-sector convergence issue [#81](https://github.com/crobarcro/xfemm/issues/81)
     was closed separately after #83.
   - [x] **G5.6: full-ring zero-current qualification.** Both backends
@@ -487,18 +488,20 @@ expanded mesh, with the materialized path retained as an oracle.
     slot changed its B and nonlinear steel permeability far more than
     the witness slot, without new topology, ordering or periodic constraints.
     [Full-ring results](https://github.com/crobarcro/xfemm/actions/runs/48625936024).
-  - [ ] **G5.8: independent full-ring comparison.** The independently drawn
+  - [x] **G5.8: independent full-ring comparison.** The independently drawn
     360° reference now meshes and converges at zero, balanced and asymmetric
     excitation. Strict native/materialized comparisons pass, but the
     [independent physical gates](https://github.com/crobarcro/xfemm/pull/89)
-    did not pass. The fine original-quality cogging control cleared B/H
-    and both torque gates, but not the rotor weighted-stress force. Loaded
-    and asymmetric independent qualification is still open. See the fixture
-    provenance for numerical results and reproduction commands.
+    initially did not pass. A graded rotor air collar and matched stator
+    air caps passed all four states on two independently graded meshes
+    under both backends without changing the original gates. The size-only
+    control without guide edges passed under both legacy and default PETSc.
+    It is the release reference, and the [registered release CTest](https://github.com/crobarcro/xfemm/actions/runs/48650982691)
+    passed both backends from fixture generation through the four solves.
+    See fixture provenance for the successful and unsuccessful controls.
 - [x] **G6: Verify compressed-memory scaling.**
   - Depends on: G1–G4 for the compressed view and native path. Memory scaling
-    can be verified independently of the full G5 equivalence suite, which
-    remains outstanding.
+    is verified independently of the full G5 equivalence suite.
   - Demonstrate stored mesh memory scales with template size plus instance metadata
     rather than logical element count. Keep materialization available for at least
     one release cycle.
@@ -508,18 +511,21 @@ expanded mesh, with the materialized path retained as an oracle.
     slowly than the expanded mesh as instances are added. Materialization remains
     the default session path and the test oracle.
 
-**Milestone G exit check (NOT YET MET):** strict native/materialized
+**Milestone G exit check:** strict native/materialized
 equivalence, independent full-ring physical agreement, and demonstrated
-compressed stored-mesh memory scaling are separate requirements. The tiled
-three-case qualification and G6 checks pass. The independent full-ring
-physical agreement requirement is not yet met.
+compressed stored-mesh memory scaling are separate requirements. All three
+passed under the validated configuration. The registered release run, both
+AGE follow-ups and [combined ordinary CI](https://github.com/crobarcro/xfemm/actions/runs/48651071453)
+are recorded with the draft changes.
 
-**Status: partial — G1–G4 and G6 complete; G5 outstanding.** The native path
+**Status: numerical close-out complete on the validation stack.**
+Maintainer review and landing remain separate. The native path
 covers tested planar magnetostatic cases, including nonlinear materials,
 functional magnetisation, per-instance sources and AGE coupling. Merged G5.1–G5.4 cover nodal A, matrix/residual, element B/H, circuit
 linkage, energy/coenergy and force/torque. G5.5 adds machine-wide integrated
 coverage. G5.6 and G5.7 extend this coverage to the tested full-ring tiled
-operating points. G5.8 remains open on independent-mesh observables.
+operating points. G5.8 verifies the independent full ring at zero current,
+nontrivial cogging, balanced load and asymmetric load.
 Axisymmetric and harmonic cases continue to use the materialized path,
 not the native path.
 
