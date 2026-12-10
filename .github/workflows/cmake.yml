@@ -2,7 +2,7 @@ name: CMake
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [ "master", "validation/g-combined-standard" ]
   pull_request:
     branches: [ "master" ]
 
