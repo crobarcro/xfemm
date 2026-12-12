@@ -120,20 +120,19 @@ void applyAirGapPositions(
 // Evaluating J(u) u - rhs after constraints therefore measures F(u), including
 // current sources, periodic constraints and the AGE at its current position.
 double relativeNonlinearResidual(femm::LinearSystemBackend<double> &system,
-                                 std::vector<double> &work)
+                                 std::vector<double> &correctionRhs)
 {
     const auto &u = system.solution();
     const auto &rhs = system.rhs();
-    std::fill(work.begin(), work.end(), 0.);
+    correctionRhs.assign(rhs.begin(), rhs.end());
     system.for_each_matrix_entry([&](int row, int col, double value) {
-        work[row] += value * u[col];
+        correctionRhs[row] -= value * u[col];
         if (row != col)
-            work[col] += value * u[row];
+            correctionRhs[col] -= value * u[row];
     });
     double residual2 = 0., rhs2 = 0.;
-    for (std::size_t i = 0; i < work.size(); ++i) {
-        const double residual = work[i] - rhs[i];
-        residual2 += residual * residual;
+    for (std::size_t i = 0; i < correctionRhs.size(); ++i) {
+        residual2 += correctionRhs[i] * correctionRhs[i];
         rhs2 += rhs[i] * rhs[i];
     }
     if (!std::isfinite(residual2) || !std::isfinite(rhs2))
@@ -350,6 +349,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     double residual = 0.0;
     double lastResidual = 0.0;
     bool smallUpdate = false;
+    bool lastStepWasCorrection = false;
+    std::vector<double> correctionRhs;
 
     do {
         if (verifyResidual && iteration == assemblyLimit) {
@@ -897,15 +898,17 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
 
-        if (verifyResidual && (smallUpdate || (seeded && iteration == 0))) {
-            const double norm = relativeNonlinearResidual(L, vOld);
+        const bool solveCorrection = verifyResidual && smallUpdate;
+        const bool checkingSeed = seeded && iteration == 0;
+        if (solveCorrection || lastStepWasCorrection || checkingSeed) {
+            const double norm = relativeNonlinearResidual(L, correctionRhs);
             if (iteration == 0)
                 report.initialNonlinearResidual = norm;
             if (!std::isfinite(norm)) {
                 report.status = NativeStatus::NonFinite;
                 return 0;
             }
-            if (norm <= Precision) {
+            if (norm <= Precision && (checkingSeed || lastStepWasCorrection || norm == 0.)) {
                 report.finalNonlinearResidual = norm;
                 break;
             }
@@ -913,13 +916,23 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         std::copy(L.solution().begin(), L.solution().end(), vOld.begin());
         femm::SolveOptions options;
-        options.warm_start = iteration > 0 || seeded;
+        options.warm_start = !solveCorrection && (iteration > 0 || seeded);
+        if (solveCorrection) {
+            // Finish against the residual itself once the full-field updates
+            // are small. A small residual relative to the full Newton RHS can
+            // still conceal error in poorly conditioned modes. Solving
+            // J(u) du = -F(u) uses the same relative linear tolerance.
+            std::copy(correctionRhs.begin(), correctionRhs.end(), L.rhs().begin());
+        }
         const auto linear = L.solve(options);
         report.linearIterations += linear.iterations;
         if (!linear.converged) {
             report.status = NativeStatus::LinearFailure;
             return 0;
         }
+        if (solveCorrection)
+            for (std::size_t j = 0; j < nodeCount; ++j)
+                L.solution()[j] += vOld[j];
         if (verifyResidual &&
             !std::all_of(L.solution().begin(), L.solution().end(),
                          [](double value) { return std::isfinite(value); })) {
@@ -943,7 +956,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 lastResidual = residual;
                 residual = std::sqrt(change / magnitude);
             }
-            if (iteration > 5) {
+            if (iteration > 5 && !solveCorrection) {
                 if (residual > lastResidual && relax > 0.125)
                     relax /= 2.;
                 else
@@ -954,6 +967,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
 
         smallUpdate = residual < 100. * Precision && (iteration > 0 || seeded);
+        lastStepWasCorrection = solveCorrection;
         if (smallUpdate && !verifyResidual)
             linearFlag = true;
 

@@ -266,7 +266,9 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
         std::fill(V, V + n, 0.);
         return true;
     }
-    if (!std::isfinite(res_o) || res_o <= 0)
+    // Some callers assemble a negative-definite system. The preconditioned
+    // residual ratio remains valid when both products have the same sign.
+    if (!std::isfinite(res_o) || res_o == 0)
         return false;
     if (flag == 0)
         std::fill(V, V + n, 0.);
@@ -298,7 +300,7 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
         // step i)
         MultA(P,U);
         pAp=Dot(P,U);
-        if (!std::isfinite(pAp) || pAp <= 0)
+        if (!std::isfinite(pAp) || pAp == 0)
             return false;
         del=res/pAp;
 

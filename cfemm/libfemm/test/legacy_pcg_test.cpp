@@ -22,6 +22,11 @@ int main()
         return false;
     };
 
-    return check(2., 1., 1., 0) && check(0., 1., 0., 0) &&
-           check(2., 1. + 1e-10, 1. + 1e-10, 0) && check(2., 0.75, 1., 1) ? 0 : 1;
+    if (!check(2., 1., 1., 0) || !check(0., 1., 0., 0) ||
+        !check(2., 1. + 1e-10, 1. + 1e-10, 0) || !check(2., 0.75, 1., 1))
+        return 1;
+
+    // The FEMM weighted-stress mask uses a negative-definite operator.
+    system.put(-2., 0, 0, 0);
+    return check(-2., 0., 1., 1) && check(-2., 1., 1., 0) ? 0 : 1;
 }

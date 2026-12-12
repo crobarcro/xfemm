@@ -440,10 +440,14 @@ int main()
     };
     bool success = true;
     for (const auto &test : tests) {
-        if (!test.second()) {
+        try {
+            if (test.second())
+                continue;
             std::cerr << "FAILED: " << test.first << '\n';
-            success = false;
+        } catch (const std::exception &error) {
+            std::cerr << "FAILED: " << test.first << ": " << error.what() << '\n';
         }
+        success = false;
     }
     if (success)
         std::cout << "native static2d tests passed\n";
