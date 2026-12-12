@@ -50,6 +50,18 @@
 
 namespace femm {
 class LuaInstance;
+
+struct NativeStaticSolveReport {
+    enum class Status { NotRun, SetupFailure, LinearFailure, NonFinite, IterationLimit, Converged };
+    Status status = Status::NotRun;
+    bool seedUsed = false;
+    std::size_t assemblies = 0;
+    std::size_t linearIterations = 0;
+    // Norm of the constrained nonlinear residual relative to that assembly's
+    // Newton RHS. A negative value means no measurement was recorded.
+    double initialNonlinearResidual = -1.;
+    double finalNonlinearResidual = -1.;
+};
 }
 
 class FSolver : public FEASolver<
@@ -111,13 +123,18 @@ public:
      * instanceLabelBase is the first solver label index of instance i.
      * Returns nonzero on success. Axisymmetric, harmonic and previous-solution
      * analyses (incremental/frozen permeability) are outside this path.
+     * An optional seed is an internal-unit vector in the supplied DOF order.
+     * It is used only with residual checking and supported nonlinear materials.
      */
     int Static2DNative(const femm::mesh::LogicalMeshView &view,
                        const std::vector<std::size_t> &instanceLabelBase,
                        femm::LinearSystemBackend<double> &L,
                        const std::map<std::string, std::pair<double, double>>
                            &airGapPositions = {},
-                       const std::vector<std::size_t> &nodePermutation = {});
+                       const std::vector<std::size_t> &nodePermutation = {},
+                       femm::NativeStaticSolveReport *report = nullptr,
+                       bool checkNonlinearResidual = false,
+                       const std::vector<double> *seed = nullptr);
     /**
      * @brief WriteStatic2D
      * @param L

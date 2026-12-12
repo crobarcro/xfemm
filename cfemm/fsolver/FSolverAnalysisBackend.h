@@ -6,9 +6,12 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace femm {
+
+enum class BackendKind;
 
 /** AnalysisSession adapter for the legacy magnetic FSolver engine.
  *
@@ -74,6 +77,13 @@ public:
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
     std::size_t nativeOrderingBuildCount() const { return m_nativeOrderingBuilds; }
 
+    struct NativeSolveReport {
+        NativeStaticSolveReport first;
+        NativeStaticSolveReport coldRetry;
+    };
+    /** Diagnostics for the most recent native solve, including failed attempts. */
+    const NativeSolveReport &nativeSolveReport() const { return m_nativeSolveReport; }
+
     /** Explicit compatibility adapter for the latest native session solve.
      * Returns a temporary expanded geometry in solvedSystem() DOF order.
      * Only a post-processing request creates this copy. It is not retained
@@ -98,6 +108,15 @@ private:
     void configure(const ModelDefinition &, const SolveParameters &,
                    const PreparedAnalysis &);
     void positionAirGaps(const PreparedAnalysis &);
+    bool runNativeAttempt(const mesh::LogicalMeshView &, const std::vector<std::size_t> &,
+                          const std::map<std::string, std::pair<double, double>> &,
+                          const std::vector<std::size_t> &, int, BackendKind,
+                          NativeStaticSolveReport &, bool checkNonlinearResidual = false,
+                          const std::vector<double> *seed = nullptr);
+    NativeSolveReport m_nativeSolveReport;
+    // The seed is in internal solver units and the cached native DOF ordering.
+    std::vector<double> m_nativeSeed;
+    std::optional<BackendKind> m_nativeSeedBackend;
     bool m_captureStaticAssembly = false;
     bool m_hasNativeSessionResult = false;
     StaticAssemblySnapshot m_assemblySnapshot;

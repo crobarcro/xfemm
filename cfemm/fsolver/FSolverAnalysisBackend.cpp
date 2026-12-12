@@ -158,27 +158,36 @@ void FSolverAnalysisBackend::synchronizeNative(
     const ModelDefinition &model, const SolveParameters &parameters,
     const PreparedAnalysis &prepared, std::shared_ptr<const mesh::LogicalMeshView> view,
     const std::vector<std::size_t> &labelBases,
-    const std::map<std::string, std::pair<double, double>> &airGapPositions, Dirty)
+    const std::map<std::string, std::pair<double, double>> &airGapPositions, Dirty rebuilt)
 {
     m_hasNativeSessionResult = false;
+    m_lastSystem.reset();
     if (!view)
         throw std::invalid_argument("native synchronize requires a logical view");
-    configure(model, parameters, prepared);
     // The ordering and bandwidth depend only on the topology, which the session
     // rebuilds as a new LogicalMeshView. Reuse them whenever the same view is
     // handed back, so a physics-only update (circuit current, material, AGE
     // angle) does not redo the adjacency or Cuthill-McKee pass.
-    const bool topologyChanged = (m_nativeView != view) || m_nativeOrdering.empty();
-    m_nativeView = std::move(view);
+    const bool topologyChanged = m_nativeView != view || m_nativeOrdering.empty();
+    const Dirty invalidatesSeed = Dirty::Mesh | Dirty::PreparedMaterials | Dirty::PreparedCircuits |
+                                  Dirty::InitialState | Dirty::NativeWarmStart;
+    if (topologyChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
+        m_nativeSeed.clear();
+    configure(model, parameters, prepared);
     m_nativeLabelBases = labelBases;
     m_nativeAirGapPositions = airGapPositions;
     if (topologyChanged) {
-        const auto adjacency = m_nativeView->buildAdjacency();
-        m_nativeOrdering = m_nativeView->cuthillMcKeeOrdering(adjacency);
-        m_nativeBandwidth =
-            static_cast<int>(mesh::LogicalMeshView::bandwidth(adjacency, m_nativeOrdering));
+        const auto adjacency = view->buildAdjacency();
+        auto ordering = view->cuthillMcKeeOrdering(adjacency);
+        std::vector<std::size_t> newToOld(ordering.size());
+        for (std::size_t old = 0; old < ordering.size(); ++old)
+            newToOld[ordering[old]] = old;
+        m_nativeBandwidth = static_cast<int>(mesh::LogicalMeshView::bandwidth(adjacency, ordering));
+        m_nativeOrdering = std::move(ordering);
+        m_nativeNewToOld = std::move(newToOld);
         ++m_nativeOrderingBuilds;
     }
+    m_nativeView = std::move(view);
     m_nativeMode = true;
 }
 
@@ -192,6 +201,7 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
     m_nativeMode = false;
+    m_nativeSeed.clear();
     configure(model, parameters, prepared);
     if (topologyIdentity != m_topologyIdentity) {
         const auto meshError = m_solver->LoadMesh(*mesh);
@@ -217,6 +227,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
                                             const PreparedAnalysis &prepared)
 {
     m_hasNativeSessionResult = false;
+    m_nativeSolveReport = {};
     // Static2D/StaticAxisymmetric currently assemble both parts of a fresh
     // linear system on every evaluation.  Keep the two counters separate so
     // future dirty-flag based reuse can be introduced without changing the API.
@@ -243,11 +254,33 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         throw std::invalid_argument("FSolverAnalysisBackend currently returns real (zero-frequency) solutions only");
 
     if (m_nativeMode && m_nativeView) {
-        const std::vector<std::size_t> ordering =
-            m_nativeOrdering.empty() ? m_nativeView->cuthillMcKeeOrdering() : m_nativeOrdering;
-        if (!solveNative(*m_nativeView, m_nativeLabelBases, m_nativeAirGapPositions, ordering,
-                         m_nativeBandwidth))
+        const auto kind = default_backend_kind();
+        const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
+        if (!enabled || m_nativeSeedBackend != kind)
+            m_nativeSeed.clear();
+        const auto attempt = [&](NativeStaticSolveReport &report, const std::vector<double> *seed) {
+            return runNativeAttempt(*m_nativeView, m_nativeLabelBases, m_nativeAirGapPositions,
+                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed);
+        };
+        const auto *seed = m_nativeSeed.empty() ? nullptr : &m_nativeSeed;
+        auto &first = m_nativeSolveReport.first;
+        auto &retry = m_nativeSolveReport.coldRetry;
+        bool solved = attempt(first, seed);
+        if (!solved && first.seedUsed) {
+            // Reset per-attempt circuit/label state as well as the linear system.
+            configure(model, parameters, prepared);
+            solved = attempt(retry, nullptr);
+        }
+        if (!solved)
             throw std::runtime_error("native compressed solve failed");
+        const auto &successful = retry.status == NativeStaticSolveReport::Status::Converged ? retry : first;
+        if (successful.finalNonlinearResidual >= 0.) {
+            const auto &field = m_lastSystem->solution();
+            m_nativeSeed.assign(field.begin(), field.end());
+            m_nativeSeedBackend = kind;
+        }
+        ++m_solves;
+        ++m_nativeSolves;
         const std::size_t nodeCount = m_nativeView->nodeCount();
         std::vector<double> allX;
         std::vector<double> allY;
@@ -344,39 +377,52 @@ bool FSolverAnalysisBackend::solveNative(
     const std::map<std::string, std::pair<double, double>> &airGapPositions,
     const std::vector<std::size_t> &nodePermutation, int bandwidth)
 {
-    m_solver->NumNodes = static_cast<int>(view.nodeCount());
-    m_solver->NumEls = static_cast<int>(view.elementCount());
+    m_hasNativeSessionResult = false;
+    m_nativeSeed.clear();
+    m_nativeSolveReport = {};
 
-    // Use the supplied Cuthill-McKee ordering (or identity) to band the system.
-    std::vector<std::size_t> permutation = nodePermutation;
-    if (permutation.empty()) {
-        permutation.resize(view.nodeCount());
-        for (std::size_t i = 0; i < permutation.size(); ++i)
-            permutation[i] = i;
-    } else if (permutation.size() != view.nodeCount()) {
-        return false;
+    // An empty permutation requests identity ordering.
+    std::vector<std::size_t> identity;
+    if (nodePermutation.empty() && bandwidth < 0) {
+        identity.resize(view.nodeCount());
+        for (std::size_t i = 0; i < identity.size(); ++i)
+            identity[i] = i;
     }
-    if (bandwidth < 0) {
-        const auto adjacency = view.buildAdjacency();
-        bandwidth = static_cast<int>(mesh::LogicalMeshView::bandwidth(adjacency, permutation));
-    }
-    m_nativeNewToOld.assign(view.nodeCount(), 0);
-    for (std::size_t old = 0; old < permutation.size(); ++old)
-        m_nativeNewToOld[permutation[old]] = old;
-
-    m_lastSystem = femm::create_backend<double>(femm::default_backend_kind());
-    if (!m_lastSystem)
+    const auto &ordering = identity.empty() ? nodePermutation : identity;
+    if (!runNativeAttempt(view, instanceLabelBase, airGapPositions, ordering, bandwidth,
+                          default_backend_kind(), m_nativeSolveReport.first))
         return false;
-    m_lastSystem->set_precision(m_solver->Precision);
-    if (!m_lastSystem->create(m_solver->NumNodes, bandwidth))
-        return false;
-    if (!m_solver->Static2DNative(view, instanceLabelBase, *m_lastSystem, airGapPositions,
-                                  permutation)) {
-        m_lastSystem.reset();
-        return false;
-    }
     ++m_solves;
     ++m_nativeSolves;
+    return true;
+}
+
+bool FSolverAnalysisBackend::runNativeAttempt(
+    const mesh::LogicalMeshView &view, const std::vector<std::size_t> &instanceLabelBase,
+    const std::map<std::string, std::pair<double, double>> &airGapPositions,
+    const std::vector<std::size_t> &ordering, int bandwidth, BackendKind kind,
+    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed)
+{
+    m_lastSystem.reset();
+    report.status = NativeStaticSolveReport::Status::SetupFailure;
+    if (!ordering.empty() && ordering.size() != view.nodeCount())
+        return false;
+    if (bandwidth < 0) {
+        const auto adjacency = view.buildAdjacency();
+        bandwidth = static_cast<int>(mesh::LogicalMeshView::bandwidth(adjacency, ordering));
+    }
+    m_solver->NumNodes = static_cast<int>(view.nodeCount());
+    m_solver->NumEls = static_cast<int>(view.elementCount());
+    auto system = create_backend<double>(kind);
+    if (!system)
+        return false;
+    system->set_precision(m_solver->Precision);
+    if (!system->create(m_solver->NumNodes, bandwidth))
+        return false;
+    if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
+                                 ordering, &report, checkNonlinearResidual, seed) != 1)
+        return false;
+    m_lastSystem = std::move(system);
     return true;
 }
 

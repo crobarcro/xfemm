@@ -117,6 +117,12 @@ set_tests_properties(native_machine_g5_7_balanced PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.7")
 
+add_test(NAME native_machine_warm_start
+    COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --warm-start)
+set_tests_properties(native_machine_warm_start PROPERTIES
+    TIMEOUT 480
+    LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;regression")
+
 option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
     "Register the opt-in full-ring RNFoundry machine validation" OFF)
 option(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY

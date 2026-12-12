@@ -191,7 +191,7 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
                        const FSolver &nativeDrive,
                        const TrialSolution &reference, const TrialSolution &native,
                        double coordinateTolerance, double *rmsError = nullptr,
-                       std::vector<CComplex> *steelB = nullptr)
+                       std::vector<CComplex> *steelB = nullptr, double *maxBError = nullptr)
 {
     check(reference.real && native.real, "missing real machine trial field");
     std::vector<std::size_t> nativeToReference;
@@ -220,6 +220,11 @@ double compareMachineH(const FemmProblem &problem, const FSolver &geometry,
     for (std::size_t i = 0; i < referencePost.meshelem.size(); ++i) {
         const auto &r = referencePost.meshelem[i];
         const auto &n = nativePost.meshelem[i];
+        if (maxBError) {
+            const double delta = std::hypot(r.B1.re - n.B1.re, r.B2.re - n.B2.re);
+            check(std::isfinite(delta), "non-finite machine B difference");
+            *maxBError = std::max(*maxBError, delta);
+        }
         if (steelB && referencePost.blockproplist.at(r.blk).BHpoints > 0)
             steelB->emplace_back(r.B1.re, r.B2.re);
         check(std::isfinite(r.magdir) && std::isfinite(n.magdir) &&
@@ -969,6 +974,194 @@ MachineState balancedState(double mechanicalDegrees, double peakAmperes,
     const auto offset = 2. * std::acos(-1.) / 3.;
     return {mechanicalDegrees, peakAmperes * std::cos(phase),
             peakAmperes * std::cos(phase - offset), peakAmperes * std::cos(phase + offset)};
+}
+
+void setMachineCurrents(AnalysisSession &session, const MachineState &state)
+{
+    const double ampere[] = {state.ia, state.ib, state.ic};
+    for (std::size_t i = 0; i < 3; ++i)
+        session.setCircuitCurrent(session.model().circuit(std::to_string(i + 1)), ampere[i]);
+}
+
+TrialSolution measureWarmStartSolve(AnalysisSession &session, const FSolverAnalysisBackend &backend,
+                                    const char *point, const char *mode)
+{
+    using Clock = std::chrono::steady_clock;
+    session.synchronize();
+    const auto start = Clock::now();
+    const auto log = [&] {
+        const auto seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        const auto &report = backend.nativeSolveReport();
+        const auto &first = report.first;
+        const auto &retry = report.coldRetry;
+        using Status = NativeStaticSolveReport::Status;
+        const bool fallback = retry.status != Status::NotRun;
+        std::cout << "native-warm-start point=" << point << " mode=" << mode
+                  << " seed=" << first.seedUsed << " fallback=" << fallback
+                  << " converged=" << ((fallback ? retry.status : first.status) == Status::Converged)
+                  << " assemblies=" << first.assemblies + retry.assemblies
+                  << " linear_iterations=" << first.linearIterations + retry.linearIterations
+                  << " initial_residual=" << first.initialNonlinearResidual
+                  << " final_residual=" << (fallback ? retry : first).finalNonlinearResidual
+                  << " solve_seconds=" << seconds << std::endl;
+    };
+    try {
+        auto trial = session.solve();
+        log();
+        return trial;
+    } catch (const std::exception &) {
+        log();
+        throw;
+    }
+}
+
+void compareWarmStart(const FemmProblem &problem, const FSolverAnalysisBackend &coldBackend,
+                      const FSolverAnalysisBackend &warmBackend, const TrialSolution &cold,
+                      const TrialSolution &warm, const std::string &gap)
+{
+    check(cold.real && warm.real, "warm/cold comparison requires two real solutions");
+    const auto &coldNodal = cold.real->nodal;
+    const auto &warmNodal = warm.real->nodal;
+    check(coldNodal.x == warmNodal.x && coldNodal.y == warmNodal.y,
+          "warm/cold nodal order differs");
+    // Compare in the actual fixed-boundary gauge. Use a sub-micro-Wb/m
+    // envelope for the poorly conditioned coarse sector, tighter than G5.5.
+    xfemm_test::EquivalenceOptions nodal;
+    nodal.absoluteTolerance = 5e-7;
+    nodal.relativeTolerance = 1e-5;
+    const auto field = xfemm_test::compareNodalSolutions(cold, warm, nodal);
+    check(field.passed, "warm/cold nodal A with fixed gauge: " + field.message);
+
+    const auto geometry = coldBackend.expandNativePostprocessingGeometry();
+    const auto &warmDrive = warmBackend.solvedSolver();
+    double maxBError = 0.;
+    const double maxHError = compareMachineH(problem, *geometry, warmDrive, cold, warm,
+                                              1e-10, nullptr, nullptr, &maxBError);
+    check(maxBError <= 1e-4, "warm/cold element B exceeded 0.1 mT");
+    const auto coldEnergy = xfemm_test::measureCircuitEnergy(
+        problem, *geometry, *geometry, coldNodal.magneticVectorPotential);
+    const auto warmEnergy = xfemm_test::measureCircuitEnergy(
+        problem, *geometry, warmDrive, warmNodal.magneticVectorPotential);
+    const auto delta = [](const char *label, double coldValue, double warmValue,
+                          double absTol, double relTol) {
+        const auto error = std::abs(coldValue - warmValue);
+        const auto limit = absTol + relTol * std::abs(coldValue);
+        if (!(std::isfinite(error) && error <= limit)) {
+            std::ostringstream message;
+            message << "warm/cold " << label << " difference=" << error << " limit=" << limit;
+            throw std::runtime_error(message.str());
+        }
+        return error;
+    };
+    check(coldEnergy.circuits.size() == 3 && warmEnergy.circuits.size() == 3,
+          "warm/cold circuit measurement missing");
+    double fluxError = 0.;
+    for (std::size_t i = 0; i < coldEnergy.circuits.size(); ++i) {
+        const auto &c = coldEnergy.circuits[i];
+        const auto &w = warmEnergy.circuits[i];
+        check(c.current == w.current && c.current != 0., "warm/cold drive differed or was zero");
+        fluxError = std::max(fluxError, delta("linkage", c.fluxLinkage, w.fluxLinkage, 1e-9, 1e-5));
+    }
+    const double energyError = delta("energy", coldEnergy.energy, warmEnergy.energy, 1e-9, 1e-5);
+    const double coenergyError = delta("coenergy", coldEnergy.coenergy, warmEnergy.coenergy, 1e-9, 1e-5);
+    xfemm_test::ForceTorqueOptions torque;
+    torque.airGapBoundary = gap;
+    const auto coldTorque = xfemm_test::measureForceTorque(
+        problem, *geometry, *geometry, coldNodal.magneticVectorPotential, torque);
+    const auto warmTorque = xfemm_test::measureForceTorque(
+        problem, *geometry, warmDrive, warmNodal.magneticVectorPotential, torque);
+    const double torqueError = delta("AGE torque", coldTorque.airGapTorque, warmTorque.airGapTorque,
+                                     torque.absoluteTorqueTolerance, torque.relativeTorqueTolerance);
+    std::cout << "native-warm-start A_max_delta=" << field.maxAbsoluteError
+              << " B_max_delta_T=" << maxBError << " H_max_delta_A_per_m=" << maxHError
+              << " linkage_max_delta_Wb=" << fluxError << " energy_delta_J=" << energyError
+              << " coenergy_delta_J=" << coenergyError << " AGE_torque_delta_Nm=" << torqueError
+              << std::endl;
+}
+
+void runWarmStartSector(const std::string &path, bool probeCold, double peak, double angle)
+{
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> diagnostics;
+    check(tiled::loadTiledModelJson(readFile(path), model, diagnostics), "cannot parse machine fixture");
+    sectorise(model, 6);
+    fmesher::TangleMesherBackend mesher;
+    auto meshed = fmesher::meshTiledModel(model, mesher);
+    check(meshed.ok, "cannot mesh machine sector");
+    const auto &gap = model.tiles.front().airGapBoundary;
+
+    auto warmBackend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession warm(ModelDefinition(sessionProblem(model)), warmBackend);
+    warm.setInstancedMesh(meshed.instanced);
+    warm.setNativeInstanced(true);
+    if (probeCold) {
+        warm.setAirGapAngle(warm.model().airGap(gap), angle, 0.);
+        setMachineCurrents(warm, balancedState(angle, peak));
+        measureWarmStartSolve(warm, *warmBackend, "baseline", "default-cold");
+        return;
+    }
+
+    warm.setNativeWarmStart(true);
+    struct Point {
+        const char *name;
+        double angle;
+        double peak;
+    };
+    const Point points[] = {{"initial", angle, peak}, {"repeat", angle, peak},
+                            {"age", angle + 0.01, peak},
+                            {"current", angle + 0.01, peak * 1.01},
+                            {"jump", angle + 7.5, peak * 0.5}};
+    const Point *previous = nullptr;
+    for (const auto &point : points) {
+        const bool initial = previous == nullptr;
+        const auto state = balancedState(point.angle, point.peak);
+        std::cout << "native-warm-start angle_deg=" << point.angle
+                  << " currents_A=(" << state.ia << ',' << state.ib << ',' << state.ic << ')' << std::endl;
+        if (initial || point.angle != previous->angle)
+            warm.setAirGapAngle(warm.model().airGap(gap), state.angle, 0.);
+        if (initial || point.peak != previous->peak)
+            setMachineCurrents(warm, state);
+        const auto warmTrial = measureWarmStartSolve(warm, *warmBackend, point.name,
+                                                     initial ? "initial-cold" : "warm");
+        const auto &warmReport = warmBackend->nativeSolveReport();
+        using Status = NativeStaticSolveReport::Status;
+        check(warmReport.first.seedUsed == !initial, "unexpected seed use in warm sweep");
+        if (std::string(point.name) == "repeat")
+            check(warmReport.first.assemblies == 1 && warmReport.first.linearIterations == 0 &&
+                  warmReport.coldRetry.status == Status::NotRun,
+                  "identical repeat did not pass the assembled residual before a linear solve");
+
+        if (!initial && std::string(point.name) != "repeat")
+            check(warmReport.first.initialNonlinearResidual > model.precision,
+                  "changed point unexpectedly passed the seed residual");
+
+        const auto coldBackend = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession cold(ModelDefinition(sessionProblem(model)), coldBackend);
+        cold.setInstancedMesh(meshed.instanced);
+        cold.setNativeInstanced(true);
+        // Use the same residual criterion in a fresh session, with no seed.
+        cold.setNativeWarmStart(true);
+        cold.setAirGapAngle(cold.model().airGap(gap), state.angle, 0.);
+        setMachineCurrents(cold, state);
+        const auto coldTrial = measureWarmStartSolve(cold, *coldBackend, point.name, "fresh-cold");
+        const auto &coldReport = coldBackend->nativeSolveReport();
+        const auto &acceptedWarm = warmReport.coldRetry.status == Status::NotRun
+                                 ? warmReport.first : warmReport.coldRetry;
+        const double precision = model.precision;
+        check(coldReport.first.finalNonlinearResidual >= 0. &&
+              coldReport.first.finalNonlinearResidual <= precision &&
+              acceptedWarm.finalNonlinearResidual >= 0. &&
+              acceptedWarm.finalNonlinearResidual <= precision,
+              "missing or excessive final nonlinear residual");
+        check(!coldReport.first.seedUsed && coldReport.coldRetry.status == Status::NotRun,
+              "fresh session attempted to reuse a seed");
+        check(warm.materializationCount() == 0 && cold.materializationCount() == 0 &&
+              warmBackend->solvedSolver().meshnode.empty() && warmBackend->solvedSolver().meshele.empty() &&
+              warm.viewGenerationCount() == 1 && warmBackend->nativeOrderingBuildCount() == 1,
+              "native sweep expanded the mesh or rebuilt its ordering");
+        compareWarmStart(warm.model().problem(), *coldBackend, *warmBackend, coldTrial, warmTrial, gap);
+        previous = &point;
+    }
 }
 
 void probeConventionalForce(const std::string &modelPath, const std::string &femPath,
@@ -1976,6 +2169,21 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
+    if (argc >= 3 && (std::string(argv[2]) == "--warm-start" ||
+                      std::string(argv[2]) == "--probe-cold")) {
+        try {
+            check(argc <= 5, "expected tiled.json, optional peak_A and angle_deg");
+            const auto peak = argc >= 4 ? std::stod(argv[3]) : 1.25;
+            const auto angle = argc == 5 ? std::stod(argv[4]) : 5.;
+            check(std::isfinite(peak) && peak > 0. && std::isfinite(angle), "invalid sector drive");
+            std::cout << std::setprecision(12);
+            runWarmStartSector(argv[1], std::string(argv[2]) == "--probe-cold", peak, angle);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "native-warm-start FAILED: " << e.what() << '\n';
+            return 1;
+        }
+    }
     if (argc >= 3 && std::string(argv[2]) == "--probe-full-force") {
         try {
             check(argc >= 6 && argc <= 8,
