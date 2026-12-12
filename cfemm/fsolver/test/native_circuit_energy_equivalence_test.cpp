@@ -246,6 +246,125 @@ bool testNonlinearEnergy()
     return true;
 }
 
+bool testRejectedCircuitStep()
+{
+    // A single triangular winding in metres has A_z = B*y, with A = 0
+    // on the base and uniform B and H. The height is 1 m and area is 0.5 m².
+    // The weak form gives H*area = N*i/3. The integrated linkage is
+    // N*depth*B/3. With N = 2 and depth = 0.15 m, this gives the exact
+    // (i, linkage) pairs (150 A, 0.05 Wb-turn), (375 A, 0.10 Wb-turn),
+    // and (675 A, 0.15 Wb-turn) at three tabulated B-H points.
+    auto problem = makeProblem(true, false);
+    problem->LengthUnits = LengthMeters;
+    // A smooth saturating law preserves the tabulated points during spline
+    // preparation, so the reference values need no solver-dependent fit.
+    static_cast<CMMaterialProp &>(*problem->blockproplist[0]).Hdata = {0., 200., 500., 900., 1400.};
+    SolverMesh triangle;
+    triangle.nodes = {{0., 0., 2}, {1., 0., 2}, {0., 1., 0}};
+    triangle.elements = {{{{0, 1, 2}}, 1}};
+    triangle.edges = {{0, 1, 0}, {1, 2, 0}, {2, 0, 0}};
+    InstancedMesh mesh;
+    mesh.templates.emplace_back();
+    mesh.templates.back().localMesh = std::move(triangle);
+    mesh.instances.emplace_back();
+
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession field(ModelDefinition(std::move(problem)), backend);
+    field.setInstancedMesh(std::move(mesh));
+    field.setNativeInstanced(true);
+    field.setNativeWarmStart(true);
+    const auto phase = field.model().circuit("phase");
+
+    struct CircuitState {
+        double time;
+        double current;
+        double linkage;
+    };
+    const auto evaluateField = [&](double current) {
+        field.setCircuitCurrent(phase, current);
+        const auto trial = field.solve();
+        FPProc post;
+        if (!post.OpenNativeDocument(field.model().problem(), *backend))
+            throw std::runtime_error("cannot read the trial field");
+        const double linkage = post.GetFluxLinkage(0).re;
+        if (!std::isfinite(linkage))
+            throw std::runtime_error("non-finite trial flux linkage");
+        return CircuitState{trial.time, current, linkage};
+    };
+
+    // The external circuit uses backward Euler with the last accepted
+    // linkage as history and asks the field solver for linkage at each guess.
+    constexpr double resistance = 0.02;
+    constexpr double sourceVoltage = 20.;
+    constexpr double voltageTolerance = 1e-7;
+    const auto residual = [=](const CircuitState &trial, const CircuitState &accepted, double dt) {
+        return resistance * trial.current + (trial.linkage - accepted.linkage) / dt - sourceVoltage;
+    };
+    const auto solveCircuit = [&](const CircuitState &accepted, double dt, const CircuitState &upper) {
+        double low = accepted.current;
+        double high = upper.current;
+        if (residual(accepted, accepted, dt) >= 0. || residual(upper, accepted, dt) <= 0.)
+            throw std::runtime_error("circuit current root is not bracketed");
+        for (int i = 0; i < 60; ++i) {
+            const auto trial = evaluateField((low + high) / 2.);
+            const double voltageError = residual(trial, accepted, dt);
+            if (std::abs(voltageError) <= voltageTolerance)
+                return trial;
+            if (voltageError < 0.)
+                low = trial.current;
+            else
+                high = trial.current;
+        }
+        throw std::runtime_error("circuit iteration did not satisfy the voltage equation");
+    };
+    const auto matches = [](const CircuitState &state, double current, double linkage, const char *point) {
+        return require(std::abs(state.current - current) < 2e-5 &&
+                       std::abs(state.linkage - linkage) < 3e-9, point,
+                       "current=" + std::to_string(state.current) +
+                       " linkage=" + std::to_string(state.linkage));
+    };
+
+    const auto accepted = evaluateField(150.);
+    if (!matches(accepted, 150., 0.05, "initial accepted circuit state"))
+        return false;
+
+    const double rejectedDt = (0.15 - 0.05) / (sourceVoltage - resistance * 675.);
+    field.setTime(accepted.time + rejectedDt);
+    const auto rejected = solveCircuit(accepted, rejectedDt, evaluateField(sourceVoltage / resistance));
+    if (!matches(rejected, 675., 0.15, "converged circuit trial before rejection"))
+        return false;
+
+    // Force a rejection at the circuit level. The retry begins at the
+    // rejected current as a predictor, but uses the original accepted flux
+    // in d(linkage)/dt. The same current at an earlier time still has the
+    // same magnetostatic field, and the rejected field is still the seed.
+    const double retryDt = (0.10 - 0.05) / (sourceVoltage - resistance * 375.);
+    field.setTime(accepted.time + retryDt);
+    const auto predictor = evaluateField(rejected.current);
+    const auto &report = backend->nativeSolveReport();
+    if (!require(report.first.seedUsed && report.first.assemblies == 1 &&
+                 report.first.linearIterations == 0 &&
+                 report.coldRetry.status == NativeStaticSolveReport::Status::NotRun &&
+                 predictor.time == accepted.time + retryDt && predictor.time < rejected.time &&
+                 predictor.linkage == rejected.linkage,
+                 "retry reuses the last converged trial field"))
+        return false;
+    const auto retried = solveCircuit(accepted, retryDt, predictor);
+    if (!matches(retried, 375., 0.10, "retry uses accepted circuit history") ||
+        !require(std::abs(residual(retried, rejected, retryDt)) > sourceVoltage,
+                 "rejected flux would give an incorrect circuit voltage"))
+        return false;
+
+    // Commit the successful retry in the circuit, then advance once more
+    // so retaining the original accepted flux indefinitely also fails.
+    const double nextDt = (0.15 - 0.10) / (sourceVoltage - resistance * 675.);
+    field.setTime(retried.time + nextDt);
+    const auto next = solveCircuit(retried, nextDt, evaluateField(sourceVoltage / resistance));
+    return matches(next, 675., 0.15, "next step uses the committed retry") &&
+           require(field.viewGenerationCount() == 1 && field.materializationCount() == 0 &&
+                   backend->nativeOrderingBuildCount() == 1, "circuit steps reuse native topology");
+}
+
 bool testInputGuard()
 {
     Fixture setup(false, false);
@@ -264,8 +383,17 @@ bool testInputGuard()
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--rejected-step") {
+        try {
+            return testRejectedCircuitStep() ? 0 : 1;
+        } catch (const std::exception &error) {
+            std::cerr << "Rejected circuit step: " << error.what() << '\n';
+            return 1;
+        }
+    }
+
     bool success = true;
     success = testLinearSeries() && success;
     success = testOpposingAndPassive() && success;

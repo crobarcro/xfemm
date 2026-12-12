@@ -256,6 +256,11 @@ add_test(NAME native_circuit_energy_equivalence COMMAND native_circuit_energy_eq
 set_tests_properties(native_circuit_energy_equivalence PROPERTIES
     LABELS "magnetics;solver;postprocessor;instanced;native;unit")
 
+add_test(NAME native_circuit_rejected_step
+    COMMAND native_circuit_energy_equivalence_test --rejected-step)
+set_tests_properties(native_circuit_rejected_step PROPERTIES
+    LABELS "magnetics;solver;postprocessor;instanced;native;regression")
+
 add_executable(native_matrix_field_equivalence_test native_matrix_field_equivalence_test.cpp)
 target_link_libraries(native_matrix_field_equivalence_test PRIVATE native_equivalence)
 add_test(NAME native_matrix_field_equivalence COMMAND native_matrix_field_equivalence_test)
