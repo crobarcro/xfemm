@@ -50,3 +50,14 @@ test_hsolver(Temp1)
 set_tests_properties(hsolver_Temp0.solve PROPERTIES FIXTURES_SETUP hsolver_Temp0_solution)
 set_property(TEST hsolver_Temp1.solve APPEND PROPERTY FIXTURES_REQUIRED hsolver_Temp0_solution)
 # vi:expandtab:tabstop=4 shiftwidth=4:
+
+foreach(problem missing wrong_count truncated malformed)
+    add_test(NAME hsolver_previous_${problem}
+        COMMAND "${CMAKE_COMMAND}"
+            "-DMESHER=$<TARGET_FILE:fmesher-bin>"
+            "-DSOLVER=$<TARGET_FILE:hsolver-bin>"
+            "-DCASE=${problem}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/invalid_previous.cmake")
+    set_tests_properties(hsolver_previous_${problem} PROPERTIES
+        LABELS "heatflow;solver;regression")
+endforeach()
