@@ -219,6 +219,9 @@ public:
     AnalysisSession(ModelDefinition model, std::shared_ptr<AnalysisSolverBackend> backend);
     AnalysisSession(ModelDefinition model, std::shared_ptr<fmesher::MesherBackend> mesher,
                     std::shared_ptr<AnalysisSolverBackend> backend);
+    /** Load a tiled-magnetic JSON file and mesh its templates with Tangle. */
+    static std::unique_ptr<AnalysisSession> fromTiledModelFile(
+        const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend);
 
     const ModelDefinition &model() const { return m_model; }
     const SolveParameters &solveParameters() const { return m_parameters; }
@@ -238,6 +241,9 @@ public:
     const std::optional<mesh::InstancedMesh> &instancedMesh() const { return m_instanced; }
     /** Install canonical templates; the session materialises them lazily. */
     void setInstancedMesh(mesh::InstancedMesh instanced);
+    /** Mesh the problem geometry once with Tangle and place rotational instances. */
+    void setRotationalInstances(double centerX, double centerY, std::size_t count,
+                                double totalAngle);
     /** Stop instancing and return to mesher-driven topology. */
     void clearInstancedMesh();
     /**
@@ -295,6 +301,8 @@ public:
     void setMeshingOptions(const mesh::MeshingOptions &options);
     /** Return the current immutable mesh, creating it when necessary. */
     std::shared_ptr<const mesh::SolverMesh> ensureMesh();
+    /** Prepare the selected mesh representation and return its element count. */
+    std::size_t prepareMesh();
 
     void setCircuitCurrent(CircuitId id, CComplex current);
     void setCircuitVoltage(CircuitId id, CComplex voltage);

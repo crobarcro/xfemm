@@ -1,8 +1,8 @@
 # xfemm Python interface
 
-The Python package provides one stateful class, `xfemm.FemmSession`. It loads a
-magnetic `.fem` model, meshes and solves it through xfemm's native C++ session,
-and exposes NumPy results without requiring MATLAB or Octave.
+The Python package provides one stateful class, `xfemm.FemmSession`. It loads
+a magnetic `.fem` problem or a tiled-magnetic `.json` model, meshes and solves
+it through xfemm's C++ session, and exposes NumPy results.
 
 ```python
 from xfemm import FemmSession
@@ -13,8 +13,40 @@ with FemmSession("model.fem") as session:
     nodal_solution = session.result()["A"]
 ```
 
-The session constructs `FPProc` directly from the solved native state, without
-writing or parsing an `.ans` file. Point values, smoothing, contours and line
-integrals, block selection/integrals, problem and circuit information, and mesh
-counts are thin wrappers around `FPProc`. Additional mesh-table, group-table,
-and air-gap convenience bindings remain to be completed.
+Set the defaults for compressed planar magnetostatics in the tiled JSON file's
+`problem` object:
+
+```json
+{
+  "nativeInstanced": true,
+  "nativeWarmStart": true
+}
+```
+
+For a magnetic `.fem` file the corresponding settings are
+`[NativeInstanced] = 1` and `[NativeWarmStart] = 1`. Use
+`setRotationalInstances` to repeat the sector in that file. Both options
+default to false when omitted. Call `setNativeInstanced` or
+`setNativeWarmStart` before `mesh()` or `solve()` to override either
+default for the current session.
+
+```python
+with FemmSession("motor.json") as session:
+    session.setNativeWarmStart(False)
+    for angle in (0.0, 0.5, 1.0):
+        session.setAGEPosition("airgap", angle, 0)
+        status = session.solve()
+        torque = session.gapintegral("airgap", 0)
+```
+
+`setInstanceOverride` uses one-based instance and label indices, as in MATLAB.
+`solve()` reports whether the compressed path and a warm start were used.
+Warm starts reuse converged fields for eligible nonlinear problems without an
+accepted initial state. `setNativeInstanced(False)` selects materialized solving.
+
+The compressed solve prepares the in-memory `FPProc` geometry on the first
+post-processing request. Field queries, circuit properties, force and energy
+integrals, and `gapintegral` all use the same session. Calling `result()` for
+a native model with circuits also opens that view to calculate physical flux
+linkage. `instancedInfo()` reports mesh materializations, logical view builds,
+native ordering builds, and whether post-processing geometry is open.

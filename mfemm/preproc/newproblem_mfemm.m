@@ -59,6 +59,12 @@ function FemmProblem = newproblem_mfemm(probtype, varargin)
 %                   extra mesh points at corners to force a smoother mesh
 %                   gradient in these areas. Default is true.
 %
+%   'NativeInstanced' - Default to compressed planar solving for instanced
+%                       xfemm sessions. Default is false.
+%
+%   'NativeWarmStart' - Default to warm starts for eligible compressed
+%                       nonlinear solves. Default is false.
+%
 % Output
 %
 % FemmProblem - A structure containing the field 'Probinfo' with the same
@@ -97,8 +103,12 @@ function FemmProblem = newproblem_mfemm(probtype, varargin)
     Inputs.PrevSolutionType = 0;
     Inputs.dT = 0;
     Inputs.SmartMesh = true;
+    Inputs.NativeInstanced = false;
+    Inputs.NativeWarmStart = false;
 
     Inputs = mfemmdeps.parse_pv_pairs(Inputs, varargin);
+    validateattributes(Inputs.NativeInstanced, {'logical'}, {'scalar'}, mfilename, 'NativeInstanced');
+    validateattributes(Inputs.NativeWarmStart, {'logical'}, {'scalar'}, mfilename, 'NativeWarmStart');
     
     if ~(islogical (Inputs.SmartMesh) && isscalar (Inputs.SmartMesh))
         error ('SmartMesh must be a scalar logical value (true or false)');

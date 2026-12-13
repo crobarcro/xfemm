@@ -25,6 +25,7 @@ class SessionStateError(XfemmError):
 class FemmSession:
     """Stateful magnetic xfemm analysis and post-processing session.
 
+    Load a magnetic ``.fem`` problem or a tiled-magnetic ``.json`` model.
     Method names intentionally match ``xfemm.femmsession`` in MATLAB. Point
     results are Python-oriented: samples occupy rows.
     """
@@ -59,6 +60,37 @@ class FemmSession:
             return native.mesh()
         except RuntimeError as exc:
             raise SolverError(str(exc)) from exc
+
+    def setRotationalInstances(
+        self, centerX: float, centerY: float, instanceCount: int, totalAngle: float = 360
+    ) -> None:
+        """Mesh one sector with Tangle and repeat it around the given centre."""
+        native = self._require_open()
+        try:
+            native.set_rotational_instances(centerX, centerY, instanceCount, totalAngle)
+        except RuntimeError as exc:
+            raise SolverError(str(exc)) from exc
+
+    def setInstanceOverride(
+        self, instance: int, sourceLabel: int, circuit: int = 0,
+        magnetisationRotation: float | None = None, currentScale: float | None = None
+    ) -> None:
+        """Override one label using one-based indices, with 0 for an unchanged circuit."""
+        self._require_open().set_instance_override(
+            instance, sourceLabel, circuit, magnetisationRotation, currentScale
+        )
+
+    def instancedInfo(self) -> dict[str, int | bool]:
+        """Return instancing identities and counters for the current session."""
+        return self._require_open().instanced_info()
+
+    def setNativeInstanced(self, enabled: bool) -> None:
+        """Override the file's compressed planar solve default for this session."""
+        self._require_open().set_native_instanced(enabled)
+
+    def setNativeWarmStart(self, enabled: bool) -> None:
+        """Override the file's warm-start default for eligible native solves."""
+        self._require_open().set_native_warm_start(enabled)
 
     def setCircuit(self, name: str, constraint: str, value: complex = 0) -> None:
         self._require_open().set_circuit(name, constraint.lower(), complex(value))
@@ -168,6 +200,10 @@ class FemmSession:
     def totalfieldcoenergy(self) -> complex:
         self.selectallblocks()
         return self.blockintegral(17)
+
+    def gapintegral(self, boundary: str, type: int) -> complex | tuple[complex, complex]:
+        """Integrate an air gap using FEMM integral codes 0 through 6."""
+        return self._require_open().gapintegral(boundary, type)
 
     def getprobleminfo(self) -> np.ndarray:
         return self._require_open().getprobleminfo()
