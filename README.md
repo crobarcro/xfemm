@@ -167,3 +167,11 @@ The default `mfemm_setup()` loads the separate PETSc-free build. Start a new
 process before rebuilding or switching the MEX build. After changing PETSc
 installations, recompile the full set with
 `mfemm_setup('UsePETSc', true, 'ForceMexRecompile', true)`.
+
+If MATLAB reports a missing `CURL_OPENSSL_4` version when loading a PETSc
+gateway, the system HDF5 library needs a version of libcurl that MATLAB's
+bundled copy lacks. On Ubuntu 22.04 x86-64, start MATLAB from a shell with
+
+```sh
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libcurl.so.4 matlab
+```
