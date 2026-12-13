@@ -5326,7 +5326,8 @@ CComplex FPProc::GetVoltageDrop(int circnum) const
                     else FluxLinkage+=AxiInt(a,A,U,r);
                 }
             }
-            Volts=(2.*PI*I*Frequency/atot)*FluxLinkage;
+            Volts=(2.*PI*Frequency/atot)*FluxLinkage;
+            Volts *= I; // V = j*omega*lambda
         }
     }
 
