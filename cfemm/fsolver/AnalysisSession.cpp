@@ -533,7 +533,7 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
             // A rigid transform rotates directional quantities; a positional
             // MagDirFctn already accounts for the transform.
             if (label.MagDirFctn.empty())
-                label.MagDir += instance.transform.rotationDegrees;
+                label.MagDir = instance.transform.magneticAngle(label.MagDir);
             // Move the label with its instance so region selection by
             // coordinates matches the materialised mesh.
             double labelX = 0.0;

@@ -153,6 +153,63 @@ std::unique_ptr<FemmProblem> makeNonlinearProblem()
     return problem;
 }
 
+bool testH5Reflection()
+{
+    using Clock = std::chrono::steady_clock;
+    auto ring = makeRing(8);
+    auto mirror = ring;
+    for (auto &instance : mirror.instances) {
+        instance.transform.reflectY = true;
+        instance.transform.rotationDegrees *= -1.;
+    }
+    REQUIRE(templateTopologyIdentity(ring) == templateTopologyIdentity(mirror));
+    REQUIRE(instanceLayoutIdentity(ring) != instanceLayoutIdentity(mirror));
+    REQUIRE(mirror.materialize().succeeded());
+    const auto problem = [] {
+        auto model = makeProblem();
+        dynamic_cast<CMMaterialProp &>(*model->blockproplist[0]).H_c = 30.;
+        dynamic_cast<CMBlockLabel &>(*model->labellist[0]).MagDir = 23.;
+        return model;
+    };
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(problem()), backend);
+    session.setNativeInstanced(true);
+    session.setInstancedMesh(ring);
+    const auto original = session.solve();
+    session.setInstancedMesh(mirror);
+    session.synchronize();
+    const auto start = Clock::now();
+    const auto mirrored = session.solve();
+    const auto split = Clock::now();
+    const auto &a = original.real->nodal;
+    const auto &b = mirrored.real->nodal;
+    REQUIRE(a.x.size() == b.x.size());
+    double scale = 0., error = 0.;
+    for (std::size_t i = 0; i < a.x.size(); ++i) {
+        REQUIRE(std::abs(a.x[i] - b.x[i]) < 1.e-12);
+        REQUIRE(std::abs(a.y[i] + b.y[i]) < 1.e-12);
+        scale = std::max(scale, std::abs(a.magneticVectorPotential[i]));
+        error = std::max(error, std::abs(a.magneticVectorPotential[i] - b.magneticVectorPotential[i]));
+    }
+    REQUIRE(scale > 0. && error < 1.e-6 * scale);
+    REQUIRE(session.prepared().labels[0].MagDir == 157.);
+    REQUIRE(session.prepared().labels[0].Turns == 1);
+    backend->setNativeStiffnessCache(true);
+    backend->setNativeVolumeBatching(true);
+    const auto before = Clock::now();
+    const auto optimized = session.solve();
+    const auto end = Clock::now();
+    REQUIRE(backend->nativeSolveReport().first.stiffnessReuses == 14);
+    REQUIRE(xfemm_test::compareNodalSolutions(mirrored, optimized).passed);
+    AnalysisSession flat(ModelDefinition(problem()), std::make_shared<FSolverAnalysisBackend>());
+    flat.setInstancedMesh(mirror);
+    REQUIRE(xfemm_test::compareNodalSolutions(mirrored, flat.solve()).passed);
+    std::cout << "H5 native_s=" << std::chrono::duration<double>(split - start).count()
+              << " optimized_s=" << std::chrono::duration<double>(end - before).count()
+              << " relative_error=" << error / scale << '\n';
+    return true;
+}
+
 bool testH4TensorRotation()
 {
     using Clock = std::chrono::steady_clock;
@@ -610,6 +667,7 @@ bool testWarmStartColdRetry()
 int main()
 {
     const std::vector<std::pair<std::string, bool (*)()>> tests = {
+        {"H5-reflection", testH5Reflection},
         {"H4-rotated-tensor", testH4TensorRotation},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
         {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},

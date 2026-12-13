@@ -586,6 +586,8 @@ bool RigidTransform2D::isFinite() const
 
 void RigidTransform2D::applyPoint(double x, double y, double &outX, double &outY) const
 {
+    if (reflectY)
+        y = -y;
     const double radians = rotationDegrees * Pi / 180.0;
     const double cosine = std::cos(radians);
     const double sine = std::sin(radians);
@@ -595,6 +597,8 @@ void RigidTransform2D::applyPoint(double x, double y, double &outX, double &outY
 
 void RigidTransform2D::applyDirection(double x, double y, double &outX, double &outY) const
 {
+    if (reflectY)
+        y = -y;
     const double radians = rotationDegrees * Pi / 180.0;
     const double cosine = std::cos(radians);
     const double sine = std::sin(radians);
@@ -735,6 +739,11 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
                           i, instance.templateIndex, 0, "instance references an invalid template");
             continue;
         }
+        if (instance.transform.reflectY &&
+            !templates[instance.templateIndex].localMesh.airGaps.empty()) {
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidAirGapStructure,
+                          i, 0, 0, "reflection cannot reuse local air-gap quadrature");
+        }
         if (!instance.transform.isFinite()) {
             addDiagnostic(diagnostics, MaterializationDiagnosticCategory::NonFiniteTransform,
                           i, 0, 0, "instance transform is not finite");
@@ -849,6 +858,8 @@ MaterializationResult InstancedMesh::materialize() const
             }
             if (!valid)
                 continue;
+            if (instance.transform.reflectY)
+                std::swap(global[1], global[2]);
             const auto &a = result.mesh.nodes[global[0]];
             const auto &b = result.mesh.nodes[global[1]];
             const auto &c = result.mesh.nodes[global[2]];
@@ -948,6 +959,8 @@ std::uint64_t instanceLayoutIdentity(const InstancedMesh &instanced)
         hash.addDouble(instance.transform.rotationDegrees);
         hash.addDouble(instance.transform.translationXMetres);
         hash.addDouble(instance.transform.translationYMetres);
+        if (instance.transform.reflectY)
+            hash.addByte(1); // preserve existing layout identities for proper rotations
         hash.addSize(instance.seamConnections.size());
         for (const auto &connection : instance.seamConnections) {
             hash.addSize(connection.seam);

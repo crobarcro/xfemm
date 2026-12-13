@@ -217,7 +217,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     }
 
     // Deque growth keeps pointers stable as later local elements are visited.
-    std::map<std::size_t, std::deque<IsotropicStiffness>> byTemplate;
+    // Reflected triangles have their final two basis functions exchanged.
+    using TemplateFrame = std::pair<std::size_t, bool>;
+    std::map<TemplateFrame, std::deque<IsotropicStiffness>> byTemplate;
     std::vector<IsotropicStiffness *> stiffness(cacheIsotropicStiffness ? elementCount : 0);
     std::size_t eligible = 0;
 
@@ -281,7 +283,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             batches[entry.first->second].elements.push_back(e);
         }
         if (cacheIsotropicStiffness && material.LamType == 0 && material.mu_x == material.mu_y) {
-            auto &entries = byTemplate[provenance.templateIndex];
+            auto &entries = byTemplate[{provenance.templateIndex,
+                                        view.instanceReflected(provenance.instanceIndex)}];
             if (entries.size() <= provenance.localElement)
                 entries.resize(provenance.localElement + 1);
             stiffness[e] = &entries[provenance.localElement];

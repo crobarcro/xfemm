@@ -262,6 +262,8 @@ std::array<MeshIndex, 3> LogicalMeshView::elementNodes(MeshIndex element) const
     std::array<MeshIndex, 3> nodes{};
     for (std::size_t k = 0; k < nodes.size(); ++k)
         nodes[k] = nodeFor(provenance.instanceIndex, local.nodes[k]);
+    if (instanceReflected(provenance.instanceIndex))
+        std::swap(nodes[1], nodes[2]);
     return nodes;
 }
 
@@ -287,6 +289,9 @@ std::array<std::int32_t, 3> LogicalMeshView::elementEdgeMarkers(MeshIndex elemen
         const auto found = markers.find(edgeKey(local.nodes[k], local.nodes[(k + 1) % 3]));
         result[k] = found == markers.end() ? 0 : found->second;
     }
+    // (0,1,2) -> (0,2,1) maps side indices to (2,1,0).
+    if (instanceReflected(provenance.instanceIndex))
+        std::swap(result[0], result[2]);
     return result;
 }
 
