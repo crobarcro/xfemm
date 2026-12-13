@@ -111,14 +111,17 @@ int main(int argc, char **argv)
         if (multiple.succeeded() || multiple.status != MeshStatus::Unsupported)
             return fail("multiple templates were not reported as unsupported");
 
-        // Anisotropic materials are rejected.
+        // Linear anisotropy is resolved per instance by the analysis session.
         auto anisotropic = readProblem(argv[1]);
         for (auto &property : anisotropic->blockproplist) {
             auto *material = dynamic_cast<femm::CMMaterialProp *>(property.get());
             if (material)
                 material->mu_y = 2.0;
         }
-        if (!expectRejected(tangle, *anisotropic, request, "anisotropic material"))
+        if (!tangle.mesh(*anisotropic, request).succeeded())
+            return fail("linear anisotropic tile rejected");
+        anisotropic->Frequency = 50.;
+        if (!expectRejected(tangle, *anisotropic, request, "harmonic anisotropic material"))
             return 1;
 
         // An AGE inside the tile is rejected.

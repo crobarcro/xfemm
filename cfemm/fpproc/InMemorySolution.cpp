@@ -105,6 +105,17 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
     const bool useProblemDefinition = !forceSolverLabels && blocklist.size() == solver.labellist.size();
     if (!useProblemDefinition)
         blocklist = solver.labellist;
+    else {
+        // A single placed tile can have the same label count as its source.
+        // Preserve the prepared frame even when restoring original circuits.
+        for (std::size_t i = 0; i < blocklist.size(); ++i) {
+            if (!solver.labellist[i].tensor.active)
+                continue;
+            const int circuit = blocklist[i].InCircuit;
+            blocklist[i] = solver.labellist[i];
+            blocklist[i].InCircuit = circuit;
+        }
+    }
     nodeproplist = solver.nodeproplist;
     lineproplist = solver.lineproplist;
     blockproplist.clear();

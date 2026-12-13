@@ -363,6 +363,9 @@ void FSolverAnalysisBackend::writeSolution(const std::string &ansPath)
         throw std::logic_error("native .ans export is unsupported; use the in-memory native postprocessor");
     if (!m_lastSystem)
         throw std::logic_error("there is no solved field to export");
+    for (const auto &label : m_solver->labellist)
+        if (label.tensor.active)
+            throw std::logic_error("legacy .ans cannot represent per-instance permeability tensors");
     if (ansPath.size() < 4 || ansPath.substr(ansPath.size() - 4) != ".ans")
         throw std::invalid_argument("solution export path must end in .ans");
     m_solver->PathName = ansPath.substr(0, ansPath.size() - 4);

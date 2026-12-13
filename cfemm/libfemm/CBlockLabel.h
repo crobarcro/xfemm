@@ -155,6 +155,20 @@ class CMBlockLabel : public CBlockLabel
 public:
     CMBlockLabel();
 
+    /** Relative permeability and its inverse in the world frame. Only
+     * populated for instanced linear anisotropy, never serialized as .fem. */
+    struct PlanarTensor {
+        bool active = false;
+        double xx = 0., yy = 0., xy = 0.;
+        double nuXX = 0., nuYY = 0., nuXY = 0.;
+        double quadratic(double x, double y) const {
+            return xx * x * x + 2. * xy * x * y + yy * y * y;
+        }
+        double inverseQuadratic(double x, double y) const {
+            return nuXX * x * x + 2. * nuXY * x * y + nuYY * y * y;
+        }
+    } tensor;
+
     //---- fsolver attributes:
     // used for proximity effect regions only.
     CComplex ProximityMu;

@@ -1,4 +1,6 @@
 #include "AnalysisSession.h"
+#include "fpproc.h"
+#include <chrono>
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
 #include "NativeMatrixFieldEquivalence.h"
@@ -149,6 +151,88 @@ std::unique_ptr<FemmProblem> makeNonlinearProblem()
     auto *circuit = dynamic_cast<CMCircuit *>(problem->circproplist[0].get());
     circuit->Amps = 50;
     return problem;
+}
+
+bool testH4TensorRotation()
+{
+    using Clock = std::chrono::steady_clock;
+    const auto problem = [] {
+        auto model = makeProblem();
+        auto &steel = dynamic_cast<CMMaterialProp &>(*model->blockproplist[0]);
+        steel.mu_x = 10.;
+        steel.mu_y = 100.;
+        return model;
+    };
+    std::vector<double> unrotated;
+    for (double angle : {0., 37., 90.}) {
+        auto ring = makeRing(8);
+        for (auto &instance : ring.instances)
+            instance.transform.rotationDegrees += angle;
+        auto reference = std::make_shared<FSolverAnalysisBackend>();
+        auto native = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession a(ModelDefinition(problem()), reference);
+        AnalysisSession b(ModelDefinition(problem()), native);
+        a.setInstancedMesh(ring);
+        b.setInstancedMesh(ring);
+        b.setNativeInstanced(true);
+        b.solve(); // Exclude initial ordering and backend startup from both timings.
+        const auto start = Clock::now();
+        const auto trial = b.solve();
+        const auto split = Clock::now();
+        REQUIRE(xfemm_test::compareNodalSolutions(a.solve(), trial).passed);
+        const auto &potential = trial.real->nodal.magneticVectorPotential;
+        REQUIRE(!potential.empty());
+        if (unrotated.empty())
+            unrotated = potential;
+        double scale = 0., error = 0.;
+        for (std::size_t i = 0; i < potential.size(); ++i) {
+            scale = std::max(scale, std::abs(unrotated.at(i)));
+            error = std::max(error, std::abs(unrotated[i] - potential[i]));
+        }
+        REQUIRE(scale > 0. && error < 1e-6 * scale);
+
+        FPProc post;
+        REQUIRE(post.OpenNativeDocument(b.model().problem(), *native));
+        for (std::size_t i = 0; i < post.meshelem.size(); ++i) {
+            const auto &element = post.meshelem[i];
+            const double phi = (angle + element.lbl * 45.) * Pi / 180.;
+            const double c = std::cos(phi), s = std::sin(phi);
+            // Apply B along the first principal axis. H must be parallel.
+            double hx, hy;
+            post.GetH(c, s, hx, hy, i);
+            REQUIRE(std::abs(hx * (4.e-6 * Pi) - c) < 1e-10);
+            REQUIRE(std::abs(hy * (4.e-6 * Pi) - s) < 1e-10);
+            CMPointVals values;
+            REQUIRE(post.GetPointValues(element.ctr.re, element.ctr.im, i, values));
+            REQUIRE(std::abs(values.mu12.re + 90. * c * s) < 1e-9);
+            const double density = 0.5 * (values.H1.re * values.B1.re + values.H2.re * values.B2.re);
+            REQUIRE(std::abs(density - values.E) < 1.e-10 * (1. + std::abs(density)));
+        }
+        native->setNativeStiffnessCache(true);
+        native->setNativeVolumeBatching(true);
+        const auto before = Clock::now();
+        const auto optimized = b.solve();
+        const auto after = Clock::now();
+        REQUIRE(xfemm_test::compareNodalSolutions(trial, optimized).passed);
+        REQUIRE(native->nativeSolveReport().first.stiffnessEntries == 0);
+        std::cout << "H4 angle=" << angle << " native_s="
+                  << std::chrono::duration<double>(split - start).count()
+                  << " batched_s=" << std::chrono::duration<double>(after - before).count()
+                  << " relative_error=" << error / scale << '\n';
+    }
+    auto nonlinear = makeNonlinearProblem();
+    dynamic_cast<CMMaterialProp &>(*nonlinear->blockproplist[0]).LamType = 1;
+    AnalysisSession unsupported(ModelDefinition(std::move(nonlinear)),
+                                std::make_shared<FSolverAnalysisBackend>());
+    unsupported.setInstancedMesh(makeRing(8));
+    unsupported.setNativeInstanced(true);
+    try {
+        unsupported.synchronize();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &error) {
+        REQUIRE(std::string(error.what()).find("tensor rotation") != std::string::npos);
+    }
+    return true;
 }
 
 bool compareOptimizedAssembly(bool batch, bool cache)
@@ -526,6 +610,7 @@ bool testWarmStartColdRetry()
 int main()
 {
     const std::vector<std::pair<std::string, bool (*)()>> tests = {
+        {"H4-rotated-tensor", testH4TensorRotation},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
         {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},
         {"H2-with-H1", [] { return compareOptimizedAssembly(true, true); }},
