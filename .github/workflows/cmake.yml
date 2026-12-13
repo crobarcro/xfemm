@@ -27,7 +27,7 @@ jobs:
         mesher-backend: [Triangle, Tangle]
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Configure CMake
       # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
@@ -123,6 +123,19 @@ jobs:
         addpath(fullfile(pwd, 'mfemm', 'testing', 'radial_machine'));
         Test_femmsession;
         Test_femmsession_instanced;
+        Test_mexhsolver;
+        Test_radial_machine_sliding_vs_redraw;"
+
+    - name: Install complex PETSc for the MEX build
+      run: sudo apt-get install -y libpetsc-complex-dev libopenmpi-dev pkg-config
+    - name: Build and test the PETSc-enabled MEX interfaces
+      run: >-
+        octave --no-gui --quiet --eval
+        "addpath(fullfile(pwd, 'mfemm'));
+        mfemm_setup('UsePETSc', true);
+        Test_femmsession_petsc;
+        setenv('XFEMM_SOLVER_BACKEND', 'petsc');
+        Test_mexhsolver;
         Test_radial_machine_sliding_vs_redraw;"
 
   python:
@@ -183,3 +196,60 @@ jobs:
           fprintf('START Test_femmsession_instanced\n');
           Test_femmsession_instanced;
           fprintf('PASS Test_femmsession_instanced\n');
+
+  matlab-mex-petsc:
+    name: MATLAB MEX interface with PETSc
+    # Use the same MATLAB release and MEX compiler as the legacy job.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      PETSC_OPTIONS: -ksp_converged_reason
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install complex PETSc and Open MPI
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libpetsc-complex-dev libopenmpi-dev pkg-config
+        pkg-config --modversion PETSc ompi-c
+    - uses: matlab-actions/setup-matlab@v2
+      with:
+        release: R2024b
+    - name: Build all PETSc-enabled MEX gateways
+      id: build_mex
+      timeout-minutes: 15
+      uses: matlab-actions/run-command@v2
+      with:
+        command: >-
+          addpath(fullfile(pwd, 'mfemm'));
+          mfemm_setup('UsePETSc', true, 'ForceMexRecompile', true);
+    - name: Test session backend switching and lifetime
+      if: ${{ !cancelled() && steps.build_mex.outcome == 'success' }}
+      timeout-minutes: 5
+      uses: matlab-actions/run-command@v2
+      with:
+        command: >-
+          addpath(fullfile(pwd, 'mfemm'));
+          mfemm_setup('UsePETSc', true);
+          Test_femmsession_petsc;
+    - name: Test PETSc heat-flow gateway
+      if: ${{ !cancelled() && steps.build_mex.outcome == 'success' }}
+      timeout-minutes: 5
+      env:
+        XFEMM_SOLVER_BACKEND: petsc
+      uses: matlab-actions/run-command@v2
+      with:
+        command: >-
+          addpath(fullfile(pwd, 'mfemm'));
+          mfemm_setup('UsePETSc', true);
+          Test_mexhsolver;
+    - name: Test PETSc sliding versus redraw
+      if: ${{ !cancelled() && steps.build_mex.outcome == 'success' }}
+      timeout-minutes: 6
+      env:
+        XFEMM_SOLVER_BACKEND: petsc
+      uses: matlab-actions/run-command@v2
+      with:
+        command: >-
+          addpath(fullfile(pwd, 'mfemm'));
+          mfemm_setup('UsePETSc', true);
+          Test_radial_machine_sliding_vs_redraw;

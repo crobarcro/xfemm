@@ -143,3 +143,27 @@ backend; use the legacy backend for those.
 Detailed instructions for compiling the Matlab inteface can be found in
 the README file provided in the mfemm directory. The process is fairly well 
 automated.
+
+### PETSc in MATLAB and Octave
+
+On Linux, install the shared complex PETSc development package, Open MPI
+development files and pkg-config. Use `PETSC_DIR` and `PETSC_ARCH` or
+`PKG_CONFIG_PATH` to select matching PETSc and MPI installations. In a fresh
+MATLAB or Octave process, add the `mfemm` directory to the path and run
+
+```matlab
+mfemm_setup('UsePETSc', true)
+setenv('XFEMM_SOLVER_BACKEND', 'petsc')
+```
+
+The PETSc-enabled gateways support both `petsc` and `legacy` at runtime.
+The legacy solver remains the default. Set `PETSC_OPTIONS` before the first
+PETSc solve in the process to configure PETSc. The gateway that initializes
+PETSc stays loaded for the life of that process so other gateways can safely
+use the same PETSc and MPI state.
+
+Call `mfemm_setup('UsePETSc', true)` in subsequent sessions to load this build.
+The default `mfemm_setup()` loads the separate PETSc-free build. Start a new
+process before rebuilding or switching the MEX build. After changing PETSc
+installations, recompile the full set with
+`mfemm_setup('UsePETSc', true, 'ForceMexRecompile', true)`.
