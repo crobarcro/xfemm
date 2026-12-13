@@ -563,6 +563,26 @@ std::shared_ptr<const mesh::LogicalMeshView> AnalysisSession::ensureInstancedVie
     return m_logicalView;
 }
 
+// Rotate both tensors directly from the principal axes. Inverting the
+// rotated matrix via its determinant loses precision at high contrast.
+static CMBlockLabel::PlanarTensor rotatePermeability(const CMMaterialProp &material,
+                                                      double degrees)
+{
+    const double fill = material.LamFill;
+    double x = material.mu_x * fill + (1. - fill);
+    double y = material.mu_y * fill + (1. - fill);
+    if (material.LamType == 1)
+        y = material.mu_x / (fill + material.mu_x * (1. - fill));
+    if (material.LamType == 2)
+        x = material.mu_y / (fill + material.mu_y * (1. - fill));
+    if (!(x > 0. && y > 0.) || !std::isfinite(x) || !std::isfinite(y))
+        throw std::invalid_argument("invalid principal permeability in instanced material");
+    const double radians = degrees * (3.14159265358979323846 / 180.);
+    const double c = std::cos(radians), s = std::sin(radians);
+    return {true, c*c*x + s*s*y, s*s*x + c*c*y, c*s*(x-y),
+            c*c/x + s*s/y, s*s/x + c*c/y, c*s*(1./x - 1./y)};
+}
+
 void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) const
 {
     candidate.labels.clear();
@@ -576,6 +596,20 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
         templateLabelsFor(instance.templateIndex, templateLabels, sourceIndices);
         for (std::size_t j = 0; j < templateLabels.size(); ++j) {
             CMBlockLabel label = templateLabels[j];
+            const auto &material = candidate.materials.at(label.BlockType);
+            if (material.mu_x != material.mu_y || material.LamType == 1 || material.LamType == 2) {
+                const auto &problem = m_model.problem();
+                const auto angle = instance.transform.rotationDegrees;
+                if (!material.BHpoints && material.LamType <= 2 && m_parameters.frequency == 0. &&
+                    problem.problemType == PLANAR && problem.previousSolutionFile.empty()) {
+                    label.tensor = rotatePermeability(material, angle);
+                } else if (std::remainder(angle, 180.) != 0.) {
+                    // With unchanged principal axes, preserve existing nonlinear
+                    // lamination behaviour, including its warm-start fallback.
+                    throw std::invalid_argument(
+                        "instanced tensor rotation requires linear planar magnetostatics");
+                }
+            }
             // A rigid transform rotates directional quantities; a positional
             // MagDirFctn already accounts for the transform.
             if (label.MagDirFctn.empty())

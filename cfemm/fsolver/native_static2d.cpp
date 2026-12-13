@@ -9,7 +9,7 @@
 
    Scope of the native path (Milestone G):
      - planar coordinates;
-     - linear and nonlinear isotropic materials (B-H curve), including the
+     - linear anisotropic and nonlinear isotropic materials (B-H curve), including the
        lamination types handled by Static2D;
      - constant and position-dependent Lua magnetisation directions;
      - prescribed-current circuits, point currents, and line boundary
@@ -837,6 +837,14 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 } else {
                     mu1[e] = 1.0;
                     mu2[e] = 1.0;
+                }
+                // B = (dA/dy, -dA/dx), so the mixed derivative has
+                // the opposite sign to the off-diagonal reluctivity.
+                const auto &tensor = labellist[label].tensor;
+                if (tensor.active) {
+                    mu1[e] = 1. / tensor.nuXX;
+                    mu2[e] = 1. / tensor.nuYY;
+                    v12[e] = -tensor.nuXY;
                 }
                 if (blockproplist[block].BHpoints != 0)
                     linearFlag = false;

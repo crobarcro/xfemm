@@ -2559,8 +2559,15 @@ bool FPProc::GetPointValues(double x, double y, int k, CMPointVals &u)
 		u.mu1.im = 0; u.mu2.im = 0; u.mu12 = 0;
 		if (!bIncremental) {
 			GetMu(u.B1.re, u.B2.re, u.mu1.re, u.mu2.re, k);
-			u.H1 = u.B1 / (Re(u.mu1)*muo);
-			u.H2 = u.B2 / (Re(u.mu2)*muo);
+            const auto &tensor = blocklist[meshelem[k].lbl].tensor;
+            if (tensor.active) {
+                u.mu12 = tensor.xy;
+                u.H1 = (tensor.nuXX * u.B1 + tensor.nuXY * u.B2) / muo;
+                u.H2 = (tensor.nuXY * u.B1 + tensor.nuYY * u.B2) / muo;
+            } else {
+                u.H1 = u.B1 / (Re(u.mu1)*muo);
+                u.H2 = u.B2 / (Re(u.mu2)*muo);
+            }
 		}
 		else {
 			double muinc, murel;
@@ -2631,7 +2638,9 @@ bool FPProc::GetPointValues(double x, double y, int k, CMPointVals &u)
 			else u.Js+=blocklist[lbl].J;
 		}
 		u.c=Re(blocklist[meshelem[k].lbl].o);
-		u.E=blockproplist[meshelem[k].blk].DoEnergy(u.B1.re,u.B2.re);
+		const auto &tensor = blocklist[lbl].tensor;
+        u.E = tensor.active ? 0.5 * tensor.inverseQuadratic(u.B1.re, u.B2.re) / muo
+                            : blockproplist[meshelem[k].blk].DoEnergy(u.B1.re,u.B2.re);
 
         // correct H and energy stored in magnet for second-quadrant
         // representation of a PM.
@@ -2645,7 +2654,8 @@ bool FPProc::GetPointValues(double x, double y, int k, CMPointVals &u)
 
             // in the linear case:
             if (blockproplist[bk].BHpoints==0)
-                u.E = 0.5*muo*(u.mu1.re*u.H1.re*u.H1.re + u.mu2.re*u.H2.re*u.H2.re);
+                u.E = 0.5*muo*(u.mu1.re*u.H1.re*u.H1.re + u.mu2.re*u.H2.re*u.H2.re
+                                + 2.*u.mu12.re*u.H1.re*u.H2.re);
             else
             {
                 u.E = u.E + blockproplist[bk].Nrg
@@ -2906,6 +2916,9 @@ void FPProc::GetNodalB(CComplex *b1, CComplex *b2, femmpostproc::CPostProcMEleme
             {
                 if(Frequency==0)
                 {
+                    if (blocklist[elm.lbl].tensor.active ||
+                        blocklist[meshelem[ConList[k][j]].lbl].tensor.active)
+                        continue;
                     if ((blockproplist[elm.blk].mu_x==
                             blockproplist[meshelem[ConList[k][j]].blk].mu_x) &&
                             (blockproplist[elm.blk].mu_y==
@@ -3961,7 +3974,15 @@ CComplex FPProc::BlockIntegral(const int inttype)
                     {
                         // correct H and energy stored in magnet for second-quadrant
                         // representation of a PM.
-                        if (blockproplist[meshelem[i].blk].H_c!=0)
+                        const auto &tensor = blocklist[meshelem[i].lbl].tensor;
+                        if (tensor.active) {
+                            const auto hc = blockproplist[meshelem[i].blk].H_c *
+                                            exp(I*PI*meshelem[i].magdir/180.);
+                            const double hx = (tensor.nuXX*B1.re + tensor.nuXY*B2.re)/muo - Re(hc);
+                            const double hy = (tensor.nuXY*B1.re + tensor.nuYY*B2.re)/muo - Im(hc);
+                            y = a * 0.5 * muo * tensor.quadratic(hx, hy);
+                        }
+                        else if (blockproplist[meshelem[i].blk].H_c!=0)
                         {
                             int bk=meshelem[i].blk;
 
@@ -4086,7 +4107,9 @@ CComplex FPProc::BlockIntegral(const int inttype)
                     }
                     else
                     {
-                        y=a*blockproplist[meshelem[i].blk].DoCoEnergy(B1.re,B2.re);
+                        const auto &tensor = blocklist[meshelem[i].lbl].tensor;
+                        y = tensor.active ? a * 0.5 * tensor.inverseQuadratic(B1.re, B2.re) / muo
+                                          : a * blockproplist[meshelem[i].blk].DoCoEnergy(B1.re,B2.re);
 
                         // add in "local" stored energy for wound that would be subject to
                         // prox and skin effect for nonzero frequency cases.
@@ -5468,6 +5491,12 @@ void FPProc::GetMagnetization(int n, CComplex &M1, CComplex &M2)
     }
     else GetMu(b1,b2,mu1,mu2,n);
 
+    const auto &tensor = blocklist[meshelem[n].lbl].tensor;
+    if (tensor.active) {
+        M1 = (b1 - tensor.nuXX*b1 - tensor.nuXY*b2)/muo + Re(Hc);
+        M2 = (b2 - tensor.nuXY*b1 - tensor.nuYY*b2)/muo + Im(Hc);
+        return;
+    }
     M1 = b1*(mu1-1)/(mu1*muo) + Re(Hc);
     M2 = b2*(mu2-1)/(mu2*muo) + Im(Hc);
 }
@@ -5510,6 +5539,12 @@ void FPProc::GetMu(CComplex b1, CComplex b2,CComplex &mu1, CComplex &mu2, int i)
 
 void FPProc::GetMu(double b1, double b2, double &mu1, double &mu2, int i)
 {
+    const auto &tensor = blocklist[meshelem[i].lbl].tensor;
+    if (tensor.active) {
+        mu1 = tensor.xx;
+        mu2 = tensor.yy;
+        return;
+    }
     blockproplist[meshelem[i].blk].GetMu(b1,b2,mu1,mu2);
     double aecf=AECF(i);
     mu1/=aecf;
@@ -5521,9 +5556,15 @@ void FPProc::GetH(double b1, double b2, double &h1, double &h2, int k)
     double mu1,mu2;
     CComplex Hc;
 
-    GetMu(b1,b2,mu1,mu2,k);
-    h1 = b1/(mu1*muo);
-    h2 = b2/(mu2*muo);
+    const auto &tensor = blocklist[meshelem[k].lbl].tensor;
+    if (tensor.active) {
+        h1 = (tensor.nuXX*b1 + tensor.nuXY*b2)/muo;
+        h2 = (tensor.nuXY*b1 + tensor.nuYY*b2)/muo;
+    } else {
+        GetMu(b1,b2,mu1,mu2,k);
+        h1 = b1/(mu1*muo);
+        h2 = b2/(mu2*muo);
+    }
     if ((d_ShiftH) && (blockproplist[meshelem[k].blk].H_c!=0))
     {
         Hc = blockproplist[meshelem[k].blk].H_c*
@@ -5536,7 +5577,12 @@ void FPProc::GetH(double b1, double b2, double &h1, double &h2, int k)
 void FPProc::GetH(CComplex b1, CComplex b2, CComplex &h1, CComplex &h2, int k)
 {
     CComplex mu1,mu2;
-
+    const auto &tensor = blocklist[meshelem[k].lbl].tensor;
+    if (tensor.active) {
+        h1 = (tensor.nuXX*b1 + tensor.nuXY*b2)/muo;
+        h2 = (tensor.nuXY*b1 + tensor.nuYY*b2)/muo;
+        return;
+    }
     GetMu(b1,b2,mu1,mu2,k);
     h1 = b1/(mu1*muo);
     h2 = b2/(mu2*muo);

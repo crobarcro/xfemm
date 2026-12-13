@@ -208,8 +208,10 @@ TemplateBuild buildRotationalTemplate(const femm::FemmProblem &problem,
         return fail("a rotational template requires exactly one matched seam pair");
     for (const auto &property : problem.blockproplist) {
         const auto *material = dynamic_cast<const femm::CMMaterialProp *>(property.get());
-        if (material && material->mu_x != material->mu_y)
-            return fail("anisotropic materials are not supported in a rotational template");
+        if (material && material->mu_x != material->mu_y &&
+            (material->BHpoints || material->LamType > 2 || problem.Frequency != 0. ||
+             problem.problemType != femm::PLANAR || !problem.previousSolutionFile.empty()))
+            return fail("anisotropic rotational templates require linear planar magnetostatics");
     }
 
     const auto &match = tile.boundaryMatches.front();

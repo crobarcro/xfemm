@@ -630,6 +630,12 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
                     meshele[i].mu2 = 1;
                 }
 
+                const auto &tensor = labellist[El->lbl].tensor;
+                if (tensor.active) {
+                    El->mu1 = 1. / tensor.nuXX;
+                    El->mu2 = 1. / tensor.nuYY;
+                    El->v12 = -tensor.nuXY;
+                }
                 if (blockproplist[k].BHpoints != 0)
                 {
                     if (bIncremental == MS_LEGACY_FALSE)
