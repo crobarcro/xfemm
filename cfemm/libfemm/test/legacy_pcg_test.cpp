@@ -1,8 +1,77 @@
 #include "linsolve/LegacyLinearSystemBackend.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
+#include <vector>
 
-int main()
+namespace {
+
+bool selectStorage(const char *storage)
+{
+#ifdef _WIN32
+    return _putenv_s("XFEMM_LEGACY_PCG_STORAGE", storage) == 0;
+#else
+    return setenv("XFEMM_LEGACY_PCG_STORAGE", storage, 1) == 0;
+#endif
+}
+
+bool compareStorage()
+{
+    CBigLinProb system;
+    constexpr int n = 127;
+    if (!system.Create(n, 0))
+        return false;
+    system.Precision = 1.e-12;
+    system.Lambda = 1.27;
+    std::vector<double> exact(n), seed(n), reference(n);
+    for (int i = 0; i < n; ++i) {
+        exact[i] = std::sin(0.2 * i);
+        seed[i] = 0.5 * exact[i];
+        if (i + 17 < n)
+            system.Put(-0.5, i + 17, i);
+        if (i + 1 < n)
+            system.Put(-1., i, i + 1);
+        system.Put(4., i, i);
+    }
+    const auto compare = [&](int warm, int limit, bool expected) {
+        system.MultA(exact.data(), system.b);
+        int steps = 0, packedSteps = 0;
+        std::copy(seed.begin(), seed.end(), system.V);
+        if (!selectStorage("linked") || system.PCGSolve(warm, limit, &steps) != expected)
+            return false;
+        std::copy(system.V, system.V + n, reference.begin());
+        std::copy(seed.begin(), seed.end(), system.V);
+        if (!selectStorage("packed") || system.PCGSolve(warm, limit, &packedSteps) != expected ||
+            steps != packedSteps)
+            return false;
+        for (int i = 0; i < n; ++i) {
+            if (!(std::abs(system.V[i] - reference[i]) < 1.e-13) ||
+                (expected && !(std::abs(system.V[i] - exact[i]) < 1.e-10)))
+                return false;
+        }
+        return true;
+    };
+    if (!compare(0, 0, true) || !compare(1, 1, false))
+        return false;
+
+    // Reassemble on the same object, including a new edge and a stored zero.
+    system.Put(7., 12, 12);
+    system.Put(0., 9, 10);
+    system.AddTo(0.75, 3, n - 1);
+    if (!compare(1, 0, true))
+        return false;
+    for (int i = 0; i < n; ++i)
+        for (CEntry *entry = system.M[i]; entry; entry = entry->next)
+            entry->x = -entry->x;
+    return compare(1, 0, true);
+}
+
+} // namespace
+
+
+int checkSeeds()
 {
     femm::LegacyLinearSystemBackend<double> system;
     if (!system.create(1, 0, 1))
@@ -29,4 +98,15 @@ int main()
     // The FEMM weighted-stress mask uses a negative-definite operator.
     system.put(-2., 0, 0, 0);
     return check(-2., 0., 1., 1) && check(-2., 1., 1., 0) ? 0 : 1;
+}
+
+int main()
+{
+    if (!selectStorage("linked") || checkSeeds() || !selectStorage("packed") || checkSeeds())
+        return 1;
+    if (!compareStorage()) {
+        std::cerr << "Legacy PCG storage comparison failed\n";
+        return 1;
+    }
+    return 0;
 }
