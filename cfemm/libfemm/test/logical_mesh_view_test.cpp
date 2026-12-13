@@ -217,6 +217,36 @@ bool compareAgainstMaterialization(const InstancedMesh &instanced)
 }
 
 // G1: global DOFs and welded seams agree with the materialised oracle.
+bool testH5MirrorSides()
+{
+    InstancedMesh mesh;
+    mesh.templates.push_back(makeSquareTemplate());
+    auto &tile = mesh.templates.front().localMesh;
+    tile.edges[0].boundaryMarker = -2;
+    tile.edges[1].boundaryMarker = -3;
+    tile.edges[4].boundaryMarker = -4;
+    mesh.instances.resize(1);
+    auto &placement = mesh.instances.front().transform;
+    placement.reflectY = true;
+    placement.rotationDegrees = 30.;
+    placement.translationYMetres = 3.;
+    double x, y;
+    placement.applyPoint(0., 1., x, y);
+    REQUIRE(std::abs(x - 0.5) < 1e-12);
+    REQUIRE(std::abs(y - (3. - std::sqrt(3.) / 2.)) < 1e-12);
+    REQUIRE(placement.magneticAngle(10.) == 200.);
+    REQUIRE(compareAgainstMaterialization(mesh));
+    std::vector<MaterializationDiagnostic> diagnostics;
+    const auto view = LogicalMeshView::build(mesh, diagnostics);
+    REQUIRE(view.valid());
+    const std::array<std::int32_t, 3> expected{{-4, -3, -2}};
+    REQUIRE(view.elementEdgeMarkers(0) == expected);
+    tile.airGaps.emplace_back();
+    REQUIRE(!LogicalMeshView::build(mesh, diagnostics).valid());
+    REQUIRE(!mesh.materialize().succeeded());
+    return true;
+}
+
 bool testViewMatchesMaterialization()
 {
     REQUIRE(compareAgainstMaterialization(makeRing(45.0, 8)));
@@ -327,36 +357,6 @@ bool testAdjacencyAndOrdering()
     const std::size_t orderedProfile = LogicalMeshView::profile(adjacency, ordering);
     REQUIRE(orderedBandwidth <= naturalBandwidth);
     REQUIRE(orderedProfile <= naturalProfile);
-    return true;
-}
-
-bool testH5MirrorSides()
-{
-    InstancedMesh mesh;
-    mesh.templates.push_back(makeSquareTemplate());
-    auto &tile = mesh.templates.front().localMesh;
-    tile.edges[0].boundaryMarker = -2;
-    tile.edges[1].boundaryMarker = -3;
-    tile.edges[4].boundaryMarker = -4;
-    mesh.instances.resize(1);
-    auto &placement = mesh.instances.front().transform;
-    placement.reflectY = true;
-    placement.rotationDegrees = 30.;
-    placement.translationYMetres = 3.;
-    double x, y;
-    placement.applyPoint(0., 1., x, y);
-    REQUIRE(std::abs(x - 0.5) < 1e-12);
-    REQUIRE(std::abs(y - (3. - std::sqrt(3.) / 2.)) < 1e-12);
-    REQUIRE(placement.magneticAngle(10.) == 200.);
-    REQUIRE(compareAgainstMaterialization(mesh));
-    std::vector<MaterializationDiagnostic> diagnostics;
-    const auto view = LogicalMeshView::build(mesh, diagnostics);
-    REQUIRE(view.valid());
-    const std::array<std::int32_t, 3> expected{{-4, -3, -2}};
-    REQUIRE(view.elementEdgeMarkers(0) == expected);
-    tile.airGaps.emplace_back();
-    REQUIRE(!LogicalMeshView::build(mesh, diagnostics).valid());
-    REQUIRE(!mesh.materialize().succeeded());
     return true;
 }
 

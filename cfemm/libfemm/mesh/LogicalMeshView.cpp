@@ -280,7 +280,16 @@ void LogicalMeshView::elementCoordinates(MeshIndex element, double x[3], double 
 
 std::array<std::int32_t, 3> LogicalMeshView::elementEdgeMarkers(MeshIndex element) const
 {
-    const ElementProvenance provenance = elementProvenance(element);
+    const auto provenance = elementProvenance(element);
+    auto result = localEdgeMarkers(provenance);
+    // (0,1,2) -> (0,2,1) maps side indices to (2,1,0).
+    if (instanceReflected(provenance.instanceIndex))
+        std::swap(result[0], result[2]);
+    return result;
+}
+
+std::array<std::int32_t, 3> LogicalMeshView::localEdgeMarkers(const ElementProvenance &provenance) const
+{
     const auto &local =
         m_templates[provenance.templateIndex].localMesh.elements[provenance.localElement];
     const auto &markers = m_templateEdgeMarkers[provenance.templateIndex];
@@ -289,9 +298,6 @@ std::array<std::int32_t, 3> LogicalMeshView::elementEdgeMarkers(MeshIndex elemen
         const auto found = markers.find(edgeKey(local.nodes[k], local.nodes[(k + 1) % 3]));
         result[k] = found == markers.end() ? 0 : found->second;
     }
-    // (0,1,2) -> (0,2,1) maps side indices to (2,1,0).
-    if (instanceReflected(provenance.instanceIndex))
-        std::swap(result[0], result[2]);
     return result;
 }
 
