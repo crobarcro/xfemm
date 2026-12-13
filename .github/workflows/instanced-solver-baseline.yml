@@ -12,6 +12,10 @@ jobs:
   baseline:
     name: ${{ matrix.scope }} / ${{ matrix.solver }}
     runs-on: ubuntu-24.04
+    container: buildpack-deps:trixie-scm
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -25,9 +29,8 @@ jobs:
       OMP_NUM_THREADS: 1
     steps:
       - uses: actions/checkout@v4
-      - name: Install complex PETSc
-        if: matrix.solver == 'petsc'
-        run: sudo apt-get update && sudo apt-get install -y libpetsc-complex-dev
+      - name: Install native toolchain
+        run: bash .github/scripts/native-toolchain.sh
       - name: Configure and build the benchmark
         shell: bash
         run: |
