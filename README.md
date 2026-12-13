@@ -168,10 +168,13 @@ process before rebuilding or switching the MEX build. After changing PETSc
 installations, recompile the full set with
 `mfemm_setup('UsePETSc', true, 'ForceMexRecompile', true)`.
 
-If MATLAB reports a missing `CURL_OPENSSL_4` version when loading a PETSc
-gateway, the system HDF5 library needs a version of libcurl that MATLAB's
-bundled copy lacks. On Ubuntu 22.04 x86-64, start MATLAB from a shell with
+On Ubuntu 22.04 x86-64, the packaged PETSc uses LP64 BLAS and LAPACK,
+while MATLAB R2024b uses ILP64 MKL. Mixing these can crash MATLAB during
+a solve. PETSc's HDF5 dependency also requires `CURL_OPENSSL_4`, which
+MATLAB's bundled libcurl lacks. For this configuration, start MATLAB
+with the system libraries preloaded for that process only.
 
 ```sh
-LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libcurl.so.4 matlab
+lib=/usr/lib/x86_64-linux-gnu
+LD_PRELOAD="$lib/libblas.so.3:$lib/liblapack.so.3:$lib/libcurl.so.4" matlab
 ```

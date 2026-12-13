@@ -224,9 +224,12 @@ jobs:
         command: >-
           addpath(fullfile(pwd, 'mfemm'));
           mfemm_setup('UsePETSc', true, 'ForceMexRecompile', true);
-    # PETSc loads Ubuntu's HDF5, which needs CURL_OPENSSL_4 from system libcurl.
-    - name: Preload system libcurl for MATLAB runtime tests
-      run: echo "LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libcurl.so.4" >> "$GITHUB_ENV"
+    # Ubuntu PETSc expects LP64 BLAS/LAPACK and its HDF5 needs CURL_OPENSSL_4.
+    # Load these before MATLAB's ILP64 MKL and bundled libcurl.
+    - name: Preload system libraries for MATLAB PETSc tests
+      run: |
+        lib=/usr/lib/x86_64-linux-gnu
+        echo "LD_PRELOAD=$lib/libblas.so.3:$lib/liblapack.so.3:$lib/libcurl.so.4" >> "$GITHUB_ENV"
     - name: Test session backend switching and lifetime
       if: ${{ !cancelled() && steps.build_mex.outcome == 'success' }}
       timeout-minutes: 5
