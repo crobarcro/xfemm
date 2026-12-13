@@ -14,7 +14,9 @@ using one PETSc process and one BLAS thread.
 
 The electrical and balanced cases compare materialised and native solutions
 on the same mesh. The native solver uses template ordering and GAMG.
-The two optimised tests request a PETSc relative tolerance of 1e-12 to resolve near-zero resultant forces.
+The optimised tests request a PETSc relative tolerance of 1e-12 to resolve
+near-zero resultant forces. They allow up to 4,000 Krylov iterations per
+linear solve and report convergence reasons for diagnosis.
 Both public postprocessors must reproduce the phase identity, applied current
 and linkage, and agree on voltage. The independent comparison uses the
 existing G5.8 mesh controls and tolerances, including coil integrals and

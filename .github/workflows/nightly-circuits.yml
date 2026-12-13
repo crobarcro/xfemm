@@ -49,6 +49,7 @@ jobs:
           /usr/bin/time -o resources.txt -f '%e %M' timeout --kill-after=30s 70m \
             ctest --test-dir build --no-tests=error -R "^${target}$" -V 2>&1 | tee circuits.log
           read -r seconds kib < resources.txt
+          echo "Full-ring solve took $seconds s with peak RSS $kib KiB"
           echo "Full-ring solve took $seconds s with peak RSS $kib KiB" >> "$GITHUB_STEP_SUMMARY"
           test "$kib" -lt 5242880
       - uses: actions/upload-artifact@v4

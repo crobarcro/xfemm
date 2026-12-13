@@ -146,7 +146,7 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
             "${radial_machine_tiled_fixture}" --excited --full --template-ordering --multigrid)
         set_tests_properties(circuit_full_electrical circuit_full_balanced PROPERTIES
             TIMEOUT 4200 RUN_SERIAL TRUE LABELS "magnetics;circuit;extended-machine"
-            ENVIRONMENT "XFEMM_SOLVER_BACKEND=petsc;PETSC_OPTIONS=-ksp_rtol 1e-12")
+            ENVIRONMENT "XFEMM_SOLVER_BACKEND=petsc;PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000 -ksp_converged_reason")
     endif()
     add_test(NAME native_machine_g5_6_full_zero_current
         COMMAND native_machine_g5_5_test
