@@ -209,7 +209,9 @@ def test_template_cache_across_native_sessions(tmp_path):
             session.setCircuit("phase", "current", 1)
             assert session.solve()["nativeInstanced"]
             assert session.instancedInfo()["materializationCount"] == 0
-            return session.result()["A"].copy()
+            circuit = session.getcircuitprops("phase")
+            assert abs(circuit[2]) > 1e-12
+            return np.concatenate((session.result()["A"].ravel(), circuit))
 
     expected = solve(None)
     np.testing.assert_allclose(solve(cache), expected)

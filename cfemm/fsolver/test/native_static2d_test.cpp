@@ -1,4 +1,5 @@
 #include "AnalysisSession.h"
+#include "linsolve/backend_factory.h"
 #include "fpproc.h"
 #include <chrono>
 #include "FSolverAnalysisBackend.h"
@@ -154,6 +155,82 @@ std::unique_ptr<FemmProblem> makeNonlinearProblem()
     auto *circuit = dynamic_cast<CMCircuit *>(problem->circproplist[0].get());
     circuit->Amps = 50;
     return problem;
+}
+
+bool testCircuitOptions()
+{
+    auto ring = makeRing(12);
+    ring.templates[0].localMesh.nodes[2].boundaryMarker = 2;
+    // Independent slot followed by a reversed coil, a doubled coil and
+    // an inactive coil. Keep the other slots on the main phase.
+    for (int i = 0; i < 4; ++i) {
+        InstanceRegionOverride change;
+        change.sourceBlockLabel = 0;
+        if (i == 0) change.circuit = 1;
+        else change.currentScale = i == 1 ? -1. : i == 2 ? 2. : 0.;
+        ring.instances[i].regionOverrides.push_back(change);
+    }
+    const auto model = [] {
+        auto problem = makeNonlinearProblem();
+        dynamic_cast<CMMaterialProp &>(*problem->blockproplist[0]).Cduct = 58.;
+        auto slot = std::make_unique<CMCircuit>();
+        slot->CircName = "slot";
+        slot->CircType = 1;
+        problem->circproplist.push_back(std::move(slot));
+        return problem;
+    };
+    auto flat = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession reference(ModelDefinition(model()), flat);
+    reference.setInstancedMesh(ring);
+    for (bool reflected : {false, true}) {
+        auto placed = ring;
+        if (reflected)
+            for (auto &instance : placed.instances) {
+                instance.transform.reflectY = true;
+                instance.transform.rotationDegrees *= -1.;
+            }
+        for (int mode = 0; mode <= 4; ++mode) {
+            if (mode == 4 && default_backend_kind() != BackendKind::Petsc) continue;
+            auto solver = std::make_shared<FSolverAnalysisBackend>();
+            solver->setNativeStiffnessCache(mode == 1 || mode >= 3);
+            solver->setNativeVolumeBatching(mode >= 2);
+            solver->setTemplateOrdering(mode >= 3);
+            solver->setNativeMultigrid(mode == 4);
+            AnalysisSession session(ModelDefinition(model()), solver);
+            session.setInstancedMesh(placed);
+            session.setNativeInstanced(true);
+            session.setNativeWarmStart(true);
+            bool first = true;
+            for (double drive : {0., 7., -3.}) {
+                for (auto *s : {&reference, &session}) {
+                    s->setCircuitCurrent(s->model().circuit("slot"), drive);
+                    s->solve();
+                }
+                FPProc expected, actual;
+                REQUIRE(expected.OpenDocument(reference.model().problem(), flat->solvedSolver(),
+                                              flat->solvedSystem()));
+                REQUIRE(actual.OpenNativeDocument(session.model().problem(), *solver));
+                REQUIRE(actual.circproplist.size() == 2);
+                REQUIRE(actual.blocklist.at(0).InCircuit == 1);
+                REQUIRE(actual.blocklist.at(1).Turns == -1);
+                REQUIRE(actual.blocklist.at(2).Turns == 2);
+                REQUIRE(actual.blocklist.at(3).Turns == 0);
+                for (int k = 0; k < 2; ++k) {
+                    REQUIRE(actual.circproplist[k].Amps == (k ? drive : 50.));
+                    const auto flux = expected.GetFluxLinkage(k);
+                    REQUIRE(abs(flux) > 1.e-12);
+                    REQUIRE(abs(actual.GetFluxLinkage(k) - flux) < 1.e-6 * abs(flux));
+                    if (k == 0) REQUIRE(abs(expected.GetVoltageDrop(k)) > 1.e-12);
+                    REQUIRE(abs(actual.GetVoltageDrop(k) - expected.GetVoltageDrop(k)) < 1.e-12);
+                }
+                REQUIRE(solver->nativeSolveReport().first.seedUsed == !first);
+                REQUIRE(session.materializationCount() == 0);
+                REQUIRE(session.viewGenerationCount() == 1);
+                first = false;
+            }
+        }
+    }
+    return true;
 }
 
 bool testH5Reflection()
@@ -670,6 +747,7 @@ bool testWarmStartColdRetry()
 int main()
 {
     const std::vector<std::pair<std::string, bool (*)()>> tests = {
+        {"circuit-options", testCircuitOptions},
         {"H5-reflection", testH5Reflection},
         {"H4-rotated-tensor", testH4TensorRotation},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
