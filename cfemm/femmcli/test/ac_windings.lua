@@ -1,0 +1,27 @@
+-- Two wound regions with unit area and depth. Compute the signed
+-- linkage independently and check the resistive and induced phasors.
+open("ac_source.fem")
+mi_probdef(50, "meters", "planar", 1e-9, 1, 30)
+mi_modifymaterial("Air", 5, 58)
+mi_modifycircprop("a", 1, 2)
+mi_addcircprop("sense", 0, 1)
+mi_selectlabel(2.5, 0.5)
+mi_setblockprop("Air", 0, 0.2, "sense", 0, 0, -100)
+mi_clearselected()
+mi_saveas("ac_windings_solved.fem")
+mi_analyze()
+mi_loadsolution()
+function check_winding(name, x, turns, drive)
+    mo_clearblock()
+    mo_selectblock(x, 0.5)
+    local expected = turns * mo_blockintegral(1) / mo_blockintegral(5)
+    local amps, volts, linkage = mo_getcircuitproperties(name)
+    print(name, expected, amps, volts, linkage)
+    assert(amps == drive and abs(expected) > 1e-12)
+    assert(abs(linkage - expected) < 1e-6 * abs(expected))
+    local emf = drive * turns * turns / 58e6 + Complex(0, 100 * 3.141592653589793) * expected
+    assert(abs(volts - emf) < 1e-6 * abs(emf))
+end
+check_winding("a", 0.5, 100, 2)
+check_winding("sense", 2.5, -100, 0)
+write("SUCCESS\n")

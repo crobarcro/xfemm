@@ -100,3 +100,8 @@ test_lua(femmcli_hpproc LABELS "heatflow;postprocessor")
 test_lua_setup(femmcli_hpproc "femmcli_hpproc.feh")
 
 # vi:expandtab:tabstop=4 shiftwidth=4:
+
+# Reuse the two-coil geometry, with a private output name for this solve.
+configure_file("${CMAKE_CURRENT_LIST_DIR}/../../../python/tests/data/series_circuit.fem"
+    "${CMAKE_CURRENT_BINARY_DIR}/ac_source.fem" COPYONLY)
+test_lua(ac_windings LABELS "magnetics;circuit")
