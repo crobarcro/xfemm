@@ -292,6 +292,12 @@ private:
         isNumber(*problem, "frequency", m_model.frequency);
         isNumber(*problem, "precision", m_model.precision);
         isNumber(*problem, "minAngle", m_model.minAngle);
+        if (problem->find("nativeInstanced") && !isBool(*problem, "nativeInstanced", m_model.nativeInstanced))
+            fail(TiledDiagnosticCategory::FileFormatError, {}, "problem.nativeInstanced",
+                 "problem.nativeInstanced must be a boolean");
+        if (problem->find("nativeWarmStart") && !isBool(*problem, "nativeWarmStart", m_model.nativeWarmStart))
+            fail(TiledDiagnosticCategory::FileFormatError, {}, "problem.nativeWarmStart",
+                 "problem.nativeWarmStart must be a boolean");
     }
 
     void loadPointProps(const Value *array)
@@ -812,6 +818,10 @@ std::string saveTiledModelJson(const TiledModel &model)
     problem.set("frequency", Value::number(model.frequency));
     problem.set("precision", Value::number(model.precision));
     problem.set("minAngle", Value::number(model.minAngle));
+    if (model.nativeInstanced)
+        problem.set("nativeInstanced", Value::boolean(true));
+    if (model.nativeWarmStart)
+        problem.set("nativeWarmStart", Value::boolean(true));
     root.set("problem", std::move(problem));
 
     Value pointProps = Value::array();
