@@ -50,6 +50,7 @@ struct Options {
     std::string tiled;
     std::string redraw;
     int repeats = 1;
+    bool multigrid = false;
     bool templateOrdering = false;
     int instanceDivisor = 1;
     double innerAngle = 0.0;
@@ -218,6 +219,7 @@ Report runTiled(const Options &options, const std::string &method)
     owned->pathName.clear();
 
     auto solver = std::make_shared<FSolverAnalysisBackend>();
+    solver->setNativeMultigrid(options.multigrid);
     solver->setTemplateOrdering(options.templateOrdering);
     AnalysisSession session(ModelDefinition(std::move(owned)), solver);
     session.setInstancedMesh(std::move(meshed.instanced));
@@ -318,7 +320,7 @@ void printUsage(const char *program)
 {
     std::cout << "usage: " << program
               << " [--method conventional|materialized|native|all]"
-                 " [--template-ordering] [--tiled FILE] [--redraw FILE] [--repeats N]"
+                 " [--template-ordering] [--multigrid] [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER]\n";
 }
 
@@ -347,6 +349,8 @@ int main(int argc, char **argv)
             options.repeats = std::stoi(next("--repeats"));
         else if (argument == "--instance-divisor")
             options.instanceDivisor = std::stoi(next("--instance-divisor"));
+        else if (argument == "--multigrid")
+            options.multigrid = true;
         else if (argument == "--template-ordering")
             options.templateOrdering = true;
         else if (argument == "--position") {
@@ -362,8 +366,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (options.templateOrdering && options.method != "native") {
-        std::cerr << "--template-ordering requires --method native\n";
+    if ((options.templateOrdering || options.multigrid) && options.method != "native") {
+        std::cerr << "--template-ordering and --multigrid require --method native\n";
         return 2;
     }
     if (options.repeats < 1)

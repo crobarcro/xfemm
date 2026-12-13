@@ -73,6 +73,8 @@ public:
     const femm::LinearSystemBackend<double> &nativeSystem() const;
     bool hasNativeSessionResult() const { return m_hasNativeSessionResult; }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
+    /** Opt into PETSc GAMG for native solves. Explicit PETSc options win. */
+    void setNativeMultigrid(bool enabled) { m_nativeMultigrid = enabled; }
     /** Choose the native session ordering before the first synchronization. */
     void setTemplateOrdering(bool enabled);
     /** System bandwidth of the last native setup. */
@@ -132,6 +134,7 @@ private:
     std::map<std::string, std::pair<double, double>> m_nativeAirGapPositions;
     /** Cuthill-McKee ordering (old -> new) cached with the native view. */
     std::vector<std::size_t> m_nativeOrdering;
+    bool m_nativeMultigrid = false;
     bool m_templateOrdering = false;
     int m_nativeBandwidth = 0;
     std::size_t m_nativeOrderingBuilds = 0;

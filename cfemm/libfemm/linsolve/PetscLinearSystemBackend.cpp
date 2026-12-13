@@ -96,6 +96,7 @@ struct PetscImpl
 
     int n = 0;
     double precision = 1e-8;
+    bool reusableMultigrid = false;
     bool assembled = false;
     bool auxTouched = false;
 };
@@ -172,6 +173,15 @@ ScalarType PetscLinearSystemBackend<Scalar>::scalar_type() const
 }
 
 template <typename Scalar>
+bool PetscLinearSystemBackend<Scalar>::enableReusableMultigrid()
+{
+    if (m_impl->ksp || !std::is_same<Scalar, double>::value)
+        return false;
+    m_impl->reusableMultigrid = true;
+    return true;
+}
+
+template <typename Scalar>
 bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
                                               int /*node_count*/)
 {
@@ -217,13 +227,24 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
     // Real problems are symmetric positive definite (CG + ILU; Jacobi is too
     // weak for large machines with high permeability contrast); harmonic
     // problems are complex-symmetric non-Hermitian (BiCGStab + ILU).
-    KSPSetFromOptions(impl.ksp);
+    // Build aggregates for the assembled graph, including welded seams,
+    // periodic constraints and the two sides of the moving air gap. The
+    // native solver owns a fresh system per attempt, so no interpolation
+    // survives a change of position, topology, ordering or a cold retry.
+    if (impl.reusableMultigrid) {
+        PC pc;
+        if (KSPGetPC(impl.ksp, &pc) || PCSetType(pc, PCGAMG) ||
+            PCGAMGSetReuseInterpolation(pc, PETSC_TRUE))
+            return false;
+    }
+    if (KSPSetFromOptions(impl.ksp))
+        return false;
     PetscBool hasKsp = PETSC_FALSE, hasPc = PETSC_FALSE;
     PetscOptionsHasName(nullptr, nullptr, "-ksp_type", &hasKsp);
     PetscOptionsHasName(nullptr, nullptr, "-pc_type", &hasPc);
     if (!hasKsp)
         KSPSetType(impl.ksp, std::is_same<Scalar, double>::value ? KSPCG : KSPBCGS);
-    if (!hasPc)
+    if (!hasPc && !impl.reusableMultigrid)
     {
         PC pc;
         KSPGetPC(impl.ksp, &pc);
@@ -497,8 +518,8 @@ SolveReport PetscLinearSystemBackend<Scalar>::solve(const SolveOptions &options)
     KSPSetFromOptions(impl.ksp);
     KSPSetTolerances(impl.ksp, rtol, curAtol, curDtol, maxits);
 
-    // The matrix values change between nonlinear iterations, so force the
-    // preconditioner/factorization to be rebuilt for this solve.
+    // Refresh numeric factors and Galerkin coarse matrices as permeability
+    // changes. GAMG may retain interpolation, never the entire stale PC.
     KSPSetReusePreconditioner(impl.ksp, PETSC_FALSE);
 
     const PetscErrorCode ierr = KSPSolve(impl.ksp, impl.rhs, impl.sol);

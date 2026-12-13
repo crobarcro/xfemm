@@ -436,6 +436,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto system = create_backend<double>(kind);
     if (!system)
         return false;
+    if (m_nativeMultigrid && !system->enableReusableMultigrid())
+        throw std::invalid_argument("native multigrid requires the PETSc backend");
     system->set_precision(m_solver->Precision);
     if (!system->create(m_solver->NumNodes, bandwidth))
         return false;
