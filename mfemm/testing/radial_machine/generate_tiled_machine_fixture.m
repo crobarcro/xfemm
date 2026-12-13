@@ -35,34 +35,26 @@ function generate_tiled_machine_fixture (rnfoundryRoot, outputFile)
     assert (strcmp (seamName, stator.BoundaryProps(1).Name), ...
             'tiles disagree on the seam boundary name');
 
-    [materials, ~] = merge_materials ({rotor, stator});
-    [boundaries, ~] = merge_boundaries ({rotor, stator});
-    [circuits, ~] = merge_circuits ({rotor, stator});
-
-    model = struct ();
-    model.xfemm = struct ('format', 'tiled-magnetic', 'version', 1);
-    model.problem = struct ('type', 'planar', 'coords', 'cartesian', ...
-                            'units', 'meters', 'depth', design.ls, ...
-                            'frequency', 0, 'precision', 1e-8, 'minAngle', 30);
-    model.pointProps = {};
-    model.boundaries = boundaries;
-    model.materials = materials;
-    model.circuits = circuits;
-
     gapName = rotor.BoundaryProps(2).Name;
     assert (strcmp (gapName, stator.BoundaryProps(2).Name), ...
             'tiles disagree on the air-gap boundary name');
-    rotorTile = tile_from_problem (rotor, 'rotor', 6, seamName, gapName);
-    statorTile = tile_from_problem (stator, 'stator', 36, seamName, gapName);
-    model.tiles = {rotorTile, statorTile};
+    rotorTile = struct ('problem', rotor, 'name', 'rotor', 'count', 6, ...
+                        'seamBoundary', seamName, 'airGapBoundary', gapName);
+    statorTile = struct ('problem', stator, 'name', 'stator', 'count', 36, ...
+                         'seamBoundary', seamName, 'airGapBoundary', gapName);
 
     gapInner = design.Rmo + design.g/3;
     gapOuter = design.Rmo + 2*design.g/3;
     coupling = struct ('inner', 'rotor', 'outer', 'stator', 'boundary', gapName, ...
                        'center', [0, 0], 'innerRadius', gapInner, ...
                        'outerRadius', gapOuter);
-    model.couplings = {coupling};
-    model.overrides = stator_phase_overrides (design);
+    if exist ('tiledwindingoverrides_RADIAL_SLOTTED', 'file')
+        overrides = tiledwindingoverrides_RADIAL_SLOTTED (design);
+    else
+        % The pinned RNFoundry fixture revision predates this helper.
+        overrides = stator_phase_overrides (design);
+    end
+    model = tiledmodel_mfemm ({rotorTile, statorTile}, {coupling}, overrides);
 
     text = jsonencode (model);
     fid = fopen (outputFile, 'w');
@@ -390,198 +382,6 @@ function overrides = stator_phase_overrides (design)
         overrides{end+1} = struct ('tile', 'stator', ...
                                    'label', sprintf ('coil%d', layer), ...
                                    'circuit', {circuit}, 'turnScale', turnScale);
-    end
-end
-
-
-function tile = tile_from_problem (problem, name, count, seamName, gapName)
-    tile = struct ();
-    tile.name = name;
-    geometry = struct ();
-    geometry.nodes = nodes_json (problem);
-    geometry.segments = segments_json (problem);
-    geometry.arcs = arcs_json (problem);
-    geometry.labels = labels_json (problem);
-    tile.geometry = geometry;
-    tile.repeat = struct ('kind', 'rotation', 'center', [0, 0], ...
-                          'count', count, 'closure', 'closed');
-    tile.seamBoundary = seamName;
-    tile.airGapBoundary = gapName;
-end
-
-
-function out = nodes_json (problem)
-    out = {};
-    for k = 1:numel (problem.Nodes)
-        node = problem.Nodes(k);
-        out{end + 1} = struct ('x', node.Coords(1), 'y', node.Coords(2), ...
-                               'group', node.InGroup); %#ok<AGROW>
-    end
-end
-
-
-function out = segments_json (problem)
-    out = {};
-    for k = 1:numel (problem.Segments)
-        segment = problem.Segments(k);
-        entry = struct ('n0', segment.n0, 'n1', segment.n1, ...
-                        'maxSideLength', segment.MaxSideLength, ...
-                        'hidden', double (segment.Hidden), 'group', segment.InGroup);
-        if isfield (segment, 'BoundaryMarker') && ischar (segment.BoundaryMarker) ...
-                && ~isempty (segment.BoundaryMarker)
-            entry.boundary = segment.BoundaryMarker;
-        end
-        out{end + 1} = entry; %#ok<AGROW>
-    end
-end
-
-
-function out = arcs_json (problem)
-    out = {};
-    for k = 1:numel (problem.ArcSegments)
-        arc = problem.ArcSegments(k);
-        entry = struct ('n0', arc.n0, 'n1', arc.n1, 'arcLength', arc.ArcLength, ...
-                        'maxSegDegrees', arc.MaxSegDegrees, ...
-                        'hidden', double (arc.Hidden), 'group', arc.InGroup);
-        if isfield (arc, 'BoundaryMarker') && ischar (arc.BoundaryMarker) ...
-                && ~isempty (arc.BoundaryMarker)
-            entry.boundary = arc.BoundaryMarker;
-        end
-        out{end + 1} = entry; %#ok<AGROW>
-    end
-end
-
-
-function out = labels_json (problem)
-    out = {};
-    coilCount = 0;
-    for k = 1:numel (problem.BlockLabels)
-        label = problem.BlockLabels(k);
-        if isfield (label, 'InCircuit') && ischar (label.InCircuit) ...
-                && ~isempty (label.InCircuit)
-            coilCount = coilCount + 1;
-            labelName = sprintf ('coil%d', coilCount);
-        else
-            labelName = sprintf ('label%d', k);
-        end
-        entry = struct ('name', labelName, ...
-                        'x', label.Coords(1), 'y', label.Coords(2), ...
-                        'turns', label.Turns, 'maxArea', label.MaxArea, ...
-                        'group', label.InGroup);
-        if isfield (label, 'BlockType') && ischar (label.BlockType) ...
-                && ~isempty (label.BlockType)
-            entry.material = label.BlockType;
-        end
-        if isfield (label, 'InCircuit') && ischar (label.InCircuit) ...
-                && ~isempty (label.InCircuit)
-            entry.circuit = label.InCircuit;
-        end
-        if isfield (label, 'MagDir') && ~isempty (label.MagDir) && ~isnan (label.MagDir)
-            entry.magDir = label.MagDir;
-        end
-        if isfield (label, 'MagDirFctn') && ischar (label.MagDirFctn) ...
-                && ~isempty (label.MagDirFctn)
-            entry.magDirFctn = label.MagDirFctn;
-        end
-        out{end + 1} = entry; %#ok<AGROW>
-    end
-end
-
-
-function [merged, mapping] = merge_materials (problems)
-    merged = {};
-    mapping = cell (1, numel (problems));
-    for p = 1:numel (problems)
-        mapping{p} = containers.Map ();
-        for k = 1:numel (problems{p}.Materials)
-            prop = problems{p}.Materials(k);
-            existing = find (cellfun (@(m) strcmp (m.name, prop.Name), merged));
-            if isempty (existing)
-                merged{end + 1} = material_json (prop); %#ok<AGROW>
-                existing = numel (merged);
-            end
-            mapping{p}(prop.Name) = existing;
-        end
-    end
-end
-
-
-function entry = material_json (prop)
-    entry = struct ('name', prop.Name, 'muX', prop.Mu_x, 'muY', prop.Mu_y, ...
-                    'Hc', prop.H_c, 'sigma', prop.Sigma, 'lamD', prop.d_lam, ...
-                    'phiH', prop.Phi_h, 'phiHx', prop.Phi_hx, 'phiHy', prop.Phi_hy, ...
-                    'lamType', prop.LamType, 'lamFill', prop.LamFill, ...
-                    'strands', prop.NStrands, 'wireD', prop.WireD);
-    if prop.J_re ~= 0 || prop.J_im ~= 0
-        entry.J = [prop.J_re, prop.J_im];
-    end
-    if ~isempty (prop.BHPoints)
-        bh = cell (1, size (prop.BHPoints, 1));
-        for r = 1:size (prop.BHPoints, 1)
-            bh{r} = prop.BHPoints(r, :);
-        end
-        entry.bh = bh;
-    end
-end
-
-
-function [merged, mapping] = merge_boundaries (problems)
-    merged = {};
-    mapping = cell (1, numel (problems));
-    for p = 1:numel (problems)
-        mapping{p} = containers.Map ();
-        for k = 1:numel (problems{p}.BoundaryProps)
-            prop = problems{p}.BoundaryProps(k);
-            existing = find (cellfun (@(b) strcmp (b.name, prop.Name), merged));
-            if isempty (existing)
-                merged{end + 1} = boundary_json (prop); %#ok<AGROW>
-                existing = numel (merged);
-            end
-            mapping{p}(prop.Name) = existing;
-        end
-    end
-end
-
-
-function entry = boundary_json (prop)
-    entry = struct ('name', prop.Name, 'type', bdrytype (prop.BdryType), ...
-                    'format', prop.BdryType, 'A0', prop.A0, 'A1', prop.A1, ...
-                    'A2', prop.A2, 'phi', prop.Phi, 'mu', prop.Mu_ssd, ...
-                    'sigma', prop.Sigma_ssd, ...
-                    'c0', [prop.c0, prop.c0i], 'c1', [prop.c1, prop.c1i], ...
-                    'innerAngle', prop.InnerAngle, 'outerAngle', prop.OuterAngle);
-end
-
-
-function [merged, mapping] = merge_circuits (problems)
-    merged = {};
-    mapping = cell (1, numel (problems));
-    for p = 1:numel (problems)
-        mapping{p} = containers.Map ();
-        for k = 1:numel (problems{p}.Circuits)
-            prop = problems{p}.Circuits(k);
-            existing = find (cellfun (@(c) strcmp (c.name, prop.Name), merged));
-            if isempty (existing)
-                merged{end + 1} = struct ('name', prop.Name, 'type', prop.CircType, ...
-                                          'amps', [prop.TotalAmps_re, prop.TotalAmps_im]); %#ok<AGROW>
-                existing = numel (merged);
-            end
-            mapping{p}(prop.Name) = existing;
-        end
-    end
-end
-
-
-function name = bdrytype (format)
-    switch format
-        case 0, name = 'dirichlet';
-        case 1, name = 'smallskin';
-        case 2, name = 'mixed';
-        case 4, name = 'periodic';
-        case 5, name = 'antiperiodic';
-        case 6, name = 'age';
-        case 7, name = 'age-antiperiodic';
-        otherwise, name = 'dirichlet';
     end
 end
 

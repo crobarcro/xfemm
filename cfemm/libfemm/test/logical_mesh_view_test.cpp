@@ -3,6 +3,8 @@
 #include "mesh/SolverMeshValidator.h"
 
 #include <algorithm>
+#include <chrono>
+#include <map>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -357,6 +359,53 @@ bool testAdjacencyAndOrdering()
     const std::size_t orderedProfile = LogicalMeshView::profile(adjacency, ordering);
     REQUIRE(orderedBandwidth <= naturalBandwidth);
     REQUIRE(orderedProfile <= naturalProfile);
+
+    std::size_t band = 0;
+    auto repeated = view.templateOrdering(band);
+    REQUIRE(repeated == view.templateOrdering(band));
+    REQUIRE(band == LogicalMeshView::bandwidth(adjacency, repeated));
+    std::sort(repeated.begin(), repeated.end());
+    REQUIRE(repeated == natural);
+    return true;
+}
+
+bool testTemplateSides()
+{
+    InstancedMesh mesh;
+    mesh.templates.push_back(makeBlockTemplate(32, 32));
+    auto &local = mesh.templates.front().localMesh;
+    local.edges.front().boundaryMarker = -4;
+    local.edges.back().boundaryMarker = 7;
+    std::map<std::pair<MeshIndex, MeshIndex>, std::int32_t> edges;
+    for (const auto &edge : local.edges)
+        edges.emplace(std::minmax(edge.first, edge.second), edge.boundaryMarker);
+    for (int i = 0; i < 64; ++i) {
+        MeshInstance instance;
+        instance.transform.translationXMetres = 2. * i;
+        mesh.instances.push_back(instance);
+    }
+    std::vector<MaterializationDiagnostic> diagnostics;
+    const auto view = LogicalMeshView::build(mesh, diagnostics);
+    REQUIRE(view.valid());
+    using Clock = std::chrono::steady_clock;
+    std::vector<std::array<std::int32_t, 3>> expected(view.elementCount());
+    auto actual = expected;
+    const auto start = Clock::now();
+    for (MeshIndex e = 0; e < view.elementCount(); ++e) {
+        const auto &nodes = local.elements[view.elementProvenance(e).localElement].nodes;
+        for (int k = 0; k < 3; ++k) {
+            auto it = edges.find(std::minmax(nodes[k], nodes[(k + 1) % 3]));
+            if (it != edges.end())
+                expected[e][k] = it->second;
+        }
+    }
+    const auto split = Clock::now();
+    for (MeshIndex e = 0; e < view.elementCount(); ++e)
+        actual[e] = view.elementEdgeMarkers(e);
+    const auto end = Clock::now();
+    REQUIRE(actual == expected);
+    std::cout << "side lookup map_s=" << std::chrono::duration<double>(split - start).count()
+              << " table_s=" << std::chrono::duration<double>(end - split).count() << '\n';
     return true;
 }
 
@@ -403,6 +452,7 @@ int main()
         {"periodic-and-age-view", testPeriodicAndAgeView},
         {"H5-mirror-sides", testH5MirrorSides},
         {"adjacency-and-ordering", testAdjacencyAndOrdering},
+        {"template-sides", testTemplateSides},
         {"memory-scaling", testMemoryScaling},
     };
     bool success = true;
