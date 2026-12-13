@@ -140,12 +140,16 @@ backend; use the legacy backend for those.
 
 ### Legacy real PCG storage
 
-Set `XFEMM_LEGACY_PCG_STORAGE=packed` to copy each assembled real matrix
-into contiguous rows for the PCG products and SSOR sweeps. This can improve
-locality on large meshes. Each solve pays for a fresh copy and temporarily
-holds both representations. Assembly, complex solves and PETSc linear systems
-are unchanged. Leave the variable unset or set it to `linked` to use the
-original linked lists as a reference.
+Real legacy PCG uses packed rows by default. The initial residual check
+uses the assembled linked lists, so a zero load or an already converged
+starting guess avoids copying the matrix. When iterations are needed,
+each solve builds a fresh contiguous copy for matrix products and SSOR.
+Both representations occupy memory during iteration.
+
+Set `XFEMM_LEGACY_PCG_STORAGE=linked` to keep only the original linked
+lists for memory-constrained runs or reference comparisons. Set it to
+`packed` or leave it unset for the default. Complex solvers, PETSc linear
+systems and node ordering are unchanged.
 
 ## Compiling Matlab Interface
 

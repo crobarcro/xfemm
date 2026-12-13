@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -11,10 +12,39 @@ namespace {
 bool selectStorage(const char *storage)
 {
 #ifdef _WIN32
-    return _putenv_s("XFEMM_LEGACY_PCG_STORAGE", storage) == 0;
+    return _putenv_s("XFEMM_LEGACY_PCG_STORAGE", storage ? storage : "") == 0;
 #else
+    if (!storage)
+        return unsetenv("XFEMM_LEGACY_PCG_STORAGE") == 0;
     return setenv("XFEMM_LEGACY_PCG_STORAGE", storage, 1) == 0;
 #endif
+}
+
+bool checkPacking()
+{
+    CBigLinProb system;
+    if (!system.Create(2, 0))
+        return false;
+    system.Precision = 1.e-12;
+    system.Put(2., 0, 0);
+    system.Put(-1., 0, 1);
+    system.Put(2., 1, 1);
+    const char *modes[] = {nullptr, "packed", "linked"};
+    for (const char *mode : modes) {
+        if (!selectStorage(mode))
+            return false;
+        const bool expectPacked = !mode || std::string(mode) == "packed";
+        system.b[0] = system.b[1] = 1.;
+        if (!system.PCGSolve(0) || system.usedPackedRows() != expectPacked)
+            return false;
+        system.V[0] = system.V[1] = 1.;
+        if (!system.PCGSolve(1) || system.usedPackedRows())
+            return false;
+        system.b[0] = system.b[1] = 0.;
+        if (!system.PCGSolve(1) || system.usedPackedRows())
+            return false;
+    }
+    return true;
 }
 
 bool compareStorage()
@@ -104,7 +134,7 @@ int main()
 {
     if (!selectStorage("linked") || checkSeeds() || !selectStorage("packed") || checkSeeds())
         return 1;
-    if (!compareStorage()) {
+    if (!checkPacking() || !compareStorage()) {
         std::cerr << "Legacy PCG storage comparison failed\n";
         return 1;
     }

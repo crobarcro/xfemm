@@ -305,6 +305,7 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
     double res,res_o,res_new;
     double er,del,rho,pAp;
 
+    m_usedPackedRows = false;
     if (iterations)
         *iterations = 0;
 
@@ -320,26 +321,8 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
 //	TheView->m_prog1.SetPos(0);
     printf("Conjugate Gradient Solver\n");
 
-    const char *storage = std::getenv("XFEMM_LEGACY_PCG_STORAGE");
-    const bool packed = storage && std::strcmp(storage, "packed") == 0;
-    PackedRows rows;
-    if (packed)
-        rows.pack(M, n);
-    const auto multiply = [&](double *x, double *y) {
-        if (packed)
-            rows.multiply(x, y);
-        else
-            MultA(x, y);
-    };
-    const auto precondition = [&](const double *x, double *y) {
-        if (packed)
-            rows.ssor(x, y, Lambda);
-        else
-            MultPC(x, y);
-    };
-
     // residual with V=0
-    precondition(b,Z);
+    MultPC(b,Z);
     res_o=Dot(Z,b);
     // A homogeneous system has the zero solution regardless of the seed.
     if (res_o == 0 && std::all_of(b, b + n, [](double value) { return value == 0.; }))
@@ -355,11 +338,11 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
         std::fill(V, V + n, 0.);
 
     // form residual;
-    multiply(V,R);
+    MultA(V,R);
     for(i=0; i<n; i++) R[i]=b[i]-R[i];
 
     // form initial search direction;
-    precondition(R,Z);
+    MultPC(R,Z);
     for(i=0; i<n; i++) P[i]=Z[i];
     res=Dot(Z,R);
     er = std::sqrt(res / res_o);
@@ -367,6 +350,15 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
         return false;
     if (er <= Precision)
         return true;
+
+    // Initial residual checks use the assembled lists. A zero RHS or an
+    // already converged warm start needs no second copy of the matrix.
+    const char *storage = std::getenv("XFEMM_LEGACY_PCG_STORAGE");
+    PackedRows rows;
+    if (!storage || std::strcmp(storage, "linked") != 0) {
+        rows.pack(M, n);
+        m_usedPackedRows = true;
+    }
 
     // Conjugate gradients converge in at most n steps in exact arithmetic,
     // so n is a ceiling that never rejects a solve the theory says should
@@ -379,7 +371,10 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
     do
     {
         // step i)
-        multiply(P,U);
+        if (m_usedPackedRows)
+            rows.multiply(P, U);
+        else
+            MultA(P, U);
         pAp=Dot(P,U);
         if (!std::isfinite(pAp) || pAp == 0)
             return false;
@@ -398,7 +393,10 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
             ++*iterations;
 
         // step iv)
-        precondition(R,Z);
+        if (m_usedPackedRows)
+            rows.ssor(R, Z, Lambda);
+        else
+            MultPC(R, Z);
         res_new=Dot(Z,R);
         rho=res_new/res;
         res=res_new;
