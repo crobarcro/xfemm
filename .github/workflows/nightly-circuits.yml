@@ -1,0 +1,62 @@
+name: Full-ring circuits
+
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [master]
+    paths:
+      - '.github/workflows/nightly-circuits.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-ring-circuits-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: Full ring (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        suite: [independent, electrical, balanced]
+    env:
+      XFEMM_SOLVER_BACKEND: petsc
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build full-ring comparison
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpetsc-complex-dev time
+          cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=mpicxx -DXFEMM_USE_PETSc=ON -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+          cmake --build build --target native_machine_g5_5_test -j2
+      - name: Check circuits and measure resource use
+        run: |
+          case "${{ matrix.suite }}" in
+            electrical) target=circuit_full_electrical ;;
+            balanced) target=circuit_full_balanced ;;
+            independent) target=native_machine_g5_8_independent_full ;;
+          esac
+          set -o pipefail
+          /usr/bin/time -o resources.txt -f '%e %M' timeout --kill-after=30s 70m \
+            ctest --test-dir build --no-tests=error -R "^${target}$" -V 2>&1 | tee circuits.log
+          read -r seconds kib < resources.txt
+          echo "Full-ring solve took $seconds s with peak RSS $kib KiB"
+          echo "Full-ring solve took $seconds s with peak RSS $kib KiB" >> "$GITHUB_STEP_SUMMARY"
+          test "$kib" -lt 5242880
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-ring-${{ matrix.suite }}
+          path: |
+            circuits.log
+            resources.txt
+          retention-days: 14

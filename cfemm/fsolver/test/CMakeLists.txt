@@ -139,6 +139,15 @@ option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
 option(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY
     "Register the unrefined independent full-ring reference as a mesh-sensitivity study" OFF)
 if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
+    if(XFEMM_USE_PETSc)
+        add_test(NAME circuit_full_electrical COMMAND native_machine_g5_5_test
+            "${radial_machine_tiled_fixture}" --electrical)
+        add_test(NAME circuit_full_balanced COMMAND native_machine_g5_5_test
+            "${radial_machine_tiled_fixture}" --excited --full --template-ordering --multigrid)
+        set_tests_properties(circuit_full_electrical circuit_full_balanced PROPERTIES
+            TIMEOUT 4200 RUN_SERIAL TRUE LABELS "magnetics;circuit;extended-machine"
+            ENVIRONMENT "XFEMM_SOLVER_BACKEND=petsc;PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000 -ksp_converged_reason")
+    endif()
     add_test(NAME native_machine_g5_6_full_zero_current
         COMMAND native_machine_g5_5_test
           "${radial_machine_tiled_fixture}" --qualify-full)
