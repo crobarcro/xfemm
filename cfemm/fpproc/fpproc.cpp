@@ -5173,6 +5173,9 @@ CComplex FPProc::GetParallelLinkage(int numcirc) const
     {
         if(blocklist[meshelem[i].lbl].InCircuit==numcirc)
         {
+            // Wound regions have no bulk conduction, as in GetJA and
+            // the solver's parallel conductance integral.
+            if (blocklist[meshelem[i].lbl].FillFactor > 0) continue;
             c=blockproplist[meshelem[i].blk].Cduct;
             GetJA(i,J,A);
             a=ElmArea(i)*LengthConv[LengthUnits]*LengthConv[LengthUnits];

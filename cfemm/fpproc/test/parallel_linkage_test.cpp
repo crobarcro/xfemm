@@ -75,6 +75,13 @@ int main()
     // Conductivity weighting gives (2 + 3*6)/4. With no conductivity the
     // current density is uniform, giving (2 + 6)/2 instead.
     bool ok = check(post, 0, 5.0, "conductive parallel");
+    // The second region still has copper conductivity, but a winding
+    // cannot carry bulk current from the shared voltage gradient.
+    post.blocklist[1].Turns = 10;
+    post.blocklist[1].FillFactor = 1;
+    ok &= check(post, 0, 2.0, "solid and wound parallel");
+    post.blocklist[1].Turns = 1;
+    post.blocklist[1].FillFactor = 0;
     for (int i = 0; i < 2; ++i) {
         post.blocklist[i].Case = 1;
         post.blockproplist[i].Cduct = 0;
