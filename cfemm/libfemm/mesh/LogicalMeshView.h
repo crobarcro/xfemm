@@ -135,8 +135,9 @@ private:
     std::vector<std::size_t> m_instanceElementBase;
     /** Sorted canonical edge -> nonzero boundary marker. */
     std::vector<std::pair<std::pair<MeshIndex, MeshIndex>, std::int32_t>> m_markedEdges;
-    /** Per template, canonical local edge -> marker for fast element-side lookup. */
-    std::vector<std::map<std::pair<MeshIndex, MeshIndex>, std::int32_t>> m_templateEdgeMarkers;
+    /** Three side markers per template element, shared by all occurrences.
+     * An empty table denotes a template with no marked edges. */
+    std::vector<std::vector<std::array<std::int32_t, 3>>> m_templateSides;
     std::vector<SolverMesh::PeriodicConstraint> m_periodicConstraints;
     std::vector<SolverMesh::AirGap> m_airGaps;
 };

@@ -150,8 +150,7 @@ public:
     py::dict result()
     {
         const auto &trial = requireTrial();
-        const bool native = m_solver->hasNativeSessionResult() && !trial.circuits.empty();
-        if (native)
+        if (!trial.circuits.empty())
             requirePost();
         py::dict out;
         out["id"] = trial.id;
@@ -165,7 +164,7 @@ public:
         for (py::ssize_t i = 0; i < static_cast<py::ssize_t>(trial.circuits.size()); ++i) {
             const auto &c = trial.circuits[static_cast<std::size_t>(i)];
             cu(i) = {c.current.re, c.current.im};
-            const auto linkage = native ? m_post->GetFluxLinkage(c.id.value) : c.fluxLinkage;
+            const auto linkage = m_post->GetFluxLinkage(c.id.value);
             fl(i) = {linkage.re, linkage.im};
             vo(i) = c.terminalVoltage
                   ? std::complex<double>(c.terminalVoltage->re, c.terminalVoltage->im)

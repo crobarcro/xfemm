@@ -154,6 +154,72 @@ std::unique_ptr<FemmProblem> makeNonlinearProblem()
     return problem;
 }
 
+bool testH1StiffnessCache()
+{
+    enum Case { Linear, Nonlinear, Displaced, Laminated, TwoTemplates };
+    for (auto scenario : {Linear, Nonlinear, Displaced, Laminated, TwoTemplates}) {
+        auto baseline = std::make_shared<FSolverAnalysisBackend>();
+        auto cached = std::make_shared<FSolverAnalysisBackend>();
+        cached->setNativeStiffnessCache(true);
+        baseline->setStaticAssemblyCapture(true);
+        cached->setStaticAssemblyCapture(true);
+        const auto problem = [scenario]() {
+            auto model = scenario == Nonlinear ? makeNonlinearProblem() : makeProblem();
+            if (scenario == Laminated) {
+                auto &material = dynamic_cast<CMMaterialProp &>(*model->blockproplist[0]);
+                material.LamType = 1;
+                material.LamFill = 0.9;
+            }
+            return model;
+        };
+        AnalysisSession a(ModelDefinition(problem()), baseline);
+        AnalysisSession b(ModelDefinition(problem()), cached);
+        auto ring = makeRing(12);
+        // Within the weld tolerance, but large enough to change stiffness.
+        if (scenario == Displaced)
+            ring.instances[5].transform.rotationDegrees += 1e-6;
+        if (scenario == TwoTemplates) {
+            ring.templates.push_back(makeWedgeTemplate(1., 2., 30.));
+            ring.instances[4].templateIndex = 1;
+        }
+        a.setInstancedMesh(ring);
+        b.setInstancedMesh(ring);
+        a.setNativeInstanced(true);
+        b.setNativeInstanced(true);
+        const auto reference = a.solve();
+        const auto result = b.solve();
+        REQUIRE(xfemm_test::compareNodalSolutions(reference, result).passed);
+        REQUIRE(baseline->nativeSolveReport().first.stiffnessEntries == 0);
+        const auto &report = cached->nativeSolveReport().first;
+        const std::size_t entries = scenario == Laminated ? 0 : scenario == TwoTemplates ? 4 : 2;
+        REQUIRE(report.stiffnessEntries == entries);
+        REQUIRE(report.assemblies > 0);
+        if (scenario == Nonlinear)
+            REQUIRE(report.assemblies > 1);
+        const auto expected = entries ? 24 * report.assemblies - entries : 0;
+        if (scenario == Displaced)
+            REQUIRE(report.stiffnessReuses > 0 && report.stiffnessReuses < expected);
+        else
+            REQUIRE(report.stiffnessReuses == expected);
+        REQUIRE(b.materializationCount() == 0);
+        const auto &left = baseline->staticAssemblySnapshot();
+        const auto &right = cached->staticAssemblySnapshot();
+        REQUIRE(!left.rhs.empty() && left.rhs.size() == right.rhs.size());
+        REQUIRE(!left.upperTriangle.empty() && left.upperTriangle.size() == right.upperTriangle.size());
+        const auto close = [](double x, double y) {
+            return std::abs(x - y) <= 1e-12 + 1e-9 * std::max(std::abs(x), std::abs(y));
+        };
+        for (std::size_t i = 0; i < left.rhs.size(); ++i)
+            REQUIRE(close(left.rhs[i], right.rhs[i]));
+        for (std::size_t i = 0; i < left.upperTriangle.size(); ++i) {
+            const auto &x = left.upperTriangle[i];
+            const auto &y = right.upperTriangle[i];
+            REQUIRE(x.row == y.row && x.column == y.column && close(x.value, y.value));
+        }
+    }
+    return true;
+}
+
 // G3/G5: the native Newton iteration reproduces the materialized solution.
 bool testNonlinearEquivalence()
 {
@@ -433,6 +499,7 @@ bool testWarmStartColdRetry()
 int main()
 {
     const std::vector<std::pair<std::string, bool (*)()>> tests = {
+        {"H1-stiffness-cache", testH1StiffnessCache},
         {"ring-equivalence", testRingEquivalence},
         {"nonlinear-equivalence", testNonlinearEquivalence},
         {"periodic-matrix-equivalence", testPeriodicEquivalence},

@@ -29,45 +29,22 @@ bool FPProc::OpenNativeDocument(const femm::FemmProblem &problem,
                                 const femm::FSolverAnalysisBackend &backend)
 {
     const auto geometry = backend.expandNativePostprocessingGeometry();
-    if (problem.problemType != femm::PLANAR || geometry->Frequency != 0. ||
-        static_cast<std::size_t>(geometry->NumCircPropsOrig) != problem.circproplist.size())
+    if (problem.problemType != femm::PLANAR || geometry->Frequency != 0.)
         throw std::invalid_argument("invalid problem for native planar post-processing");
     const auto &potentials = backend.solvedSystem().rhs();
-    if (!openDocumentPotentials(problem, *geometry, potentials.data(), potentials.size(), true))
-        return false;
-
-    // Restore original circuit membership and preserve the per-label drive
-    // (J or dVolts) copied from the expanded series member by OpenDocument.
-    // An instanced problem's input labels cannot be used for that mapping.
-    circproplist.clear();
-    for (std::size_t i = 0; i < problem.circproplist.size(); ++i) {
-        const auto *original = dynamic_cast<const femm::CMCircuit *>(problem.circproplist[i].get());
-        if (!original)
-            throw std::invalid_argument("native post-processing requires magnetic circuits");
-        circproplist.push_back(*original);
-        circproplist.back().Amps = geometry->circproplist.at(i).Amps;
-    }
-    for (std::size_t i = 0; i < blocklist.size(); ++i) {
-        const auto drive = geometry->labellist.at(i).InCircuit;
-        blocklist[i].InCircuit = -1;
-        if (drive < 0) continue;
-        const auto &circuit = geometry->circproplist.at(drive);
-        const int original = circuit.OrigCirc >= 0 ? circuit.OrigCirc : drive;
-        if (static_cast<std::size_t>(original) >= circproplist.size())
-            throw std::logic_error("native solved circuit cannot map to an original circuit");
-        blocklist[i].InCircuit = original;
-    }
-    return true;
+    return openDocumentPotentials(problem, *geometry, potentials.data(), potentials.size());
 }
 
 bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
                                    const FSolver &solver,
                                    const double *nodalPotential,
-                                   std::size_t nodeCount, bool forceSolverLabels)
+                                   std::size_t nodeCount)
 {
     if (nodeCount != static_cast<std::size_t>(solver.NumNodes) ||
         (nodeCount && !nodalPotential))
         throw std::invalid_argument("nodal potential and solver node counts differ");
+    if (static_cast<std::size_t>(solver.NumCircPropsOrig) != problem.circproplist.size())
+        throw std::invalid_argument("problem and solver original circuit counts differ");
 
     NewDocument();
     Frequency = solver.Frequency;
@@ -88,23 +65,8 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
     for (const auto &item : problem.linelist) linelist.push_back(*item);
     for (const auto &item : problem.arclist) arclist.push_back(*item);
 
-    // The solver expands each "series" circuit into one sub-circuit per block
-    // label and relabels the labels to point at those sub-circuits. The legacy
-    // .ans post-processing path instead exposes the original problem definition,
-    // so GetFluxLinkage/GetVoltageDrop can sum a series circuit over its labels.
-    // Mirror that by using the problem's block labels and circuits, then drive
-    // each label from the solver's expanded sub-circuit. A reshaped label list
-    // (an instanced session) has no original counterpart, so keep the solver's
-    // view there.
-    blocklist.clear();
-    for (const auto &item : problem.labellist) {
-        const auto *label = dynamic_cast<const femm::CMBlockLabel *>(item.get());
-        if (label && !label->isHole())
-            blocklist.push_back(*label);
-    }
-    const bool useProblemDefinition = !forceSolverLabels && blocklist.size() == solver.labellist.size();
-    if (!useProblemDefinition)
-        blocklist = solver.labellist;
+    // Solver labels are in mesh region order, including per-instance overrides.
+    blocklist = solver.labellist;
     nodeproplist = solver.nodeproplist;
     lineproplist = solver.lineproplist;
     blockproplist.clear();
@@ -120,15 +82,15 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
         if (item.BHpoints > 0 && item.slope.size() < static_cast<std::size_t>(item.BHpoints))
             throw std::runtime_error("could not prepare nonlinear material slopes");
     }
-    if (useProblemDefinition) {
-        circproplist.clear();
-        for (const auto &item : problem.circproplist) {
-            const auto *circuit = dynamic_cast<const femm::CMCircuit *>(item.get());
-            if (circuit)
-                circproplist.push_back(*circuit);
-        }
-    } else {
-        circproplist = solver.circproplist;
+    // The first solver entries carry the solved current for each original
+    // circuit. The problem definition supplies the original name and type.
+    circproplist.reserve(problem.circproplist.size());
+    for (std::size_t i = 0; i < problem.circproplist.size(); ++i) {
+        const auto *original = dynamic_cast<const femm::CMCircuit *>(problem.circproplist[i].get());
+        if (!original)
+            throw std::invalid_argument("post-processing requires magnetic circuits");
+        circproplist.push_back(*original);
+        circproplist.back().Amps = solver.circproplist.at(i).Amps;
     }
 
     const double centimetresPerSourceUnit[] = {2.54, 0.1, 1., 100., 0.00254, 1.e-04};
@@ -157,21 +119,23 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
     pmeshnode = &meshnode;
     pmeshelem = &meshelem;
 
-    for (std::size_t i = 0; i < blocklist.size(); ++i) {
-        // The solver's expanded sub-circuit carries the drive (Case/J/dVolts).
-        const int driven = useProblemDefinition ? solver.labellist[i].InCircuit
-                                                : blocklist[i].InCircuit;
-        if (driven < 0 ||
-            static_cast<std::size_t>(driven) >= solver.circproplist.size()) {
-            blocklist[i].Case = 1;
-            blocklist[i].J = 0.;
-        } else if (solver.circproplist[driven].Case == 0) {
-            blocklist[i].Case = 0;
-            blocklist[i].dVolts = solver.circproplist[driven].dVolts;
-        } else {
-            blocklist[i].Case = 1;
-            blocklist[i].J = solver.circproplist[driven].J;
+    for (auto &label : blocklist) {
+        const int driven = label.InCircuit;
+        if (driven < 0) {
+            label.Case = 1;
+            label.J = 0.;
+            continue;
         }
+
+        // Preserve the solved drive for this block, then restore the circuit
+        // membership used to sum voltage and flux linkage over the winding.
+        const auto &circuit = solver.circproplist.at(driven);
+        label.Case = circuit.Case;
+        label.dVolts = circuit.dV;
+        label.J = circuit.J;
+        label.InCircuit = circuit.OrigCirc >= 0 ? circuit.OrigCirc : driven;
+        if (static_cast<std::size_t>(label.InCircuit) >= circproplist.size())
+            throw std::logic_error("solved circuit cannot map to an original circuit");
     }
 
     return finalizeSolution();

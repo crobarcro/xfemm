@@ -55,6 +55,7 @@ struct Options {
     int instanceDivisor = 1;
     double innerAngle = 0.0;
     double outerAngle = 0.0;
+    std::string stiffnessCache;
     bool setAngle = false;
 };
 
@@ -142,14 +143,23 @@ std::string airGapBoundaryName(const femm::tiled::TiledModel &model)
     return {};
 }
 
-void runRepeats(AnalysisSession &session, const Options &options, Report &report)
+void runRepeats(AnalysisSession &session, const Options &options, Report &report,
+                const FSolverAnalysisBackend *native = nullptr)
 {
-    std::vector<double> times;
+    std::vector<double> times, volumeTimes;
     for (int repeat = 0; repeat < options.repeats; ++repeat) {
         const auto start = Clock::now();
         const TrialSolution trial = session.solve();
         times.push_back(elapsed(start));
         report.sumA2 = fieldChecksum(trial);
+        if (native)
+            volumeTimes.push_back(native->nativeSolveReport().first.volumeAssemblySeconds);
+    }
+    if (native) {
+        const auto &stats = native->nativeSolveReport().first;
+        std::cerr << "cache=" << options.stiffnessCache << " median_volume_s=" << median(volumeTimes)
+                  << " assemblies=" << stats.assemblies << " entries=" << stats.stiffnessEntries
+                  << " reuses=" << stats.stiffnessReuses << '\n';
     }
     report.firstSolveSeconds = times.front();
     report.solveSeconds = median(times);
@@ -219,6 +229,7 @@ Report runTiled(const Options &options, const std::string &method)
     owned->pathName.clear();
 
     auto solver = std::make_shared<FSolverAnalysisBackend>();
+    solver->setNativeStiffnessCache(options.stiffnessCache == "on");
     AnalysisSession session(ModelDefinition(std::move(owned)), solver);
     solver->setNativeMultigrid(options.multigrid);
     solver->setTemplateOrdering(options.templateOrdering);
@@ -238,7 +249,7 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
-    runRepeats(session, options, report);
+    runRepeats(session, options, report, options.stiffnessCache.empty() ? nullptr : solver.get());
 
     if (method == "native") {
         const auto view = session.logicalView();
@@ -322,7 +333,7 @@ void printUsage(const char *program)
     std::cout << "usage: " << program
               << " [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
-                 " [--instance-divisor N] [--position INNER OUTER]\n";
+                 " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off]\n";
 }
 
 } // namespace
@@ -342,6 +353,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--stiffness-cache")
+            options.stiffnessCache = next("--stiffness-cache");
         else if (argument == "--tiled")
             options.tiled = next("--tiled");
         else if (argument == "--redraw")
@@ -366,6 +379,12 @@ int main(int argc, char **argv)
             printUsage(argv[0]);
             return 2;
         }
+    }
+    if (!options.stiffnessCache.empty() &&
+        (options.method != "native" ||
+         (options.stiffnessCache != "on" && options.stiffnessCache != "off"))) {
+        std::cerr << "--stiffness-cache requires on or off and --method native\n";
+        return 2;
     }
     if (options.repeats < 1)
         options.repeats = 1;

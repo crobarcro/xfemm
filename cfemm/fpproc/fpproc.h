@@ -323,7 +323,7 @@ private:
     bool openDocumentPotentials(const femm::FemmProblem &problem,
                                 const FSolver &solver,
                                 const double *nodalPotential,
-                                std::size_t nodeCount, bool forceSolverLabels = false);
+                                std::size_t nodeCount);
     void copySolutionFrom(const FPProc &source);
 
     char warnBuf [1028];

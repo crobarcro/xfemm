@@ -36,7 +36,8 @@ function report = Test_radial_machine_sliding_vs_redraw (positionIndices)
     for ind = 1:size (sliding.randomA, 1)
         a = sliding.randomA(ind, :) - mean (sliding.randomA(ind, :));
         b = redraw.randomA(ind, :) - mean (redraw.randomA(ind, :));
-        report.fieldCorrelation(ind) = corr (a(:), b(:)); %#ok<AGROW>
+        coefficients = corrcoef ([a(:), b(:)]);
+        report.fieldCorrelation(ind) = coefficients(1, 2); %#ok<AGROW>
     end
     fprintf ('Sliding-versus-redraw air-gap vector-potential correlation: %s\n', ...
              mat2str (report.fieldCorrelation, 4));
