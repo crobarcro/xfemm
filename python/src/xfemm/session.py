@@ -30,9 +30,13 @@ class FemmSession:
     results are Python-oriented: samples occupy rows.
     """
 
-    def __init__(self, filename: str | PathLike[str]):
+    def __init__(self, filename: str | PathLike[str], *,
+                 template_cache: str | PathLike[str] | None = None):
+        """Create or reuse a local meshed-template cache for a tiled JSON model."""
         try:
-            self._native: NativeSession | None = NativeSession(str(filename))
+            self._native: NativeSession | None = NativeSession(
+                str(filename), "" if template_cache is None else str(template_cache)
+            )
         except (RuntimeError, ValueError) as exc:
             raise XfemmError(str(exc)) from exc
 

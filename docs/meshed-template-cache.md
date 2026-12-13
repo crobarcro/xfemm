@@ -62,3 +62,5 @@ A fresh uncached solve and both cache runs produced 40,329 nodes, 79,750
 elements and the same rounded field checksum. The `native_h3_template_cache`
 CTest compares fresh and reloaded native fields after changing sector size
 and signed turns, checks topology identities, and exercises rejection paths.
+
+Python sessions accept the same path with `FemmSession("machine.json", template_cache="machine.xfmt")`.

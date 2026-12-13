@@ -147,3 +147,30 @@ def test_rotational_fem_uses_saved_defaults_with_session_override(tmp_path):
         assert session.solve()["nativeInstanced"]
         session.setNativeInstanced(False)
         assert not session.solve()["nativeInstanced"]
+
+
+def test_template_cache_across_native_sessions(tmp_path):
+    model = json.loads(TILED_MODEL.read_text())
+    model["tiles"][0]["repeat"].update(count=6, closure="periodic")
+    model["problem"]["nativeInstanced"] = True
+    filename = tmp_path / "sector.json"
+    filename.write_text(json.dumps(model))
+    cache = tmp_path / "sector.xfmt"
+
+    def solve(path):
+        with FemmSession(filename, template_cache=path) as session:
+            session.setCircuit("phase", "current", 1)
+            assert session.solve()["nativeInstanced"]
+            assert session.instancedInfo()["materializationCount"] == 0
+            return session.result()["A"].copy()
+
+    expected = solve(None)
+    np.testing.assert_allclose(solve(cache), expected)
+    assert cache.read_bytes().startswith(b"XFEMM-TEMPLATE 1\n")
+    np.testing.assert_allclose(solve(cache), expected)
+    cache.write_bytes(b"truncated")
+    with pytest.raises(XfemmError, match="template cache"):
+        solve(cache)
+    assert cache.read_bytes() == b"truncated"
+    with pytest.raises(XfemmError, match="tiled JSON"):
+        FemmSession(MODEL, template_cache=cache)
