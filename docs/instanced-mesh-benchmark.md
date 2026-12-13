@@ -277,3 +277,25 @@ capture, expanded test post-processing and the force masks. They are
 not isolated native timings and cannot be used to infer a speedup.
 The exact mesh controls and observable errors are in the radial-machine
 fixture provenance.
+
+## H2 volume batches
+
+Enable `FSolverAnalysisBackend::setNativeVolumeBatching(true)` or add
+`--batch-volume` to a native benchmark. Batches share a template, material,
+resolved circuit and constant magnet direction where relevant. Functional
+magnetisation keeps separate label groups and uses per-element evaluations.
+Series turns are already reflected in the solver's per-label circuits.
+The opt-in order can change floating-point summation. In a mixed model,
+linear batches retain six upper-triangle entries and three load values per
+element for subsequent Newton steps within the same attempt.
+
+For a Release build with Tangle and the legacy backend, compare
+`--method native --instance-divisor 6 --repeats 3 --stiffness-cache off`
+with the same arguments plus `--batch-volume`. The 60° machine used 18
+batches and nine assemblies. Grouping alone gave 0.259 s versus 0.257 s
+for ordinary volume assembly. With linear contributions retained, the
+median was 0.174 s versus 0.235 s, with peak RSS increasing from 38.6 to
+42.7 MiB. Both printed 1.242 for the field checksum. These shared-worker
+measurements are indicative. The H2 cases in `native_static2d` compare
+the constrained system and nodal field with ordinary native assembly,
+including mixed materials, alternating signed turns and magnet directions.

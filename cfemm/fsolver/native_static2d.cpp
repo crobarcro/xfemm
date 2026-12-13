@@ -224,7 +224,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     // Series circuits have already been split by signed turns. Index by the
     // resolved circuit, never the original circuit name. Functional directions
     // still use each element's independently evaluated angle.
+    struct LinearContribution {
+        double upper[6];
+        double rhs[3];
+    };
     struct Batch {
+        std::vector<LinearContribution> linear;
         std::vector<std::size_t> elements;
         double density = 0.;
         double cosine = 0., sine = 0.;
@@ -282,9 +287,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             stiffness[e] = &entries[provenance.localElement];
             ++eligible;
         }
-        if (checkNonlinearResidual) {
-            if (material.BHpoints > 0) {
-                nonlinear = true;
+        if (material.BHpoints > 0) {
+            nonlinear = true;
+            if (checkNonlinearResidual) {
                 isotropicNonlinear &= material.LamType == 0 && material.LamFill == 1. &&
                                       material.mu_x == material.mu_y;
             }
@@ -371,6 +376,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     report.volumeBatches = batches.size();
     for (auto &batch : batches) {
         const auto e = batch.elements.front();
+        // A linear batch in a mixed model has a fixed local matrix and load
+        // throughout Newton iteration. Only retain these for this attempt.
+        if (nonlinear && blockproplist[elementBlock[e]].BHpoints == 0)
+            batch.linear.resize(batch.elements.size());
         batch.density = currentDensity(elementLabel[e], elementBlock[e]);
     }
 
@@ -721,7 +730,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         // Volume element contributions.
         const auto volumeStart = std::chrono::steady_clock::now();
-        const auto assemble = [&](std::size_t e, const Batch *batch) {
+        const auto assemble = [&](std::size_t e, const Batch *batch, LinearContribution *save) {
             const std::array<int, 3> &n = elementNodes[e];
             const double *x = elementX[e].data();
             const double *y = elementY[e].data();
@@ -933,6 +942,14 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     }
             }
 
+            if (save) {
+                int index = 0;
+                for (int j = 0; j < 3; ++j) {
+                    for (int k = j; k < 3; ++k)
+                        save->upper[index++] = -Me[j][k];
+                    save->rhs[j] = be[j];
+                }
+            }
             for (int j = 0; j < 3; ++j) {
                 for (int k = j; k < 3; ++k)
                     L.add_to(-Me[j][k], n[j], n[k]);
@@ -940,12 +957,29 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             }
         };
         if (batchVolume) {
-            for (const auto &batch : batches)
-                for (auto e : batch.elements)
-                    assemble(e, &batch);
+            for (auto &batch : batches) {
+                if (batch.linear.empty()) {
+                    for (auto e : batch.elements)
+                        assemble(e, &batch, nullptr);
+                } else if (iteration == 0) {
+                    for (std::size_t i = 0; i < batch.elements.size(); ++i)
+                        assemble(batch.elements[i], &batch, &batch.linear[i]);
+                } else {
+                    for (std::size_t i = 0; i < batch.elements.size(); ++i) {
+                        const auto &n = elementNodes[batch.elements[i]];
+                        const auto &saved = batch.linear[i];
+                        int index = 0;
+                        for (int j = 0; j < 3; ++j) {
+                            for (int k = j; k < 3; ++k)
+                                L.add_to(saved.upper[index++], n[j], n[k]);
+                            L.rhs()[n[j]] -= saved.rhs[j];
+                        }
+                    }
+                }
+            }
         } else {
             for (std::size_t e = 0; e < elementCount; ++e)
-                assemble(e, nullptr);
+                assemble(e, nullptr, nullptr);
         }
         report.volumeAssemblySeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - volumeStart).count();
