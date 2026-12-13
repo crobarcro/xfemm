@@ -33,13 +33,27 @@ LogicalMeshView LogicalMeshView::build(const InstancedMesh &instanced,
     view.m_instances = instanced.instances;
     const std::size_t instanceCount = view.m_instances.size();
 
-    // Per-template local edge markers let an element's boundary sides be read
-    // without mapping its nodes to global indices first.
-    view.m_templateEdgeMarkers.resize(view.m_templates.size());
+    // Resolve the three local sides once per triangle. Keep the first
+    // marker on duplicate edges, including an explicit zero.
+    view.m_templateSides.resize(view.m_templates.size());
     for (std::size_t t = 0; t < view.m_templates.size(); ++t) {
-        auto &markers = view.m_templateEdgeMarkers[t];
-        for (const auto &edge : view.m_templates[t].localMesh.edges)
+        const auto &mesh = view.m_templates[t].localMesh;
+        if (std::none_of(mesh.edges.begin(), mesh.edges.end(),
+                         [](const auto &edge) { return edge.boundaryMarker != 0; }))
+            continue;
+        std::map<std::pair<MeshIndex, MeshIndex>, std::int32_t> markers;
+        for (const auto &edge : mesh.edges)
             markers.emplace(edgeKey(edge.first, edge.second), edge.boundaryMarker);
+        auto &sides = view.m_templateSides[t];
+        sides.resize(mesh.elements.size());
+        for (std::size_t e = 0; e < mesh.elements.size(); ++e) {
+            const auto &nodes = mesh.elements[e].nodes;
+            for (int k = 0; k < 3; ++k) {
+                const auto it = markers.find(edgeKey(nodes[k], nodes[(k + 1) % 3]));
+                if (it != markers.end())
+                    sides[e][k] = it->second;
+            }
+        }
     }
 
     // Assign global node indices exactly as InstancedMesh::materialize(): first
@@ -279,15 +293,8 @@ void LogicalMeshView::elementCoordinates(MeshIndex element, double x[3], double 
 std::array<std::int32_t, 3> LogicalMeshView::elementEdgeMarkers(MeshIndex element) const
 {
     const ElementProvenance provenance = elementProvenance(element);
-    const auto &local =
-        m_templates[provenance.templateIndex].localMesh.elements[provenance.localElement];
-    const auto &markers = m_templateEdgeMarkers[provenance.templateIndex];
-    std::array<std::int32_t, 3> result{};
-    for (std::size_t k = 0; k < 3; ++k) {
-        const auto found = markers.find(edgeKey(local.nodes[k], local.nodes[(k + 1) % 3]));
-        result[k] = found == markers.end() ? 0 : found->second;
-    }
-    return result;
+    const auto &sides = m_templateSides[provenance.templateIndex];
+    return sides.empty() ? std::array<std::int32_t, 3>{} : sides[provenance.localElement];
 }
 
 std::int32_t LogicalMeshView::elementRegionAttribute(MeshIndex element) const
@@ -485,6 +492,8 @@ std::size_t LogicalMeshView::storedByteCount() const
             bytes += seam.orderedNodes.size() * sizeof(MeshIndex);
         }
     }
+    for (const auto &sides : m_templateSides)
+        bytes += sizeof(sides) + sides.size() * sizeof(sides.front());
     bytes += m_instances.size() * sizeof(MeshInstance);
     for (const auto &instance : m_instances)
         bytes += instance.seamConnections.size() * sizeof(SeamConnection);
