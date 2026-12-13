@@ -6,6 +6,7 @@ function [rules,vars] = MMakefile_hsolver (varargin)
     options.W64CrossBuildMexLibsDir = '';
     options.DebugSymbols = false;
     options.ExtraMEXFLAGS = '';
+    options.PetscConfig = [];
 
     options = mmake.parse_pv_pairs (options, varargin);
 
@@ -63,8 +64,6 @@ function [rules,vars] = MMakefile_hsolver (varargin)
 
     [libluacomplex_sources, libluacomplex_headers] = getlibluasources ();
 
-    libfemm_sources = getlibfemmsources ();
-
     hsolver_sources = { ...
         'hsolver.cpp', ...
     };
@@ -73,9 +72,8 @@ function [rules,vars] = MMakefile_hsolver (varargin)
          mmake.sources2rules ( libluacomplex_sources, ...
                                'SourceDir', fullfile('..', 'cfemm', 'libfemm', 'liblua') );
 
-    [ libfemm_objs, libfemm_rules ] = ...
-         mmake.sources2rules ( libfemm_sources, ...
-                               'SourceDir', fullfile('..', 'cfemm', 'libfemm') );
+    [ libfemm_objs, libfemm_rules, vars ] = ...
+         getlibfemmrules (fullfile('..', 'cfemm', 'libfemm'), vars, options.PetscConfig );
 
     [ hsolver_objs, hsolver_rules ] = ...
          mmake.sources2rules ( hsolver_sources, ...

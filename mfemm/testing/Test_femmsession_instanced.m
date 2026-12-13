@@ -31,5 +31,23 @@ function Test_femmsession_instanced
     info = session.instancedInfo();
     assert(info.materializationCount == 1);
 
+    configured = [tempname, '.fem'];
+    configuredCleanup = onCleanup(@() delete(configured)); %#ok<NASGU>
+    model = loadfemmfile(tile);
+    model.ProbInfo.NativeInstanced = true;
+    model.ProbInfo.NativeWarmStart = true;
+    writefemmfile(configured, model);
+    saved = loadfemmfile(configured);
+    assert(saved.ProbInfo.NativeInstanced && saved.ProbInfo.NativeWarmStart);
+
+    native = xfemm.femmsession(configured);
+    nativeCleanup = onCleanup(@() delete(native)); %#ok<NASGU>
+    native.setRotationalInstances(0, 0, 8, 360);
+    status = native.solve();
+    assert(status.nativeInstanced);
+    native.setNativeInstanced(false);
+    status = native.solve();
+    assert(~status.nativeInstanced);
+
     fprintf('femmsession rotational instancing smoke test passed.\n');
 end

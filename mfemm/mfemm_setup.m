@@ -39,6 +39,15 @@ function varargout = mfemm_setup(varargin)
 %   This is useful for focused development and CI testing without rebuilding
 %   unrelated solver gateways. Defaults false.
 %
+% 'UsePETSc' - true to build or load MEX modules with complex PETSc support
+%   on Linux. Defaults false. Requires pkg-config, shared complex PETSc,
+%   and Open MPI development files when PETSc uses MPI. Set PETSC_DIR and
+%   PETSC_ARCH or PKG_CONFIG_PATH to select the PETSc installation.
+%   Select the linear solver before solving with
+%   setenv ('XFEMM_SOLVER_BACKEND', 'petsc') or 'legacy' (the default).
+%   Start a fresh MATLAB/Octave process to change the MEX build in use.
+%   Rebuild with ForceMexRecompile after changing PETSc installations.
+%
 %
 % These may be supplied in any order. An example call the mfemm_setup might
 % be:
@@ -99,44 +108,54 @@ function varargout = mfemm_setup(varargin)
     options.DebugSymbols = false;
     options.ExtraMEXFLAGS = '';
     options.SessionOnly = false;
+    options.UsePETSc = false;
 
     options = mfemmdeps.parseoptions (options, varargin);
+    validateattributes (options.UsePETSc, {'logical'}, {'scalar'});
+    if options.UsePETSc && (~isunix || ismac || options.DoCrossBuildWin64)
+        error ('MFEMM:PETSc', 'UsePETSc requires a native Linux MEX build.');
+    end
 
-    % make architecture specific directory for mex files if it doesn't
-    % already exist
-    warning off MATLAB:MKDIR:DirectoryExists
     if options.DoCrossBuildWin64
-        mexdir = fullfile(thisfilepath, ['xfemm_mex_files_for_', 'win64']);
+        legacydir = fullfile (thisfilepath, 'xfemm_mex_files_for_win64');
         thismexext = 'mexw64';
     else
-        mexdir = fullfile(thisfilepath, ['xfemm_mex_files_for_' computer('arch')]);
+        legacydir = fullfile (thisfilepath, ['xfemm_mex_files_for_' computer('arch')]);
         thismexext = mexext ();
     end
-    mkdir (mexdir);
-    warning on MATLAB:MKDIR:DirectoryExists
-
-    % add it to the path
-    addpath (mexdir);
-
-    if options.SessionOnly
-        needcompile = ~(exist('session_interface_mex', 'file') == 3) ...
-                      || ~(exist('fpproc_interface_mex', 'file') == 3) ...
-                      || options.ForceMexRecompile;
-    else
-        needcompile = ~(exist('mexfsolver', 'file') == 3) ...
-                      || ~(exist('mexfmesher', 'file') == 3) ...
-                      || ~(exist('fpproc_interface_mex', 'file') == 3) ...
-                      || ~(exist('session_interface_mex', 'file') == 3) ...
-                      || options.ForceMexRecompile;
+    petscdir = fullfile (legacydir, 'petsc');
+    mexdir = legacydir;
+    otherdir = petscdir;
+    if options.UsePETSc
+        mexdir = petscdir;
+        otherdir = legacydir;
     end
-
+    allmex = {'mexfmesher', 'mexfsolver', 'session_interface_mex', ...
+              'fpproc_interface_mex', 'mexhsolver', 'hpproc_interface_mex'};
+    mexfilenames = allmex;
+    if options.SessionOnly
+        mexfilenames = {'session_interface_mex', 'fpproc_interface_mex'};
+    end
+    mexfiles = strcat (mexfilenames, '.', thismexext);
+    needcompile = options.ForceMexRecompile || ...
+        any (cellfun (@(f) exist(fullfile(mexdir, f), 'file') == 0, mexfiles));
+    % PETSc keeps the initializing gateway locked for the life of the
+    % process. Detect it before replacing binaries or changing the path.
+    for ind = 1:numel (allmex)
+        name = allmex{ind};
+        if mislocked (name) && ...
+                (~strcmp(fileparts(which(name)), mexdir) || ...
+                 (needcompile && any(strcmp(name, mexfilenames))))
+            error ('MFEMM:MexInUse', ...
+                   'Start a fresh MATLAB/Octave process to rebuild or change the MEX build.');
+        end
+    end
     if needcompile
 
         if options.Verbose
             fprintf('Compiling mex functions for mfemm.\n');
         end
 
-        CC = onCleanup(@() cd(pwd));
         cd (thisfilepath);
 
         if ~exist (fullfile ('..', 'cfemm'), 'dir')
@@ -163,24 +182,31 @@ function varargout = mfemm_setup(varargin)
             makefilenames = {'MMakefile_session.m', 'MMakefile_fpproc.m'};
         end
 
-        if options.ForceMexRecompile
+        petsc = [];
+        if options.UsePETSc
+            petsc = getpetscmexconfig (mexdir);
+            if ~exist (petsc.ObjectDir, 'dir')
+                mkdir (petsc.ObjectDir);
+            end
+            % Recreate these objects on a rebuild, including when Clean is
+            % false, in case the PETSc installation or flags have changed.
+            deletepetscobjects (petsc.ObjectDir);
+        elseif ~exist (mexdir, 'dir')
+            mkdir (mexdir);
+        end
+
+        if options.ForceMexRecompile && options.Clean
             % run make clean for all projects to force complete
             % recompilation
-            if options.SessionOnly
-                sessionmexfiles = {'session_interface_mex', 'fpproc_interface_mex'};
-                for ind = 1:numel(sessionmexfiles)
-                    sessionmex = fullfile (mexdir, [sessionmexfiles{ind}, '.', thismexext]);
-                    if exist(sessionmex, 'file')
-                        delete(sessionmex);
-                    end
-                end
-            else
-                delete (fullfile (mexdir, ['*.', thismexext]));
+            for ind = 1:numel (makefilenames)
+                mmake.make ('clean', makefilenames{ind});
             end
-            if options.Clean
-                for ind = 1:numel(makefilenames)
-                    mmake.make ('clean', makefilenames{ind});
-                end
+        end
+        % A previous interrupted build may have left a gateway in this
+        % directory. Relink the target for the requested configuration.
+        for ind = 1:numel (mexfiles)
+            if exist (fullfile(thisfilepath, mexfiles{ind}), 'file')
+                delete (mexfiles{ind});
             end
         end
 
@@ -202,7 +228,8 @@ function varargout = mfemm_setup(varargin)
                              'FcnMakeFileArgs',  { 'Debug', options.Debug, ...
                                                    'DebugSymbols', options.DebugSymbols, ...
                                                    'Verbose', options.Verbose, ...
-                                                   'ExtraMEXFLAGS', options.ExtraMEXFLAGS })
+                                                   'ExtraMEXFLAGS', options.ExtraMEXFLAGS, ...
+                                                   'PetscConfig', petsc })
             end
         end
         warning (ws);
@@ -211,22 +238,13 @@ function varargout = mfemm_setup(varargin)
             for ind = 1:numel(makefilenames)
                 mmake.make ('tidy', makefilenames{ind})
             end
+            if options.UsePETSc
+                deletepetscobjects (petsc.ObjectDir);
+            end
         end
 
-        % copy over the created mex files to the mex directory
-        mexfilenames = {'mexfmesher', ...
-                        'mexfsolver', ...
-                        'session_interface_mex', ...
-                        'fpproc_interface_mex', ...
-                        'mexhsolver', ...
-                        'hpproc_interface_mex'};
-
-        if options.SessionOnly
-            mexfilenames = {'session_interface_mex', 'fpproc_interface_mex'};
-        end
-
-        for ind = 1:numel(mexfilenames)
-            movefile ([mexfilenames{ind}, '.',  thismexext], mexdir);
+        for ind = 1:numel (mexfiles)
+            movefile (mexfiles{ind}, mexdir, 'f');
         end
 
          % force a path refresh
@@ -239,6 +257,11 @@ function varargout = mfemm_setup(varargin)
         end
 
     end
+
+    if any (strcmp (strsplit(path (), pathsep), otherdir))
+        rmpath (otherdir);
+    end
+    addpath (mexdir);
 
     if options.RunTests
 
@@ -281,6 +304,13 @@ function varargout = mfemm_setup(varargin)
 
     end
 
+end
+
+function deletepetscobjects (objdir)
+    files = dir (fullfile (objdir, '*.o'));
+    for ind = 1:numel (files)
+        delete (fullfile(objdir, files(ind).name));
+    end
 end
 
 function ensurefemmversionheader (cfemmdir)
