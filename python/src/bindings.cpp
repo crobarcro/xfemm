@@ -10,6 +10,8 @@
 #include "TriangleMesherBackend.h"
 #include "fpproc.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <memory>
 #include <sstream>
@@ -25,6 +27,14 @@ class PythonSession {
 public:
     explicit PythonSession(const std::string &filename)
     {
+        m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
+        std::string extension = filename.size() >= 5 ? filename.substr(filename.size() - 5) : "";
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (extension == ".json") {
+            m_session = femm::AnalysisSession::fromTiledModelFile(filename, m_solver);
+            return;
+        }
         std::unique_ptr<femm::FemmProblem> owned(
             new femm::FemmProblem(femm::FileType::MagneticsFile));
         std::shared_ptr<femm::FemmProblem> view(owned.get(), [](femm::FemmProblem *) {});
@@ -32,7 +42,6 @@ public:
         femm::MagneticsReader reader(view, errors);
         if (reader.parse(filename) != femm::F_FILE_OK)
             throw std::runtime_error("could not load magnetic problem: " + errors.str());
-        m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
         m_session.reset(new femm::AnalysisSession(
             femm::ModelDefinition(std::move(owned)), m_solver));
     }
@@ -47,7 +56,44 @@ public:
             throw std::invalid_argument("backend must be 'triangle' or 'tangle'");
     }
 
-    std::size_t mesh() { return m_session->ensureMesh()->elements.size(); }
+    std::size_t mesh() { return m_session->prepareMesh(); }
+
+    void setRotationalInstances(double centerX, double centerY, std::size_t count, double angle)
+    {
+        m_session->setRotationalInstances(centerX, centerY, count, angle);
+    }
+
+    void setInstanceOverride(std::size_t instance, std::size_t sourceLabel, std::size_t circuit,
+                             std::optional<double> rotation, std::optional<double> scale)
+    {
+        if (instance == 0 || sourceLabel == 0)
+            throw std::invalid_argument("instance and source label indices start at 1");
+        femm::mesh::InstanceRegionOverride change;
+        change.sourceBlockLabel = sourceLabel - 1;
+        if (circuit != 0)
+            change.circuit = circuit - 1;
+        change.magnetisationRotationDegrees = rotation;
+        change.currentScale = scale;
+        m_session->addInstanceRegionOverride(instance - 1, change);
+    }
+
+    py::dict instancedInfo() const
+    {
+        const auto &instanced = m_session->instancedMesh();
+        py::dict out;
+        out["templateTopologyIdentity"] = m_session->templateTopologyIdentity();
+        out["instanceLayoutIdentity"] = m_session->instanceLayoutIdentity();
+        out["meshTopologyIdentity"] = m_session->meshTopologyIdentity();
+        out["instanceCount"] = instanced ? instanced->instances.size() : 0;
+        out["materializationCount"] = m_session->materializationCount();
+        out["viewGenerationCount"] = m_session->viewGenerationCount();
+        out["nativeOrderingBuildCount"] = m_solver->nativeOrderingBuildCount();
+        out["postProcessorReady"] = static_cast<bool>(m_post);
+        return out;
+    }
+
+    void setNativeInstanced(bool enabled) { m_session->setNativeInstanced(enabled); }
+    void setNativeWarmStart(bool enabled) { m_session->setNativeWarmStart(enabled); }
 
     void setCircuit(const std::string &name, const std::string &kind,
                     std::complex<double> value)
@@ -72,28 +118,41 @@ public:
 
     py::dict solve()
     {
-        m_trial.reset(new femm::TrialSolution(m_session->solve()));
-        m_post.reset(new FPProc);
-        if (!m_post->OpenDocument(m_session->model().problem(), m_solver->solvedSolver(),
-                                  m_solver->solvedSystem()))
-            throw std::runtime_error("could not initialize in-memory post-processor");
-        const auto mesh = m_session->mesh();
+        reject();
+        auto trial = std::make_unique<femm::TrialSolution>(m_session->solve());
+        const bool native = m_solver->hasNativeSessionResult();
+        if (!native) {
+            auto post = std::make_unique<FPProc>();
+            if (!post->OpenDocument(m_session->model().problem(), m_solver->solvedSolver(),
+                                    m_solver->solvedSystem()))
+                throw std::runtime_error("could not initialize in-memory post-processor");
+            m_post = std::move(post);
+        }
+        m_trial = std::move(trial);
+        const auto &mesh = m_solver->solvedSolver();
         py::dict out;
         out["success"] = true;
         out["id"] = m_trial->id;
         out["time"] = m_trial->time;
-        out["nodeCount"] = mesh ? mesh->nodes.size() : 0;
-        out["elementCount"] = mesh ? mesh->elements.size() : 0;
+        out["nodeCount"] = mesh.NumNodes;
+        out["elementCount"] = mesh.NumEls;
         out["meshGenerationCount"] = m_session->meshGenerationCount();
         out["solveCount"] = m_solver->solveCount();
         out["operatorAssemblyCount"] = m_solver->operatorAssemblyCount();
         out["rightHandSideAssemblyCount"] = m_solver->rightHandSideAssemblyCount();
+        out["nativeInstanced"] = native;
+        const auto &first = m_solver->nativeSolveReport().first;
+        out["warmStartUsed"] = first.seedUsed &&
+                               first.status == femm::NativeStaticSolveReport::Status::Converged;
         return out;
     }
 
-    py::dict result() const
+    py::dict result()
     {
         const auto &trial = requireTrial();
+        const bool native = m_solver->hasNativeSessionResult() && !trial.circuits.empty();
+        if (native)
+            requirePost();
         py::dict out;
         out["id"] = trial.id;
         out["time"] = trial.time;
@@ -106,7 +165,8 @@ public:
         for (py::ssize_t i = 0; i < static_cast<py::ssize_t>(trial.circuits.size()); ++i) {
             const auto &c = trial.circuits[static_cast<std::size_t>(i)];
             cu(i) = {c.current.re, c.current.im};
-            fl(i) = {c.fluxLinkage.re, c.fluxLinkage.im};
+            const auto linkage = native ? m_post->GetFluxLinkage(c.id.value) : c.fluxLinkage;
+            fl(i) = {linkage.re, linkage.im};
             vo(i) = c.terminalVoltage
                   ? std::complex<double>(c.terminalVoltage->re, c.terminalVoltage->im)
                   : std::complex<double>(NAN, NAN);
@@ -170,6 +230,32 @@ public:
     void selectAllBlocks(){requirePost();for(auto &label:m_post->blocklist)label.IsSelected=true;m_post->bHasMask=false;}
     void clearBlock(){requirePost();for(auto &label:m_post->blocklist)label.IsSelected=false;m_post->bHasMask=false;}
     std::complex<double> blockIntegral(int type){requirePost();if(type>=18&&type<=23)m_post->MakeMask();auto z=m_post->BlockIntegral(type);return {z.re,z.im};}
+    py::object gapIntegral(const std::string &name, int type)
+    {
+        requirePost();
+        CComplex x, y;
+        FPProcError status;
+        switch (type) {
+        case 0: {
+            double torque = 0.;
+            status = m_post->gapDCTorqueIntegral(name, torque);
+            x = torque;
+            break;
+        }
+        case 1: status = m_post->gapDCForceIntegral(name, x, y); break;
+        case 2: status = m_post->gapTimeAvgStoredEnergyIntegral(name, x); break;
+        case 3: status = m_post->gap2XTorqueIntegral(name, x); break;
+        case 4: status = m_post->gap2XForceIntegral(name, x, y); break;
+        case 5: status = m_post->gapIncrementalTorqueIntegral(name, x); break;
+        case 6: status = m_post->gapIncrementalForceIntegral(name, x, y); break;
+        default: throw std::invalid_argument("gap integral type must be 0..6");
+        }
+        if (status != FPProcError::NoError)
+            throw std::invalid_argument("could not evaluate air-gap integral for " + name);
+        if (type == 1 || type == 4 || type == 6)
+            return py::make_tuple(std::complex<double>(x.re, x.im), std::complex<double>(y.re, y.im));
+        return py::cast(std::complex<double>(x.re, x.im));
+    }
     py::array_t<double> problemInfo(){requirePost();py::array_t<double> o(4);auto a=o.mutable_unchecked<1>();a(0)=m_post->problemType;a(1)=m_post->Frequency;a(2)=m_post->Depth;a(3)=m_post->LengthConv[m_post->LengthUnits];return o;}
     py::array_t<std::complex<double>> circuitProps(const std::string &name){requirePost();int k=-1;for(std::size_t i=0;i<m_post->circproplist.size();++i)if(m_post->circproplist[i].CircName==name)k=i;if(k<0)throw std::invalid_argument("unknown circuit");py::array_t<std::complex<double>>o(3);auto a=o.mutable_unchecked<1>();auto c=m_post->circproplist[k].Amps,v=m_post->GetVoltageDrop(k),f=m_post->GetFluxLinkage(k);a(0)={c.re,c.im};a(1)={v.re,v.im};a(2)={f.re,f.im};return o;}
     int numNodes(){requirePost();return m_post->numNodes();}
@@ -190,7 +276,16 @@ private:
         if (!m_trial) throw std::logic_error("there is no trial solution; call solve first");
         return *m_trial;
     }
-    void requirePost() const { if(!m_post) throw std::logic_error("there is no post-processor; call solve first"); }
+    void requirePost()
+    {
+        if (m_post)
+            return;
+        requireTrial();
+        auto post = std::make_unique<FPProc>();
+        if (!post->OpenNativeDocument(m_session->model().problem(), *m_solver))
+            throw std::runtime_error("could not initialize native in-memory post-processor");
+        m_post = std::move(post);
+    }
 
     std::unique_ptr<femm::AnalysisSession> m_session;
     std::shared_ptr<femm::FSolverAnalysisBackend> m_solver;
@@ -208,6 +303,11 @@ PYBIND11_MODULE(_xfemm, module)
         .def(py::init<const std::string &>())
         .def("set_backend", &PythonSession::setBackend)
         .def("mesh", &PythonSession::mesh)
+        .def("set_rotational_instances", &PythonSession::setRotationalInstances)
+        .def("set_instance_override", &PythonSession::setInstanceOverride)
+        .def("instanced_info", &PythonSession::instancedInfo)
+        .def("set_native_instanced", &PythonSession::setNativeInstanced)
+        .def("set_native_warm_start", &PythonSession::setNativeWarmStart)
         .def("set_circuit", &PythonSession::setCircuit)
         .def("set_age_position", &PythonSession::setAgePosition)
         .def("set_frequency", &PythonSession::setFrequency)
@@ -226,6 +326,7 @@ PYBIND11_MODULE(_xfemm, module)
         .def("selectallblocks", &PythonSession::selectAllBlocks)
         .def("clearblock", &PythonSession::clearBlock)
         .def("blockintegral", &PythonSession::blockIntegral)
+        .def("gapintegral", &PythonSession::gapIntegral)
         .def("getprobleminfo", &PythonSession::problemInfo)
         .def("getcircuitprops", &PythonSession::circuitProps)
         .def("nummeshnodes", &PythonSession::numNodes)

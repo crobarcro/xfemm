@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,7 @@ from xfemm import FemmSession, SessionStateError, XfemmError
 
 MODEL = Path(__file__).parents[2] / "cfemm" / "fsolver" / "test" / "Temp.fem"
 UNIFORM_MODEL = Path(__file__).parent / "data" / "uniform.fem"
+TILED_MODEL = Path(__file__).parents[2] / "mfemm" / "testing" / "tiled_ring.json"
 
 
 def test_session_lifecycle_and_numpy_results():
@@ -71,3 +73,60 @@ def test_block_selection_change_rebuilds_stress_tensor_mask():
     selected_scale = np.max(np.abs(selected))
     assert selected_scale > 1e-14
     assert np.max(np.abs(cleared)) < selected_scale * 1e-3
+
+
+def test_compressed_tiled_session_uses_same_object_for_solve_and_postprocessing(tmp_path):
+    model = json.loads(TILED_MODEL.read_text())
+    model["materials"][0]["bh"] = [[0, 0], [0.5, 400], [1, 900], [1.5, 2500]]
+    model["tiles"][0]["repeat"].update(count=6, closure="periodic")
+    filename = tmp_path / "tiled.JSON"
+    filename.write_text(json.dumps(model))
+
+    with FemmSession(filename) as session:
+        session.setNativeInstanced(True)
+        session.setNativeWarmStart(True)
+        session.setInstanceOverride(1, 1, currentScale=2)
+        session.setCircuit("phase", "current", 10)
+        count = session.mesh()
+        assert count > 0
+        first = session.solve()
+        assert first["nativeInstanced"] and not first["warmStartUsed"]
+        assert first["elementCount"] == count
+        second = session.solve()
+        assert second["warmStartUsed"]
+        assert not session.instancedInfo()["postProcessorReady"]
+        assert first["nodeCount"] == second["nodeCount"] == session.nummeshnodes()
+        assert session.instancedInfo()["viewGenerationCount"] == 1
+        assert session.instancedInfo()["nativeOrderingBuildCount"] == 1
+        assert session.instancedInfo()["materializationCount"] == 0
+
+        field = session.getb(0.055, 0.004)
+        assert np.all(np.isfinite(field)) and np.linalg.norm(field) > 0
+        linkage = session.getcircuitprops("phase")[2]
+        assert abs(linkage) > 0
+        np.testing.assert_allclose(session.result()["fluxLinkage"], [linkage])
+        assert session.instancedInfo()["postProcessorReady"]
+        assert session.totalfieldenergy().real > 0
+        session.reject()
+        with pytest.raises(SessionStateError, match="solve first"):
+            session.result()
+
+        session.setNativeInstanced(False)
+        reference = session.solve()
+        assert not reference["nativeInstanced"]
+        np.testing.assert_allclose(session.getb(0.055, 0.004), field, rtol=1e-5, atol=1e-8)
+        assert session.instancedInfo()["materializationCount"] == 1
+        session.setNativeInstanced(True)
+        assert session.solve()["nativeInstanced"]
+        assert session.instancedInfo()["materializationCount"] == 1
+        session.accept()
+
+
+def test_rotational_fem_can_use_the_compressed_solver():
+    tile = MODEL.parents[2] / "fpproc" / "test" / "fixtures" / "d_ring_tile.fem"
+    with FemmSession(tile) as session:
+        session.setRotationalInstances(0, 0, 8)
+        session.setNativeInstanced(True)
+        assert session.solve()["nativeInstanced"]
+        assert session.instancedInfo()["instanceCount"] == 8
+        assert session.instancedInfo()["materializationCount"] == 0
