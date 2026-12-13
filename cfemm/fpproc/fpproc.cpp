@@ -5326,7 +5326,7 @@ CComplex FPProc::GetVoltageDrop(int circnum) const
                     else FluxLinkage+=AxiInt(a,A,U,r);
                 }
             }
-            Volts=(2.*PI*Frequency/atot)*FluxLinkage;
+            Volts=(2.*PI*I*Frequency/atot)*FluxLinkage;
         }
     }
 
@@ -5385,9 +5385,9 @@ CComplex FPProc::GetFluxLinkage(int circnum) const
 
         // For a non-zero frequency, things aren't too bad.  Any
         // voltage that we have must be solely due to flux linkage.
-        // To get the flux linkage, just divide the voltage by the frequency.
+        // To get the flux linkage, just divide the voltage by j*omega.
         if (Frequency!=0)
-            FluxLinkage=GetVoltageDrop(circnum)/(2.*PI*Frequency);
+            FluxLinkage=GetVoltageDrop(circnum)/(2.*PI*I*Frequency);
 
         // The zero frequency case is the interesting one, because
         // there are lots of annoying special cases.

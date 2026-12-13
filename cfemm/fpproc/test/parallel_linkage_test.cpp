@@ -60,6 +60,24 @@ int main()
     }
     ok &= check(post, 0, 4.0, "nonconductive parallel");
 
+    // Check V and linkage independently so two compensating phase errors
+    // cannot pass by round-tripping the parallel voltage.
+    post.Frequency = 50;
+    const double omega = 2*std::acos(-1.0)*post.Frequency;
+    const auto voltage = post.GetVoltageDrop(0);
+    if (!(std::abs(voltage.re) < 1e-12 && std::abs(voltage.im - 4*omega) < 1e-10)) {
+        std::cerr << "Expected parallel voltage j*omega*4\n";
+        ok = false;
+    }
+    ok &= check(post, 0, 4.0, "AC parallel");
+    post.circproplist[0].CircType = 1;
+    post.blocklist[0].Turns = 1;
+    post.blocklist[1].Turns = -1;
+    ok &= check(post, 0, -4.0, "AC series with opposing turns");
+    post.circproplist[0].CircType = 0;
+    post.blocklist[1].Turns = 1;
+    post.Frequency = 0;
+
     // Circuit 2 deliberately equals blocklist.size(). Passing the completed
     // loop index would silently return its 6 Wb when querying circuit 1.
     post.blocklist[0].InCircuit = 1;
