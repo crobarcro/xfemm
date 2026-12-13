@@ -18,7 +18,8 @@ function [rules, vars] = mmake_rule_1 (mexname, vars, varargin)
             rules(1).commands = sprintf ('mex ${MEXFLAGS} $^ ${MEXLIBS} --output $@');
         else
             if options.AddStdCppLib
-                rules(1).commands = sprintf ('mex ${MEXFLAGS} ${COMPILERKEY}="${COMPILER}" ${OPTIMFLAGSKEY}="${OPTIMFLAGS}" ${CXXFLAGSKEY}="${CXXFLAGS}" ${LDFLAGSKEY}="${LDFLAGS}" LINKLIBS="${LINKLIBS}" $^ ${MEXLIBS} -output $@');
+                % Overriding LINKLIBS replaces the libraries mex collects from -L and -l.
+                rules(1).commands = sprintf ('mex ${MEXFLAGS} ${COMPILERKEY}="${COMPILER}" ${OPTIMFLAGSKEY}="${OPTIMFLAGS}" ${CXXFLAGSKEY}="${CXXFLAGS}" ${LDFLAGSKEY}="${LDFLAGS}" LINKLIBS="${LINKLIBS} ${MEXLIBS}" $^ -output $@');
             else
                 rules(1).commands = sprintf ('mex ${MEXFLAGS} ${COMPILERKEY}="${COMPILER}" ${OPTIMFLAGSKEY}="${OPTIMFLAGS}" ${CXXFLAGSKEY}="${CXXFLAGS}" ${LDFLAGSKEY}="${LDFLAGS}" $^ ${MEXLIBS} -output $@');
             end
