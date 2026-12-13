@@ -321,8 +321,8 @@ void printReport(const Report &report)
 void printUsage(const char *program)
 {
     std::cout << "usage: " << program
-              << " [--method conventional|materialized|native|all]"
-                 " [--tiled FILE] [--template-cache FILE] [--redraw FILE] [--repeats N]"
+              << " [--template-cache FILE] [--method conventional|materialized|native|all]"
+                 " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER]\n";
 }
 
@@ -343,12 +343,12 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
-        else if (argument == "--template-cache")
-            options.templateCache = next("--template-cache");
         else if (argument == "--tiled")
             options.tiled = next("--tiled");
         else if (argument == "--redraw")
             options.redraw = next("--redraw");
+        else if (argument == "--template-cache")
+            options.templateCache = next("--template-cache");
         else if (argument == "--repeats")
             options.repeats = std::stoi(next("--repeats"));
         else if (argument == "--instance-divisor")

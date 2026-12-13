@@ -137,6 +137,14 @@ TiledMeshResult assembleTiles(const femm::tiled::TiledModel &model, MesherBacken
             meshed = cache->read(seam, regions);
             if (meshed.mesh.elements.empty() || !femm::mesh::validateSolverMesh(meshed.mesh).valid())
                 throw std::runtime_error("invalid cached template geometry");
+            for (const auto &edge : meshed.mesh.edges)
+                if (edge.boundaryMarker < -1 &&
+                    static_cast<std::size_t>(-(edge.boundaryMarker + 2)) >= model.boundaryProps.size())
+                    throw std::runtime_error("invalid cached edge property");
+            for (const auto &node : meshed.mesh.nodes)
+                if (node.boundaryMarker > 1 &&
+                    static_cast<std::size_t>(node.boundaryMarker - 2) >= model.pointProps.size())
+                    throw std::runtime_error("invalid cached point property");
         } else {
             meshed = mesher.mesh(*problem, request);
         }
