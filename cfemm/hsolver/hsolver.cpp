@@ -42,6 +42,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <cstring>
+#include <cmath>
+#include <fstream>
+#include <memory>
+#include <sstream>
 #include <stdlib.h>
 
 // template instantiation:
@@ -77,7 +81,8 @@ using namespace femm;
 // HSolver construction/destruction
 
 HSolver::HSolver()
-    : meshnode(nullptr)
+    : dT(0)
+    , meshnode(nullptr)
     , Tprev(nullptr)
 {
 
@@ -128,60 +133,43 @@ int HSolver::LoadPrev()
 {
     if (previousSolutionFile.empty())
     {
-        if (dT!=0)
+        if (dT != 0)
         {
             dT = 0;
             WarnMessage("Warning: no previous solution set even though dT is non-zero. Resetting dT...\n");
         }
-        return true;
+        return NOERROR;
     }
 
-	FILE *fp;
-    double x,y;
-    int k;
-	char s[1024],q[256];
+    std::ifstream file(previousSolutionFile);
+    std::string line;
+    while (std::getline(file, line))
+    {
+        std::istringstream header(line);
+        std::string token;
+        if (header >> token && _strnicmp(token.c_str(), "[solution]", 11) == 0)
+            break;
+    }
 
-    if ((fp=fopen(previousSolutionFile.c_str(),"rt"))==NULL)
-	{
-		return BADELEMENTFILE;
-	}
+    int count;
+    if (!std::getline(file, line) || !(std::istringstream(line) >> count) || count != NumNodes)
+        return BADELEMENTFILE;
 
-	// parse the file
-	k=0;
-	while (fgets(s,1024,fp)!=NULL)
-	{
-		sscanf(s,"%s",q);
-		if( _strnicmp(q,"[solution]",11)==0){
-			k=1;
-			break;
-		}
-	}
+    // Commit only a complete temperature vector. A truncated file must
+    // never leave uninitialised values for transient assembly.
+    std::unique_ptr<double[]> temperatures(new double[NumNodes]);
+    for (int i = 0; i < NumNodes; ++i)
+    {
+        double x, y;
+        if (!std::getline(file, line) ||
+            !(std::istringstream(line) >> x >> y >> temperatures[i]) ||
+            !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(temperatures[i]))
+            return BADELEMENTFILE;
+    }
 
-	// case where the solution is never found.
-	if (k==0)
-	{
-		fclose(fp);
-		return BADELEMENTFILE;
-	}
-
-	// read in the solution
-	fgets(s,1024,fp);
-	sscanf(s,"%i",&k);
-	if(k!=NumNodes)
-	{
-		fclose(fp);
-		return BADELEMENTFILE;
-	}
-
-    Tprev=new double[NumNodes];
-
-	for(k=0;k<NumNodes;k++)
-	{
-		fgets(s,1024,fp);
-		sscanf(s,"%lf	%lf	%lf",&x,&y,&Tprev[k]);
-	}
-
-	return 0;
+    delete[] Tprev;
+    Tprev = temperatures.release();
+    return NOERROR;
 }
 
 LoadMeshErr HSolver::LoadMesh(bool deleteFiles)
@@ -865,9 +853,14 @@ bool HSolver::runSolver(bool verbose)
         return false;
     }
 
-    if (!LoadPrev() && verbose)
+    if (LoadPrev() != NOERROR)
     {
-        PrintMessage("Loading previous solution\n");
+        WarnMessage("Could not read the previous heat-flow solution specified by [PrevSoln].\n");
+        return false;
+    }
+    if (verbose && !previousSolutionFile.empty())
+    {
+        PrintMessage("Loaded previous solution\n");
     }
 
     // renumber using Cuthill-McKee
