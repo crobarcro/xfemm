@@ -14,22 +14,25 @@ namespace femm {
 namespace mesh {
 
 /**
- * Orientation-preserving rigid transform in the xy plane.
- *
- * The type deliberately cannot express a reflection: reflections reverse
- * element orientation and magnetisation handedness and need separate semantics.
- * A rotation followed by a translation preserves signed element area.
+ * Orthogonal planar transform followed by a translation. With reflectY,
+ * negate the local y coordinate before rotating about the origin. The
+ * reflection axis is the local x axis. Magnetic field vectors are axial.
  */
 struct RigidTransform2D {
     double rotationDegrees = 0.0;
     double translationXMetres = 0.0;
     double translationYMetres = 0.0;
+    bool reflectY = false;
 
     bool isFinite() const;
-    /** Transform a point: rotate about the origin, then translate. */
+    /** Transform a point: optionally reflect, rotate, then translate. */
     void applyPoint(double x, double y, double &outX, double &outY) const;
-    /** Transform a direction: rotate only. */
+    /** Transform a polar vector without translating. */
     void applyDirection(double x, double y, double &outX, double &outY) const;
+    /** In-plane magnetisation is axial under reflection, unlike position. */
+    double magneticAngle(double localDegrees) const {
+        return rotationDegrees + (reflectY ? 180. - localDegrees : localDegrees);
+    }
     /** Build a transform that rotates about a declared centre. */
     static RigidTransform2D rotationAbout(double centerXMetres, double centerYMetres,
                                           double angleDegrees);

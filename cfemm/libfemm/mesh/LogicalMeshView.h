@@ -62,6 +62,9 @@ public:
     /** Raw template boundary markers of the three element sides. */
     std::array<std::int32_t, 3> elementEdgeMarkers(MeshIndex element) const;
     std::int32_t elementRegionAttribute(MeshIndex element) const;
+    bool instanceReflected(std::size_t instance) const {
+        return m_instances.at(instance).transform.reflectY;
+    }
     std::size_t elementInstance(MeshIndex element) const;
     ElementProvenance elementProvenance(MeshIndex element) const;
     NodeProvenance nodeProvenance(MeshIndex node) const;
@@ -118,6 +121,8 @@ public:
     std::size_t expandedByteCount() const;
 
 private:
+    std::array<std::int32_t, 3> localEdgeMarkers(MeshIndex element) const;
+    bool m_hasReflections = false;
     std::vector<MeshTemplate> m_templates;
     std::vector<MeshInstance> m_instances;
     bool m_valid = false;
