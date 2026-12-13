@@ -219,9 +219,9 @@ Report runTiled(const Options &options, const std::string &method)
     owned->pathName.clear();
 
     auto solver = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(std::move(owned)), solver);
     solver->setNativeMultigrid(options.multigrid);
     solver->setTemplateOrdering(options.templateOrdering);
-    AnalysisSession session(ModelDefinition(std::move(owned)), solver);
     session.setInstancedMesh(std::move(meshed.instanced));
     if (method == "native")
         session.setNativeInstanced(true);
@@ -318,9 +318,10 @@ void printReport(const Report &report)
 
 void printUsage(const char *program)
 {
+    std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
               << " [--method conventional|materialized|native|all]"
-                 " [--template-ordering] [--multigrid] [--tiled FILE] [--redraw FILE] [--repeats N]"
+                 " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER]\n";
 }
 
@@ -366,12 +367,13 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.repeats < 1)
+        options.repeats = 1;
+
     if ((options.templateOrdering || options.multigrid) && options.method != "native") {
         std::cerr << "--template-ordering and --multigrid require --method native\n";
         return 2;
     }
-    if (options.repeats < 1)
-        options.repeats = 1;
 
     try {
         printHeader();
