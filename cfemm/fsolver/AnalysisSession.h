@@ -221,7 +221,8 @@ public:
                     std::shared_ptr<AnalysisSolverBackend> backend);
     /** Load a tiled-magnetic JSON file and mesh its templates with Tangle. */
     static std::unique_ptr<AnalysisSession> fromTiledModelFile(
-        const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend);
+        const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend,
+        const std::string &templateCache = {});
 
     const ModelDefinition &model() const { return m_model; }
     const SolveParameters &solveParameters() const { return m_parameters; }

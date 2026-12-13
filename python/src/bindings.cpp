@@ -25,16 +25,18 @@ namespace {
 
 class PythonSession {
 public:
-    explicit PythonSession(const std::string &filename)
+    PythonSession(const std::string &filename, const std::string &cache)
     {
         m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
         std::string extension = filename.size() >= 5 ? filename.substr(filename.size() - 5) : "";
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return std::tolower(c); });
         if (extension == ".json") {
-            m_session = femm::AnalysisSession::fromTiledModelFile(filename, m_solver);
+            m_session = femm::AnalysisSession::fromTiledModelFile(filename, m_solver, cache);
             return;
         }
+        if (!cache.empty())
+            throw std::invalid_argument("template_cache requires a tiled JSON model");
         std::unique_ptr<femm::FemmProblem> owned(
             new femm::FemmProblem(femm::FileType::MagneticsFile));
         std::shared_ptr<femm::FemmProblem> view(owned.get(), [](femm::FemmProblem *) {});
@@ -299,7 +301,8 @@ PYBIND11_MODULE(_xfemm, module)
 {
     module.doc() = "Native xfemm analysis session";
     py::class_<PythonSession>(module, "NativeSession")
-        .def(py::init<const std::string &>())
+        .def(py::init<const std::string &, const std::string &>(),
+             py::arg("filename"), py::arg("template_cache") = "")
         .def("set_backend", &PythonSession::setBackend)
         .def("mesh", &PythonSession::mesh)
         .def("set_rotational_instances", &PythonSession::setRotationalInstances)

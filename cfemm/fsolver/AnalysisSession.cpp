@@ -216,7 +216,8 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureMesh()
 }
 
 std::unique_ptr<AnalysisSession> AnalysisSession::fromTiledModelFile(
-    const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend)
+    const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend,
+    const std::string &templateCache)
 {
     std::ifstream input(filename);
     if (!input)
@@ -234,7 +235,8 @@ std::unique_ptr<AnalysisSession> AnalysisSession::fromTiledModelFile(
         throw std::runtime_error("invalid tiled model: " + validation.diagnostics.front().message);
 
     fmesher::TangleMesherBackend mesher;
-    auto meshed = fmesher::meshTiledModel(model, mesher);
+    auto meshed = templateCache.empty() ? fmesher::meshTiledModel(model, mesher)
+                                        : fmesher::meshTiledModelCached(model, mesher, templateCache);
     if (!meshed.ok)
         throw std::runtime_error("could not mesh tiled model: " +
                                  (meshed.diagnostics.empty() ? filename
