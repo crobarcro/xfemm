@@ -410,6 +410,27 @@ bool testTemplateSides()
 }
 
 // G6: the compact representation does not scale with logical element count.
+bool testWeldedPointMarkers()
+{
+    auto ring = makeRing(60., 6);
+    auto &nodes = ring.templates[0].localMesh.nodes;
+    nodes[0].boundaryMarker = 2;
+    nodes[2].boundaryMarker = 1; // generic boundary, no point condition
+    std::vector<MaterializationDiagnostic> diagnostics;
+    const auto view = LogicalMeshView::build(ring, diagnostics);
+    const auto full = ring.materialize();
+    REQUIRE(view.valid() && full.succeeded());
+    for (const auto &map : full.provenance.nodeMap) {
+        REQUIRE(full.mesh.nodes[map[0]].boundaryMarker == 2);
+        REQUIRE(view.nodeBoundaryMarker(map[0]) == 2);
+        REQUIRE(view.nodeBoundaryMarker(map[1]) == 0);
+    }
+    nodes[2].boundaryMarker = 3;
+    REQUIRE(!LogicalMeshView::build(ring, diagnostics).valid());
+    REQUIRE(!ring.materialize().succeeded());
+    return true;
+}
+
 bool testMemoryScaling()
 {
     const MeshTemplate block = makeBlockTemplate(6, 6);
@@ -453,6 +474,7 @@ int main()
         {"H5-mirror-sides", testH5MirrorSides},
         {"adjacency-and-ordering", testAdjacencyAndOrdering},
         {"template-sides", testTemplateSides},
+        {"welded-point-markers", testWeldedPointMarkers},
         {"memory-scaling", testMemoryScaling},
     };
     bool success = true;

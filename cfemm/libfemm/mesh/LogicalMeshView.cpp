@@ -73,6 +73,9 @@ LogicalMeshView LogicalMeshView::build(const InstancedMesh &instanced,
         for (MeshIndex local = 0; local < localMesh.nodes.size(); ++local) {
             const std::size_t root = plan.root[plan.instanceBase[i] + local];
             if (rootToGlobal[root] == InvalidMeshIndex) {
+                const auto marker = plan.pointMarker[root];
+                if (marker && marker != localMesh.nodes[local].boundaryMarker)
+                    view.m_pointOverrides.emplace_back(nextNode, marker);
                 rootToGlobal[root] = nextNode++;
                 representative.push_back({view.m_instances[i].templateIndex, i, local});
                 weldedGlobal.push_back(0);
@@ -254,6 +257,10 @@ void LogicalMeshView::allNodeCoordinates(std::vector<double> &x, std::vector<dou
 
 std::int32_t LogicalMeshView::nodeBoundaryMarker(MeshIndex node) const
 {
+    const auto it = std::lower_bound(m_pointOverrides.begin(), m_pointOverrides.end(), node,
+        [](const auto &entry, MeshIndex index) { return entry.first < index; });
+    if (it != m_pointOverrides.end() && it->first == node)
+        return it->second;
     const NodeProvenance provenance = nodeProvenance(node);
     return m_templates[provenance.templateIndex]
         .localMesh.nodes[provenance.localNode]
@@ -569,6 +576,7 @@ std::size_t LogicalMeshView::storedByteCount() const
     bytes += m_weldedGlobalToLocal.size() *
              sizeof(std::pair<MeshIndex, std::pair<std::size_t, MeshIndex>>);
     bytes += m_instanceElementBase.size() * sizeof(std::size_t);
+    bytes += m_pointOverrides.size() * sizeof(m_pointOverrides.front());
     bytes += m_markedEdges.size() *
              sizeof(std::pair<std::pair<MeshIndex, MeshIndex>, std::int32_t>);
     bytes += m_periodicConstraints.size() * sizeof(SolverMesh::PeriodicConstraint);

@@ -290,6 +290,24 @@ bool buildWeldPlan(const InstancedMesh &instanced, WeldPlan &plan,
     plan.root.resize(totalNodes);
     for (std::size_t i = 0; i < totalNodes; ++i)
         plan.root[i] = welds.find(i);
+
+    // A seam may carry the point condition on either side. Generic boundary
+    // markers 0/1 must not mask it when that side is encountered first.
+    plan.pointMarker.assign(totalNodes, 0);
+    for (std::size_t i = 0; i < instanced.instances.size(); ++i) {
+        const auto &nodes = instanced.templates[instanced.instances[i].templateIndex].localMesh.nodes;
+        for (std::size_t n = 0; n < nodes.size(); ++n) {
+            const auto marker = nodes[n].boundaryMarker;
+            if (marker <= 1) continue;
+            auto &resolved = plan.pointMarker[plan.root[plan.instanceBase[i] + n]];
+            if (resolved && resolved != marker) {
+                addDiagnostic(diagnostics, MaterializationDiagnosticCategory::PointMarkerConflict,
+                              i, n, 0, "welded nodes have conflicting point conditions");
+                return false;
+            }
+            resolved = marker;
+        }
+    }
     return true;
 }
 
@@ -828,7 +846,7 @@ MaterializationResult InstancedMesh::materialize() const
                 double x = 0.0, y = 0.0;
                 instance.transform.applyPoint(node.x, node.y, x, y);
                 rootToGlobal[root] = result.mesh.nodes.size();
-                result.mesh.nodes.push_back({x, y, node.boundaryMarker});
+                result.mesh.nodes.push_back({x, y, plan.pointMarker[root] ? plan.pointMarker[root] : node.boundaryMarker});
                 result.provenance.nodeProvenance.push_back(
                     {instance.templateIndex, i, n});
             }

@@ -29,6 +29,8 @@ struct WeldPlan {
      * index in instance-then-local order that belongs to the weld class.
      */
     std::vector<std::size_t> root;
+    // Explicit point condition (>1) by weld class. Zero means none.
+    std::vector<std::int32_t> pointMarker;
 };
 
 /**

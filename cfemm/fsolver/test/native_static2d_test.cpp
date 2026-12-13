@@ -348,7 +348,9 @@ bool compareOptimizedAssembly(bool batch, bool cache)
                 source.magnetisationRotationDegrees =
                     (i % 2 ? 45. : 90.) - ring.instances[i].transform.rotationDegrees;
             else
-                source.currentScale = i % 2 ? -1. : 1.;
+                // With the full inner rim pinned, alternating every single
+                // sector would cancel the load on every free outer node.
+                source.currentScale = (i / 2) % 2 ? -1. : 1.;
             ring.instances[i].regionOverrides.push_back(source);
         }
         a.setInstancedMesh(ring);
