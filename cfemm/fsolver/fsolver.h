@@ -57,6 +57,7 @@ struct NativeStaticSolveReport {
     bool seedUsed = false;
     std::size_t stiffnessEntries = 0;
     std::size_t stiffnessReuses = 0;
+    std::size_t volumeBatches = 0;
     double volumeAssemblySeconds = 0.;
     std::size_t assemblies = 0;
     std::size_t linearIterations = 0;
@@ -138,7 +139,7 @@ public:
                        femm::NativeStaticSolveReport *report = nullptr,
                        bool checkNonlinearResidual = false,
                        const std::vector<double> *seed = nullptr,
-                       bool cacheIsotropicStiffness = false);
+                       bool cacheIsotropicStiffness = false, bool batchVolume = false);
     /**
      * @brief WriteStatic2D
      * @param L
