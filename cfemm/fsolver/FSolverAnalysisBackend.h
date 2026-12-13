@@ -77,6 +77,9 @@ public:
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
     std::size_t nativeOrderingBuildCount() const { return m_nativeOrderingBuilds; }
 
+    /** Opt into solve-local reuse of rotation-invariant planar element stiffness. */
+    void setNativeStiffnessCache(bool enabled) { m_cacheStiffness = enabled; }
+
     struct NativeSolveReport {
         NativeStaticSolveReport first;
         NativeStaticSolveReport coldRetry;
@@ -123,6 +126,7 @@ private:
     std::unique_ptr<FSolver> m_solver;
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
+    bool m_cacheStiffness = false;
     bool m_nativeMode = false;
     std::shared_ptr<const mesh::LogicalMeshView> m_nativeView;
     std::vector<std::size_t> m_nativeLabelBases;

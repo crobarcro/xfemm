@@ -55,6 +55,9 @@ struct NativeStaticSolveReport {
     enum class Status { NotRun, SetupFailure, LinearFailure, NonFinite, IterationLimit, Converged };
     Status status = Status::NotRun;
     bool seedUsed = false;
+    std::size_t stiffnessEntries = 0;
+    std::size_t stiffnessReuses = 0;
+    double volumeAssemblySeconds = 0.;
     std::size_t assemblies = 0;
     std::size_t linearIterations = 0;
     // Norm of the constrained nonlinear residual relative to that assembly's
@@ -134,7 +137,8 @@ public:
                        const std::vector<std::size_t> &nodePermutation = {},
                        femm::NativeStaticSolveReport *report = nullptr,
                        bool checkNonlinearResidual = false,
-                       const std::vector<double> *seed = nullptr);
+                       const std::vector<double> *seed = nullptr,
+                       bool cacheIsotropicStiffness = false);
     /**
      * @brief WriteStatic2D
      * @param L

@@ -21,7 +21,9 @@ legacy and default PETSc. Reused sessions restart the nonlinear solve.
 G5.8's independent physical gates and the registered release CTest
 passed under both backends on the size-only reference. G6 memory scaling
 is verified. The validation stack meets the exit criteria and is ready
-for maintainer review. Milestone H remains future work.
+for maintainer review. Milestone H has started with an opt-in H1
+implementation and [benchmark](instanced-mesh-benchmark.md#h1-isotropic-stiffness-cache).
+H2–H6 remain open.
 
 ## Tracker conventions
 
@@ -547,6 +549,8 @@ These tasks begin only after Milestone G. Each requires its own benchmark and an
 equivalence test against the unoptimised native path.
 
 - [ ] **H1:** cache rigidly rotated isotropic element contributions.
+  - Opt-in native implementation and equivalence tests available. Review
+    the benchmark results before enabling it by default.
 - [ ] **H2:** batch assembly by template and physics-override class.
 - [ ] **H3:** design a versioned persistence format if user workflows require it.
 - [ ] **H4:** transform anisotropic tensors correctly.

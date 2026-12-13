@@ -420,7 +420,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (!system->create(m_solver->NumNodes, bandwidth))
         return false;
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
-                                 ordering, &report, checkNonlinearResidual, seed) != 1)
+                                 ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;
