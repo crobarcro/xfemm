@@ -19,6 +19,11 @@ function Test_femmsession_tiled
     status = session.solve();
     assert(status.success, 'tiled model session solve failed');
 
+    trial = session.result();
+    phase = session.getcircuitprops('phase');
+    assert(abs(phase(3)) > 1e-12);
+    assert(abs(trial.fluxLinkage - phase(3)) < 1e-12);
+
     % A second solve reuses the materialised topology.
     second = session.solve();
     assert(second.success);

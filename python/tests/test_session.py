@@ -83,11 +83,13 @@ def test_series_circuit_properties_use_solved_current(tmp_path):
         at_two_amps = session.getcircuitprops("a")
         assert at_two_amps[0] == 2.0
         assert abs(at_two_amps[2]) > 1e-12
+        np.testing.assert_allclose(session.result()["fluxLinkage"], [at_two_amps[2]], atol=0)
 
         session.setCircuit("a", "current", 3.0)
         session.solve()
         at_three_amps = session.getcircuitprops("a")
         assert at_three_amps[0] == 3.0
+        np.testing.assert_allclose(session.result()["fluxLinkage"], [at_three_amps[2]], atol=0)
         np.testing.assert_allclose(at_three_amps[2], 1.5 * at_two_amps[2], rtol=1e-6)
 
     reordered = tmp_path / "series_circuit_reordered.fem"
