@@ -123,6 +123,7 @@ jobs:
         addpath(fullfile(pwd, 'mfemm', 'testing', 'radial_machine'));
         Test_femmsession;
         Test_femmsession_instanced;
+        Test_tiledmodel_mfemm;
         Test_femmsession_tiled;
         Test_mexhsolver;
         Test_radial_machine_sliding_vs_redraw;"
