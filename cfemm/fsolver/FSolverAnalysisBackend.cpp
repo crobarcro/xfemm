@@ -154,6 +154,13 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
         }
 }
 
+void FSolverAnalysisBackend::setTemplateOrdering(bool enabled)
+{
+    if (m_nativeView && enabled != m_templateOrdering)
+        throw std::logic_error("choose template ordering before native synchronization");
+    m_templateOrdering = enabled;
+}
+
 void FSolverAnalysisBackend::synchronizeNative(
     const ModelDefinition &model, const SolveParameters &parameters,
     const PreparedAnalysis &prepared, std::shared_ptr<const mesh::LogicalMeshView> view,
@@ -183,12 +190,19 @@ void FSolverAnalysisBackend::synchronizeNative(
     m_nativeLabelBases = labelBases;
     m_nativeAirGapPositions = airGapPositions;
     if (topologyChanged) {
-        const auto adjacency = view->buildAdjacency();
-        auto ordering = view->cuthillMcKeeOrdering(adjacency);
+        std::size_t band;
+        std::vector<std::size_t> ordering;
+        if (m_templateOrdering) {
+            ordering = view->templateOrdering(band);
+        } else {
+            const auto adjacency = view->buildAdjacency();
+            ordering = view->cuthillMcKeeOrdering(adjacency);
+            band = mesh::LogicalMeshView::bandwidth(adjacency, ordering);
+        }
         std::vector<std::size_t> newToOld(ordering.size());
         for (std::size_t old = 0; old < ordering.size(); ++old)
             newToOld[ordering[old]] = old;
-        m_nativeBandwidth = static_cast<int>(mesh::LogicalMeshView::bandwidth(adjacency, ordering));
+        m_nativeBandwidth = static_cast<int>(band);
         m_nativeOrdering = std::move(ordering);
         m_nativeNewToOld = std::move(newToOld);
         ++m_nativeOrderingBuilds;

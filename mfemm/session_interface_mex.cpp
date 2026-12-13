@@ -196,7 +196,11 @@ public:
             return postProcessor().processor();
         // A legacy document explicitly opened for display is not the trial result.
         temporary = std::make_unique<FPProc>();
-        openNativePost(*temporary);
+        if (m_solver->hasNativeSessionResult())
+            openNativePost(*temporary);
+        else if (!temporary->OpenDocument(m_session->model().problem(), m_solver->solvedSolver(),
+                                          m_solver->solvedSystem()))
+            throw std::runtime_error("could not initialize trial post-processor");
         return *temporary;
     }
 
@@ -257,7 +261,7 @@ mxArray *trialStruct(SessionGateway &gateway)
     const auto &trial = gateway.trial();
     std::unique_ptr<FPProc> temporary;
     FPProc *post = nullptr;
-    if (gateway.solver().hasNativeSessionResult() && !trial.circuits.empty())
+    if (!trial.circuits.empty())
         post = &gateway.resultPost(temporary);
     const char *fields[] = {"id", "time", "current", "fluxLinkage",
                             "terminalVoltage", "A", "x", "y"};
@@ -270,8 +274,7 @@ mxArray *trialStruct(SessionGateway &gateway)
     mxArray *voltage = mxCreateDoubleMatrix(count, 1, mxCOMPLEX);
     for (mwSize i = 0; i < count; ++i) {
         mxGetPr(current)[i] = trial.circuits[i].current.re; mxGetPi(current)[i] = trial.circuits[i].current.im;
-        const auto linkage = post ? post->GetFluxLinkage(trial.circuits[i].id.value)
-                                  : trial.circuits[i].fluxLinkage;
+        const auto linkage = post->GetFluxLinkage(trial.circuits[i].id.value);
         mxGetPr(flux)[i] = linkage.re; mxGetPi(flux)[i] = linkage.im;
         if (trial.circuits[i].terminalVoltage) {
             mxGetPr(voltage)[i] = trial.circuits[i].terminalVoltage->re;
