@@ -63,4 +63,15 @@ failed = failed + check("Pe", Pe, 0, 2)
 failed = failed + check("Ph ", Ph , 0, 2)
 
 assert(failed==0)
+
+-- The loaded solution retains its circuit table across input edits.
+amps, volts, linkage = mo_getcircuitproperties("Coil C")
+assert(amps ~= nil and amps ~= 0)
+mi_modifycircprop("Coil C", 0, "renamed")
+mi_addcircprop("unsolved", 0, 0)
+savedAmps, savedVolts, savedLinkage = mo_getcircuitproperties("Coil C")
+assert(savedAmps == amps and savedVolts == volts and savedLinkage == linkage)
+assert(mo_getcircuitproperties("renamed") == nil)
+assert(mo_getcircuitproperties("unsolved") == nil)
+
 write("SUCCESS\n")
