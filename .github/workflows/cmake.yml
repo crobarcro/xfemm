@@ -81,30 +81,34 @@ jobs:
   petsc:
     name: PETSc linear solver backend
     runs-on: ubuntu-24.04
+    container: buildpack-deps:trixie-scm
+    defaults:
+      run:
+        shell: bash
     steps:
     - uses: actions/checkout@v4
     - name: Install PETSc (complex)
-      run: sudo apt-get update && sudo apt-get install -y libpetsc-complex-dev
+      run: bash .github/scripts/native-toolchain.sh
     - name: Configure CMake
       run: >
-        cmake -B ${{github.workspace}}/build
+        cmake -B build
         -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}}
         -DXFEMM_USE_PETSc=ON
         -DXFEMM_TANGLE_REPOSITORY=${{env.XFEMM_TANGLE_REPOSITORY}}
         -DXFEMM_TANGLE_REVISION=${{env.XFEMM_TANGLE_REVISION}}
         cfemm
     - name: Build
-      run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} -j2
+      run: cmake --build build --config ${{env.BUILD_TYPE}} -j2
     - name: Test with the legacy backend (default)
       id: legacy_tests
-      working-directory: ${{github.workspace}}/build
+      working-directory: build
       run: ctest -C ${{env.BUILD_TYPE}} --timeout 300 --output-on-failure
     - name: Test with the PETSc backend
       # The machine comparison deliberately fails on meaningful legacy-model
       # discrepancies. Still run PETSc against the same fixtures so its own
       # convergence failures are independently visible in this job.
       if: ${{ success() || (failure() && steps.legacy_tests.outcome == 'failure') }}
-      working-directory: ${{github.workspace}}/build
+      working-directory: build
       run: XFEMM_SOLVER_BACKEND=petsc ctest -C ${{env.BUILD_TYPE}} --timeout 300 --output-on-failure
 
   octave-mex:
