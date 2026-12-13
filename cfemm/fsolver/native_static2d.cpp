@@ -39,6 +39,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 using femm::mesh::MeshIndex;
@@ -178,7 +179,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const std::vector<std::size_t> &nodePermutation,
                             femm::NativeStaticSolveReport *diagnostics,
                             bool checkNonlinearResidual, const std::vector<double> *seed,
-                            bool cacheIsotropicStiffness)
+                            bool cacheIsotropicStiffness, bool batchVolume)
 {
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
@@ -220,6 +221,24 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     std::vector<IsotropicStiffness *> stiffness(cacheIsotropicStiffness ? elementCount : 0);
     std::size_t eligible = 0;
 
+    // Series circuits have already been split by signed turns. Index by the
+    // resolved circuit, never the original circuit name. Functional directions
+    // still use each element's independently evaluated angle.
+    struct LinearContribution {
+        double upper[6];
+        double rhs[3];
+    };
+    struct Batch {
+        std::vector<LinearContribution> linear;
+        std::vector<std::size_t> elements;
+        double density = 0.;
+        double cosine = 0., sine = 0.;
+        bool functional = false;
+    };
+    using BatchKey = std::tuple<std::size_t, int, int, int, double>;
+    std::map<BatchKey, std::size_t> batchIndex;
+    std::vector<Batch> batches;
+
     // Resolve the solver label, block property, and side markers of every
     // logical element once. Side markers use the same encoding as LoadMesh.
     std::vector<int> elementLabel(elementCount, -1);
@@ -243,6 +262,24 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             return 0;
 
         const auto &material = blockproplist[elementBlock[e]];
+        if (batchVolume) {
+            const auto &region = labellist[label];
+            const bool functional = !region.MagDirFctn.empty();
+            const double angle = functional || material.H_c == 0. ? 0. : region.MagDir;
+            if (!std::isfinite(angle))
+                return 0;
+            const BatchKey key{provenance.templateIndex, elementBlock[e], region.InCircuit,
+                               functional ? label : -1, angle};
+            const auto entry = batchIndex.emplace(key, batches.size());
+            if (entry.second) {
+                batches.emplace_back();
+                auto &batch = batches.back();
+                batch.functional = functional;
+                batch.cosine = std::cos(angle * PI / 180.);
+                batch.sine = std::sin(angle * PI / 180.);
+            }
+            batches[entry.first->second].elements.push_back(e);
+        }
         if (cacheIsotropicStiffness && material.LamType == 0 && material.mu_x == material.mu_y) {
             auto &entries = byTemplate[provenance.templateIndex];
             if (entries.size() <= provenance.localElement)
@@ -250,9 +287,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             stiffness[e] = &entries[provenance.localElement];
             ++eligible;
         }
-        if (checkNonlinearResidual) {
-            if (material.BHpoints > 0) {
-                nonlinear = true;
+        if (material.BHpoints > 0) {
+            nonlinear = true;
+            if (checkNonlinearResidual) {
                 isotropicNonlinear &= material.LamType == 0 && material.LamFill == 1. &&
                                       material.mu_x == material.mu_y;
             }
@@ -323,6 +360,27 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             circproplist[i].Case = 0;
             circproplist[i].dV = circproplist[i].dVolts.re;
         }
+    }
+
+    const auto currentDensity = [&](int label, int block) {
+        double t = 0.;
+        const int circuit = labellist[label].InCircuit;
+        if (circuit >= 0) {
+            if (circproplist[circuit].Case == 1)
+                t = circproplist[circuit].J.Re();
+            if (circproplist[circuit].Case == 0)
+                t = -circproplist[circuit].dV.Re() * blockproplist[block].Cduct;
+        }
+        return blockproplist[block].J.re + t;
+    };
+    report.volumeBatches = batches.size();
+    for (auto &batch : batches) {
+        const auto e = batch.elements.front();
+        // A linear batch in a mixed model has a fixed local matrix and load
+        // throughout Newton iteration. Only retain these for this attempt.
+        if (nonlinear && blockproplist[elementBlock[e]].BHpoints == 0)
+            batch.linear.resize(batch.elements.size());
+        batch.density = currentDensity(elementLabel[e], elementBlock[e]);
     }
 
     // Magnetisation direction per element. A functional direction is evaluated
@@ -672,7 +730,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         // Volume element contributions.
         const auto volumeStart = std::chrono::steady_clock::now();
-        for (std::size_t e = 0; e < elementCount; ++e) {
+        const auto assemble = [&](std::size_t e, const Batch *batch, LinearContribution *save) {
             const std::array<int, 3> &n = elementNodes[e];
             const double *x = elementX[e].data();
             const double *y = elementY[e].data();
@@ -741,29 +799,22 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 }
             }
 
-            // Current density in the block.
-            for (int j = 0; j < 3; ++j) {
-                double t = 0;
-                if (labellist[label].InCircuit >= 0) {
-                    const int circuit = labellist[label].InCircuit;
-                    if (circproplist[circuit].Case == 1)
-                        t = circproplist[circuit].J.Re();
-                    if (circproplist[circuit].Case == 0)
-                        t = -circproplist[circuit].dV.Re() * blockproplist[block].Cduct;
-                }
-                K = -(blockproplist[block].J.re + t) * a / 3.;
-                be[j] += K;
-            }
+            const double density = batch ? batch->density : currentDensity(label, block);
+            for (double &value : be)
+                value += -density * a / 3.;
 
-            // Constant or functional magnetisation in the block.
-            const double magDir = elementMagDir[e];
-            for (int j = 0; j < 3; ++j) {
-                const int k = (j + 1 == 3) ? 0 : j + 1;
-                K = 0.0001 * blockproplist[block].H_c *
-                    (std::cos(magDir * PI / 180.) * (x[k] - x[j]) +
-                     std::sin(magDir * PI / 180.) * (y[k] - y[j])) / 2.;
-                be[j] += K;
-                be[k] += K;
+            if (blockproplist[block].H_c != 0.) {
+                const double angle = elementMagDir[e] * PI / 180.;
+                const bool constant = batch && !batch->functional;
+                const double cosine = constant ? batch->cosine : std::cos(angle);
+                const double sine = constant ? batch->sine : std::sin(angle);
+                for (int j = 0; j < 3; ++j) {
+                    const int k = (j + 1) % 3;
+                    K = 0.0001 * blockproplist[block].H_c *
+                        (cosine * (x[k] - x[j]) + sine * (y[k] - y[j])) / 2.;
+                    be[j] += K;
+                    be[k] += K;
+                }
             }
 
             // Initialise the linear permeabilities for every attempt. With a
@@ -891,13 +942,45 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     }
             }
 
+            if (save) {
+                int index = 0;
+                for (int j = 0; j < 3; ++j) {
+                    for (int k = j; k < 3; ++k)
+                        save->upper[index++] = -Me[j][k];
+                    save->rhs[j] = be[j];
+                }
+            }
             for (int j = 0; j < 3; ++j) {
                 for (int k = j; k < 3; ++k)
                     L.add_to(-Me[j][k], n[j], n[k]);
                 L.rhs()[n[j]] -= be[j];
             }
+        };
+        if (batchVolume) {
+            for (auto &batch : batches) {
+                if (batch.linear.empty()) {
+                    for (auto e : batch.elements)
+                        assemble(e, &batch, nullptr);
+                } else if (iteration == 0) {
+                    for (std::size_t i = 0; i < batch.elements.size(); ++i)
+                        assemble(batch.elements[i], &batch, &batch.linear[i]);
+                } else {
+                    for (std::size_t i = 0; i < batch.elements.size(); ++i) {
+                        const auto &n = elementNodes[batch.elements[i]];
+                        const auto &saved = batch.linear[i];
+                        int index = 0;
+                        for (int j = 0; j < 3; ++j) {
+                            for (int k = j; k < 3; ++k)
+                                L.add_to(saved.upper[index++], n[j], n[k]);
+                            L.rhs()[n[j]] -= saved.rhs[j];
+                        }
+                    }
+                }
+            }
+        } else {
+            for (std::size_t e = 0; e < elementCount; ++e)
+                assemble(e, nullptr, nullptr);
         }
-
         report.volumeAssemblySeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - volumeStart).count();
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);

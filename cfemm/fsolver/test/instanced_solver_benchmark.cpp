@@ -56,6 +56,7 @@ struct Options {
     int instanceDivisor = 1;
     double innerAngle = 0.0;
     double outerAngle = 0.0;
+    bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
 };
@@ -160,7 +161,7 @@ void runRepeats(AnalysisSession &session, const Options &options, Report &report
         const auto &stats = native->nativeSolveReport().first;
         std::cerr << "cache=" << options.stiffnessCache << " median_volume_s=" << median(volumeTimes)
                   << " assemblies=" << stats.assemblies << " entries=" << stats.stiffnessEntries
-                  << " reuses=" << stats.stiffnessReuses << '\n';
+                  << " reuses=" << stats.stiffnessReuses << " batches=" << stats.volumeBatches << '\n';
     }
     report.firstSolveSeconds = times.front();
     report.solveSeconds = median(times);
@@ -235,6 +236,7 @@ Report runTiled(const Options &options, const std::string &method)
     owned->pathName.clear();
 
     auto solver = std::make_shared<FSolverAnalysisBackend>();
+    solver->setNativeVolumeBatching(options.batchVolume);
     solver->setNativeStiffnessCache(options.stiffnessCache == "on");
     AnalysisSession session(ModelDefinition(std::move(owned)), solver);
     solver->setNativeMultigrid(options.multigrid);
@@ -339,7 +341,7 @@ void printUsage(const char *program)
     std::cout << "usage: " << program
               << " [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
-                 " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off]\n";
+                 " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
 
 } // namespace
@@ -359,6 +361,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--batch-volume")
+            options.batchVolume = true;
         else if (argument == "--stiffness-cache")
             options.stiffnessCache = next("--stiffness-cache");
         else if (argument == "--tiled")
@@ -388,6 +392,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.batchVolume && options.stiffnessCache.empty())
+        options.stiffnessCache = "off";
     if (!options.stiffnessCache.empty() &&
         (options.method != "native" ||
          (options.stiffnessCache != "on" && options.stiffnessCache != "off"))) {

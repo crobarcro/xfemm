@@ -23,7 +23,8 @@ passed under both backends on the size-only reference. G6 memory scaling
 is verified. The validation stack meets the exit criteria and is ready
 for maintainer review. Milestone H has started with an opt-in H1
 implementation and [benchmark](instanced-mesh-benchmark.md#h1-isotropic-stiffness-cache).
-H2–H6 remain open.
+H2 also has opt-in volume batching and mixed-material reuse under review.
+H3–H6 remain open.
 
 ## Tracker conventions
 

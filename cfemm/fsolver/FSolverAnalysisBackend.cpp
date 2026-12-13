@@ -447,7 +447,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_nativeMultigrid)
         system->set_precision(std::min(m_solver->Precision, 1e-11));
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
-                                 ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness) != 1)
+                                 ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
+                                 m_batchVolume) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

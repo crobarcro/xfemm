@@ -154,33 +154,61 @@ std::unique_ptr<FemmProblem> makeNonlinearProblem()
     return problem;
 }
 
-bool testH1StiffnessCache()
+bool compareOptimizedAssembly(bool batch, bool cache)
 {
-    enum Case { Linear, Nonlinear, Displaced, Laminated, TwoTemplates };
-    for (auto scenario : {Linear, Nonlinear, Displaced, Laminated, TwoTemplates}) {
+    enum Case { Linear, Nonlinear, Displaced, Laminated, TwoTemplates, Mixed, Magnets };
+    for (auto scenario : {Linear, Nonlinear, Displaced, Laminated, TwoTemplates, Mixed, Magnets}) {
         auto baseline = std::make_shared<FSolverAnalysisBackend>();
         auto cached = std::make_shared<FSolverAnalysisBackend>();
-        cached->setNativeStiffnessCache(true);
+        cached->setNativeStiffnessCache(cache);
+        cached->setNativeVolumeBatching(batch);
         baseline->setStaticAssemblyCapture(true);
         cached->setStaticAssemblyCapture(true);
         const auto problem = [scenario]() {
-            auto model = scenario == Nonlinear ? makeNonlinearProblem() : makeProblem();
+            auto model = (scenario == Nonlinear || scenario == Mixed)
+                ? makeNonlinearProblem() : makeProblem();
+            if (scenario == Mixed) {
+                auto air = std::make_unique<CMMaterialProp>();
+                air->BlockName = "air";
+                air->mu_x = air->mu_y = 1.;
+                model->blockproplist.push_back(std::move(air));
+                auto label = std::make_unique<CMBlockLabel>();
+                label->BlockType = 1;
+                label->BlockTypeName = "air";
+                label->InCircuit = -1;
+                model->labellist.push_back(std::move(label));
+            }
             if (scenario == Laminated) {
                 auto &material = dynamic_cast<CMMaterialProp &>(*model->blockproplist[0]);
                 material.LamType = 1;
                 material.LamFill = 0.9;
+            }
+            if (scenario == Magnets) {
+                dynamic_cast<CMMaterialProp &>(*model->blockproplist[0]).H_c = 100.;
+                dynamic_cast<CMBlockLabel &>(*model->labellist[0]).InCircuit = -1;
             }
             return model;
         };
         AnalysisSession a(ModelDefinition(problem()), baseline);
         AnalysisSession b(ModelDefinition(problem()), cached);
         auto ring = makeRing(12);
+        if (scenario == Mixed)
+            ring.templates[0].localMesh.elements[1].regionAttribute = 2;
         // Within the weld tolerance, but large enough to change stiffness.
         if (scenario == Displaced)
             ring.instances[5].transform.rotationDegrees += 1e-6;
         if (scenario == TwoTemplates) {
             ring.templates.push_back(makeWedgeTemplate(1., 2., 30.));
             ring.instances[4].templateIndex = 1;
+        }
+        for (std::size_t i = 0; i < ring.instances.size(); ++i) {
+            InstanceRegionOverride source;
+            if (scenario == Magnets)
+                source.magnetisationRotationDegrees =
+                    (i % 2 ? 45. : 90.) - ring.instances[i].transform.rotationDegrees;
+            else
+                source.currentScale = i % 2 ? -1. : 1.;
+            ring.instances[i].regionOverrides.push_back(source);
         }
         a.setInstancedMesh(ring);
         b.setInstancedMesh(ring);
@@ -191,13 +219,15 @@ bool testH1StiffnessCache()
         REQUIRE(xfemm_test::compareNodalSolutions(reference, result).passed);
         REQUIRE(baseline->nativeSolveReport().first.stiffnessEntries == 0);
         const auto &report = cached->nativeSolveReport().first;
-        const std::size_t entries = scenario == Laminated ? 0 : scenario == TwoTemplates ? 4 : 2;
+        REQUIRE(baseline->nativeSolveReport().first.volumeBatches == 0);
+        REQUIRE(report.volumeBatches == (batch ? (scenario == Magnets ? 2 : scenario == Mixed ? 13 : 12) : 0));
+        const std::size_t entries = !cache || scenario == Laminated ? 0 : scenario == TwoTemplates ? 4 : 2;
         REQUIRE(report.stiffnessEntries == entries);
         REQUIRE(report.assemblies > 0);
-        if (scenario == Nonlinear)
+        if (scenario == Nonlinear || scenario == Mixed)
             REQUIRE(report.assemblies > 1);
         const auto expected = entries ? 24 * report.assemblies - entries : 0;
-        if (scenario == Displaced)
+        if (cache && scenario == Displaced)
             REQUIRE(report.stiffnessReuses > 0 && report.stiffnessReuses < expected);
         else
             REQUIRE(report.stiffnessReuses == expected);
@@ -499,7 +529,9 @@ bool testWarmStartColdRetry()
 int main()
 {
     const std::vector<std::pair<std::string, bool (*)()>> tests = {
-        {"H1-stiffness-cache", testH1StiffnessCache},
+        {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
+        {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},
+        {"H2-with-H1", [] { return compareOptimizedAssembly(true, true); }},
         {"ring-equivalence", testRingEquivalence},
         {"nonlinear-equivalence", testNonlinearEquivalence},
         {"periodic-matrix-equivalence", testPeriodicEquivalence},
