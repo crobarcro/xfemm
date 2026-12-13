@@ -42,16 +42,20 @@ classdef femmsession < fpproc
     end
 
     methods
-        function this = femmsession(filename)
+        function this = femmsession(filename, varargin)
             %FEMMSESSION Load FILENAME and create a native analysis session.
             %   A .fem file is loaded as a normal problem; a .json file is a
             %   tiled-magnetic model whose tiles are meshed once and repeated.
-            narginchk(1, 1);
+            %   S = xfemm.femmsession(JSONFILE, CACHEFILE) creates a missing
+            %   template cache or loads it without remeshing. Use a new path
+            %   after changing the tile geometry or mesh sizing.
+            narginchk(1, 2);
             this@fpproc();
             [~, ~, extension] = fileparts(filename);
             if strcmpi(extension, '.json')
-                this.sessionHandle = session_interface_mex('newtiled', filename);
+                this.sessionHandle = session_interface_mex('newtiled', filename, varargin{:});
             else
+                narginchk(1, 1);
                 this.sessionHandle = session_interface_mex('new', filename);
                 this.FemmProblem = loadfemmfile(filename);
             end

@@ -15,7 +15,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -448,10 +451,74 @@ int checkRelativeAngleInvariance()
     return 0;
 }
 
+int checkTemplateCache()
+{
+    using namespace femm;
+    auto model = makeTwoTileModel();
+    fmesher::TangleMesherBackend backend;
+    const auto path = "h3-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()) + ".mesh";
+    auto saved = fmesher::meshTiledModelCached(model, backend, path);
+    if (!saved.ok || saved.templatesLoaded)
+        return fail("could not create template cache");
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() { std::remove(path.c_str()); }
+    } cleanup{path};
+
+    // Reuse the same meshes for a different sector and winding.
+    for (auto &tile : model.tiles)
+        tile.repeat.count /= 2;
+    model.tiles[1].geometry.labels[0].turns = -3;
+    auto loaded = fmesher::meshTiledModelCached(model, backend, path);
+    auto fresh = fmesher::meshTiledModel(model, backend);
+    if (!loaded.ok || !loaded.templatesLoaded || !fresh.ok ||
+        templateTopologyIdentity(loaded.instanced) != templateTopologyIdentity(fresh.instanced) ||
+        instanceLayoutIdentity(loaded.instanced) != instanceLayoutIdentity(fresh.instanced) ||
+        loaded.instanced.templateLabels[1][0].Turns != -3)
+        return fail("H3 changed topology or retained old physics");
+
+    const auto solve = [&](InstancedMesh mesh) {
+        auto problem = tiled::buildTileProblem(model, 0);
+        problem->nodelist.clear();
+        problem->linelist.clear();
+        problem->arclist.clear();
+        problem->labellist.clear();
+        AnalysisSession session(ModelDefinition(std::move(problem)),
+                                std::make_shared<FSolverAnalysisBackend>());
+        session.setInstancedMesh(std::move(mesh));
+        session.setNativeInstanced(true);
+        return session.solve();
+    };
+    if (!xfemm_test::compareNodalSolutions(solve(std::move(fresh.instanced)),
+                                            solve(std::move(loaded.instanced))).passed)
+        return fail("H3 changed native solution");
+
+    MeshingOptions sizing;
+    sizing.defaultElementSize = 1.e-4;
+    if (fmesher::meshTiledModelCached(model, backend, path, sizing).ok)
+        return fail("stale mesh sizing accepted");
+    model.tiles[0].geometry.labels[0].maxArea *= 2;
+    if (fmesher::meshTiledModelCached(model, backend, path).ok)
+        return fail("stale geometry accepted");
+    model.tiles[0].geometry.labels[0].maxArea /= 2;
+    std::ofstream(path, std::ios::binary | std::ios::app).put('x');
+    if (fmesher::meshTiledModelCached(model, backend, path).ok)
+        return fail("trailing data accepted");
+    for (auto header : {"XFEMM-TEMPLATE 2", "XFEMM-TEMPLATE 1"}) {
+        std::ofstream(path, std::ios::binary) << header << '\n';
+        if (fmesher::meshTiledModelCached(model, backend, path).ok)
+            return fail("unknown or truncated cache accepted");
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--template-cache")
+        return checkTemplateCache();
     if (argc == 2 && std::string(argv[1]) == "--relative-angles") {
         try { return checkRelativeAngleInvariance(); }
         catch (const std::exception &e) { return fail(e.what()); }

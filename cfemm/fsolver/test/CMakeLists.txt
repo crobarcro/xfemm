@@ -269,6 +269,9 @@ set_tests_properties(native_matrix_field_equivalence PROPERTIES
 
 add_executable(tiled_model_airgap_test tiled_model_airgap_test.cpp)
 target_link_libraries(tiled_model_airgap_test PRIVATE native_equivalence)
+add_test(NAME native_h3_template_cache COMMAND tiled_model_airgap_test --template-cache)
+set_tests_properties(native_h3_template_cache PROPERTIES
+    LABELS "magnetics;solver;instanced;native;H3" TIMEOUT 120)
 add_test(NAME tiled_model_airgap COMMAND tiled_model_airgap_test)
 set_tests_properties(tiled_model_airgap PROPERTIES
     LABELS "solver;Tangle;tiled;instanced;unit")

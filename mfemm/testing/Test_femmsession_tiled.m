@@ -4,7 +4,11 @@ function Test_femmsession_tiled
 
     repositoryRoot = fileparts(fileparts(fileparts(mfilename('fullpath'))));
     modelFile = fullfile(repositoryRoot, 'mfemm', 'testing', 'tiled_ring.json');
-    session = xfemm.femmsession(modelFile);
+    cacheFile = [tempname(), '.mesh'];
+    session = xfemm.femmsession(modelFile, cacheFile);
+    cacheCleanup = onCleanup(@() delete(cacheFile)); %#ok<NASGU>
+    reloaded = xfemm.femmsession(modelFile, cacheFile);
+    reloadCleanup = onCleanup(@() delete(reloaded)); %#ok<NASGU>
     cleanup = onCleanup(@() delete(session)); %#ok<NASGU>
 
     elementCount = session.mesh();
@@ -13,6 +17,9 @@ function Test_femmsession_tiled
     info = session.instancedInfo();
     assert(info.instanceCount == 36, 'tiled model did not create 36 instances');
     assert(info.templateTopologyIdentity ~= 0);
+    assert(reloaded.mesh() == elementCount);
+    loadedInfo = reloaded.instancedInfo();
+    assert(info.templateTopologyIdentity == loadedInfo.templateTopologyIdentity);
     assert(info.materializationCount == 1);
 
     session.setCircuit('phase', 'current', 1);

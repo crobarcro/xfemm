@@ -48,6 +48,7 @@ using femm::TrialSolution;
 struct Options {
     std::string method = "all";
     std::string tiled;
+    std::string templateCache;
     std::string redraw;
     int repeats = 1;
     int instanceDivisor = 1;
@@ -201,8 +202,13 @@ Report runTiled(const Options &options, const std::string &method)
 
     fmesher::TangleMesherBackend backend;
     const auto meshStart = Clock::now();
-    fmesher::TiledMeshResult meshed = fmesher::meshTiledModel(model, backend);
+    auto meshed = options.templateCache.empty()
+        ? fmesher::meshTiledModel(model, backend)
+        : fmesher::meshTiledModelCached(model, backend, options.templateCache);
     report.meshSeconds = elapsed(meshStart);
+    if (meshed.ok && !options.templateCache.empty())
+        std::cerr << "templates=" << (meshed.templatesLoaded ? "loaded" : "created")
+                  << " mesh_s=" << report.meshSeconds << '\n';
     if (!meshed.ok)
         throw std::runtime_error("meshTiledModel failed: " +
                                  (meshed.diagnostics.empty()
@@ -316,7 +322,7 @@ void printUsage(const char *program)
 {
     std::cout << "usage: " << program
               << " [--method conventional|materialized|native|all]"
-                 " [--tiled FILE] [--redraw FILE] [--repeats N]"
+                 " [--tiled FILE] [--template-cache FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER]\n";
 }
 
@@ -337,6 +343,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--template-cache")
+            options.templateCache = next("--template-cache");
         else if (argument == "--tiled")
             options.tiled = next("--tiled");
         else if (argument == "--redraw")

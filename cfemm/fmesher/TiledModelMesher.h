@@ -19,6 +19,7 @@ class MesherBackend;
  */
 struct TiledMeshResult {
     bool ok = false;
+    bool templatesLoaded = false;
     femm::mesh::InstancedMesh instanced;
     std::vector<femm::mesh::MeshDiagnostic> diagnostics;
 };
@@ -31,6 +32,12 @@ struct TiledMeshResult {
  */
 TiledMeshResult meshTiledModel(const femm::tiled::TiledModel &model, MesherBackend &mesher,
                                const femm::mesh::MeshingOptions &options = {});
+
+/** Create a missing local cache or reuse its templates. A stale or corrupt
+ * cache produces an error and is never silently replaced. */
+TiledMeshResult meshTiledModelCached(const femm::tiled::TiledModel &model,
+                                     MesherBackend &mesher, const std::string &path,
+                                     const femm::mesh::MeshingOptions &options = {});
 
 } // namespace fmesher
 

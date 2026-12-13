@@ -83,7 +83,7 @@ public:
      * shared property set (no tile geometry); each tile is meshed once through
      * Tangle and assembled into the session's instanced mesh.
      */
-    static std::unique_ptr<SessionGateway> createTiled(const std::string &filename)
+    static std::unique_ptr<SessionGateway> createTiled(const std::string &filename, const std::string &cache)
     {
         std::ifstream input(filename);
         if (!input)
@@ -115,7 +115,8 @@ public:
         result->m_filename = filename;
 
         fmesher::TangleMesherBackend backend;
-        fmesher::TiledMeshResult meshed = fmesher::meshTiledModel(model, backend);
+        auto meshed = cache.empty() ? fmesher::meshTiledModel(model, backend)
+                                    : fmesher::meshTiledModelCached(model, backend, cache);
         if (!meshed.ok)
             throw std::runtime_error(
                 "could not mesh tiled model: " +
@@ -334,8 +335,10 @@ try {
         return;
     }
     if (command == "newtiled") {
-        if (nrhs != 2 || nlhs != 1) throw std::invalid_argument("newtiled requires one filename and one output");
-        plhs[0] = convertPtr2Mat(SessionGateway::createTiled(stringValue(prhs[1], "filename")).release());
+        if ((nrhs != 2 && nrhs != 3) || nlhs != 1)
+            throw std::invalid_argument("newtiled requires a filename, optional cache path and one output");
+        const auto cache = nrhs == 3 ? stringValue(prhs[2], "cache filename") : std::string();
+        plhs[0] = convertPtr2Mat(SessionGateway::createTiled(stringValue(prhs[1], "filename"), cache).release());
         return;
     }
     if (nrhs < 2) throw std::invalid_argument("second input must be a session handle");

@@ -1,6 +1,8 @@
 #include "TiledModelMesher.h"
 
 #include "MesherBackend.h"
+#include "TemplateCache.h"
+#include "mesh/SolverMeshValidator.h"
 
 #include "FemmProblem.h"
 #include "mesh/SolverMesh.h"
@@ -103,10 +105,8 @@ std::vector<MeshIndex> airGapChain(const SolverMesh &mesh, int boundaryMarker,
     return chain;
 }
 
-} // namespace
-
-TiledMeshResult meshTiledModel(const femm::tiled::TiledModel &model, MesherBackend &mesher,
-                               const femm::mesh::MeshingOptions &options)
+TiledMeshResult assembleTiles(const femm::tiled::TiledModel &model, MesherBackend &mesher,
+                               const femm::mesh::MeshingOptions &options, detail::TemplateCache *cache)
 {
     TiledMeshResult result;
 
@@ -129,17 +129,26 @@ TiledMeshResult meshTiledModel(const femm::tiled::TiledModel &model, MesherBacke
         femm::mesh::MeshingRequest request;
         request.options = options;
         request.createPeriodicFieldConstraints = false;
-        femm::mesh::MeshResult meshed = mesher.mesh(*problem, request);
+        const int seam = femm::tiled::boundaryIndexByName(model, tile.seamBoundary);
+        femm::mesh::MeshResult meshed;
+        if (cache && cache->reading()) {
+            const auto regions = std::count_if(tile.geometry.labels.begin(), tile.geometry.labels.end(),
+                                               [](const auto &l) { return !l.hole; });
+            meshed = cache->read(seam, regions);
+            if (meshed.mesh.elements.empty() || !femm::mesh::validateSolverMesh(meshed.mesh).valid())
+                throw std::runtime_error("invalid cached template geometry");
+        } else {
+            meshed = mesher.mesh(*problem, request);
+        }
         if (!meshed.succeeded()) {
             for (const auto &diagnostic : meshed.diagnostics)
                 result.diagnostics.push_back(diagnostic);
             return result;
         }
 
-        const int seamIndex = femm::tiled::boundaryIndexByName(model, tile.seamBoundary);
         const femm::mesh::MeshBoundaryMatch *match = nullptr;
         for (const auto &candidate : meshed.boundaryMatches)
-            if (static_cast<int>(candidate.boundaryProperty) == seamIndex) {
+            if (static_cast<int>(candidate.boundaryProperty) == seam) {
                 match = &candidate;
                 break;
             }
@@ -149,6 +158,9 @@ TiledMeshResult meshTiledModel(const femm::tiled::TiledModel &model, MesherBacke
                 error("tile '" + tile.name + "' has no usable matched seam pair"));
             return result;
         }
+
+        if (cache && !cache->reading())
+            cache->write(meshed.mesh, *match);
 
         MeshTemplate meshTemplate;
         meshTemplate.localMesh = std::move(meshed.mesh);
@@ -314,6 +326,34 @@ TiledMeshResult meshTiledModel(const femm::tiled::TiledModel &model, MesherBacke
 
     result.ok = true;
     return result;
+}
+
+} // namespace
+
+TiledMeshResult meshTiledModel(const femm::tiled::TiledModel &model, MesherBackend &mesher,
+                               const femm::mesh::MeshingOptions &options)
+{
+    return assembleTiles(model, mesher, options, nullptr);
+}
+
+TiledMeshResult meshTiledModelCached(const femm::tiled::TiledModel &model,
+                                     MesherBackend &mesher, const std::string &path,
+                                     const femm::mesh::MeshingOptions &options)
+{
+    try {
+        detail::TemplateCache cache;
+        cache.open(path, detail::templateKey(model, options, mesher.name()));
+        auto result = assembleTiles(model, mesher, options, &cache);
+        if (result.ok) {
+            cache.finish(path);
+            result.templatesLoaded = cache.reading();
+        }
+        return result;
+    } catch (const std::runtime_error &failure) {
+        TiledMeshResult result;
+        result.diagnostics.push_back(error(failure.what()));
+        return result;
+    }
 }
 
 } // namespace fmesher

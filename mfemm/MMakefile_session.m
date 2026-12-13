@@ -91,6 +91,7 @@ function [rules,vars] = MMakefile_session (varargin)
     [libluacomplex_sources, libluacomplex_headers] = getlibluasources ();
 
     libfemm_sources = getlibfemmsources ();
+    libfemm_sources{end+1} = 'mesh/SolverMeshValidator.cpp';
 
     fsolver_sources = { ...
         'AnalysisSession.cpp', ...
