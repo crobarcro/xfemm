@@ -1,6 +1,7 @@
 #include "NativeCircuitEnergyEquivalence.h"
 
 #include "AnalysisSession.h"
+#include "MesherBackend.h"
 #include "FSolverAnalysisBackend.h"
 #include "fpproc.h"
 #include "CBlockLabel.h"
@@ -365,6 +366,127 @@ bool testRejectedCircuitStep()
                    backend->nativeOrderingBuildCount() == 1, "circuit steps reuse native topology");
 }
 
+// Construct the whole annulus independently of template expansion and welding.
+class FullRingMesher final : public fmesher::MesherBackend {
+public:
+    const char *name() const override { return "full-ring"; }
+    MeshResult mesh(FemmProblem &, const MeshingRequest &) override
+    {
+        MeshResult result;
+        result.status = MeshStatus::Success;
+        auto &m = result.mesh;
+        for (int i = 0; i < 6; ++i) {
+            const double a = i * pi / 3.;
+            m.nodes.push_back({std::cos(a), std::sin(a), 2});
+            m.nodes.push_back({2 * std::cos(a), 2 * std::sin(a), 0});
+            const MeshIndex l = 2*i, r = (l+2)%12;
+            m.elements.push_back({{{l, l+1, r+1}}, i+1});
+            m.elements.push_back({{{l, r+1, r}}, i+1});
+            m.edges.insert(m.edges.end(), {{l,l+1,0}, {l+1,r+1,0}, {l,r,0}, {l,r+1,0}});
+        }
+        return result;
+    }
+};
+
+enum class Path { Full, Materialized, Native };
+
+std::vector<double> circuitValues(Path path, bool series, bool conductive, bool nonlinear)
+{
+    auto problem = makeProblem(nonlinear, true);
+    problem->LengthUnits = LengthMeters;
+    auto &material = dynamic_cast<CMMaterialProp &>(*problem->blockproplist[0]);
+    material.Cduct = conductive ? 58. : 0.;
+    for (auto &c : problem->circproplist)
+        c->CircType = series ? 1 : 0;
+    auto &source = dynamic_cast<CMBlockLabel &>(*problem->labellist[0]);
+    source.Turns = 1;
+    auto ring = makeRing(false);
+    // Pin the complete inner rim, including both sides of each seam.
+    ring.templates[0].localMesh.nodes[2].boundaryMarker = 2;
+    for (int i = 0; i < 6; ++i) {
+        const int turns = series && i >= 4 ? -1 : 1;
+        if (path == Path::Full) {
+            auto label = std::make_unique<CMBlockLabel>(source);
+            label->Turns = turns;
+            label->InCircuit = i % 2;
+            if (i) problem->labellist.push_back(std::move(label));
+        } else {
+            InstanceRegionOverride change;
+            change.sourceBlockLabel = 0;
+            change.circuit = i % 2;
+            change.currentScale = turns;
+            ring.instances[i].regionOverrides.push_back(change);
+        }
+    }
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(std::move(problem)),
+                            std::make_shared<FullRingMesher>(), backend);
+    if (path != Path::Full) session.setInstancedMesh(std::move(ring));
+    session.setNativeInstanced(path == Path::Native);
+    std::vector<double> values;
+    for (double sense : {0., -1.}) {
+        session.setCircuitCurrent(session.model().circuit("sense"), sense);
+        session.solve();
+        FPProc post;
+        const auto &model = session.model().problem();
+        const bool opened = path == Path::Native ? post.OpenNativeDocument(model, *backend)
+            : post.OpenDocument(model, backend->solvedSolver(), backend->solvedSystem());
+        if (!opened || post.circproplist.size() != 2 || post.blocklist.size() != 6 ||
+            session.materializationCount() != (path == Path::Materialized ? 1u : 0u))
+            throw std::runtime_error("unexpected circuit layout or solve path");
+        for (int k = 0; k < 2; ++k) {
+            const auto &c = post.circproplist[k];
+            const double amps = k ? sense : (nonlinear ? 50. : 3.);
+            if (c.CircName != (k ? "sense" : "phase") || c.Amps != amps)
+                throw std::runtime_error("wrong solved circuit identity or current");
+            const auto flux = post.GetFluxLinkage(k);
+            if (k == 0 && !(std::abs(flux.re) > 1e-12))
+                throw std::runtime_error("trivial drive linkage");
+            values.push_back(flux.re);
+            values.push_back(post.GetVoltageDrop(k).re);
+            for (int i = k; i < 6; i += 2) {
+                auto &label = post.blocklist[i];
+                if (label.InCircuit != k || label.Turns != (series && i >= 4 ? -1 : 1))
+                    throw std::runtime_error("wrong phase or turn sign");
+                label.IsSelected = true;
+                const auto current = post.BlockIntegral(7).re;
+                const double expected = series ? amps * label.Turns : amps / 3.;
+                if (!(std::abs(current - expected) < 1e-8))
+                    throw std::runtime_error("incorrect integrated branch current");
+                values.push_back(current / post.BlockIntegral(5).re);
+                if (conductive) values.push_back(post.BlockIntegral(4).re);
+                label.IsSelected = false;
+            }
+        }
+        for (auto &label : post.blocklist) label.IsSelected = true;
+        values.push_back(post.BlockIntegral(2).re);
+        values.push_back(post.BlockIntegral(17).re);
+    }
+    return values;
+}
+
+bool testCircuitPaths()
+{
+    for (bool series : {false, true})
+        for (bool conductive : {false, true})
+            for (bool nonlinear : {false, true}) {
+                const auto full = circuitValues(Path::Full, series, conductive, nonlinear);
+                for (auto path : {Path::Materialized, Path::Native}) {
+                    const auto actual = circuitValues(path, series, conductive, nonlinear);
+                    for (std::size_t i = 0; i < full.size(); ++i)
+                        if (!require(std::abs(full[i] - actual.at(i)) <=
+                                     1e-13 + 1e-6 * std::abs(full[i]),
+                                     "circuit path mismatch at value " + std::to_string(i),
+                                     std::string(series ? "series" : "parallel") +
+                                     (conductive ? " solid" : " insulating") +
+                                     (nonlinear ? " nonlinear" : " linear") +
+                                     (path == Path::Native ? " native" : " materialized")))
+                            return false;
+                }
+            }
+    return true;
+}
+
 bool testInputGuard()
 {
     Fixture setup(false, false);
@@ -394,7 +516,7 @@ int main(int argc, char **argv)
         }
     }
 
-    bool success = true;
+    bool success = testCircuitPaths();
     success = testLinearSeries() && success;
     success = testOpposingAndPassive() && success;
     success = testNonlinearEnergy() && success;
