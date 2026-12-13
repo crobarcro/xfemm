@@ -58,6 +58,9 @@ function writefemmfile(filename, FemmProblem, varargin)
 %
 %       ACSolver - Can be 0 or 1 (TODO, find out what each is!)
 %
+%       NativeInstanced, NativeWarmStart - optional logical defaults for
+%           xfemm magnetic analysis sessions. Both default to false.
+%
 %       ForceMaxMesh - true or false, if evaluating to true, the user's
 %         choice of mesh can be overriden by the mesher and replaced with
 %         an upper default limit for a given area. If false the User's mesh
@@ -123,6 +126,19 @@ function writefemmfile(filename, FemmProblem, varargin)
         end
     end
     
+    analysisOptions = {'NativeInstanced', 'NativeWarmStart'};
+    enabledAnalysisOptions = false(size(analysisOptions));
+    if strcmp(domaintype, 'magnetics')
+        for k = 1:numel(analysisOptions)
+            option = analysisOptions{k};
+            if isfield(FemmProblem.ProbInfo, option)
+                enabled = FemmProblem.ProbInfo.(option);
+                validateattributes(enabled, {'logical'}, {'scalar'}, mfilename, option);
+                enabledAnalysisOptions(k) = enabled;
+            end
+        end
+    end
+
     % check to see if we are ready to write a datafile;
     [fp, message] = fopen(filename, 'wt');
     if fp == -1
@@ -140,6 +156,9 @@ function writefemmfile(filename, FemmProblem, varargin)
         case ftype.magnetics
             fprintf(fp,'[Format]      =  4.0\n');
             fprintf(fp,'[Frequency]   =  %.17g\n',FemmProblem.ProbInfo.Frequency);
+            for k = find(enabledAnalysisOptions)
+                fprintf(fp, '[%s] = 1\n', analysisOptions{k});
+            end
             
         case ftype.heatflow
             fprintf(fp,'[Format]      =  1.0\n');

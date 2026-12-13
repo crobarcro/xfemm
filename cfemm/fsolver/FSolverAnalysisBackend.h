@@ -71,6 +71,7 @@ public:
                      const std::vector<std::size_t> &nodePermutation = {},
                      int bandwidth = -1);
     const femm::LinearSystemBackend<double> &nativeSystem() const;
+    bool hasNativeSessionResult() const { return m_hasNativeSessionResult; }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
     /** System bandwidth of the last native setup. */
     int nativeBandwidth() const { return m_nativeBandwidth; }

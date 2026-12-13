@@ -475,6 +475,8 @@ std::unique_ptr<FemmProblem> buildTileProblem(const TiledModel &model,
     problem->LengthUnits = model.lengthUnits;
     problem->problemType = model.problemType;
     problem->Coords = model.coords;
+    problem->NativeInstanced = model.nativeInstanced;
+    problem->NativeWarmStart = model.nativeWarmStart;
 
     for (const auto &prop : model.pointProps)
         if (prop)

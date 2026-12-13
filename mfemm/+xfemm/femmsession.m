@@ -13,21 +13,37 @@ classdef femmsession < fpproc
 %       status = s.solve();
 %       s.accept();                 % or s.reject()
 %
+%   A tiled JSON file can set nativeInstanced and nativeWarmStart in its
+%   problem object. A magnetic .fem file can set [NativeInstanced] = 1 and
+%   [NativeWarmStart] = 1. Both defaults are false when omitted. For .fem
+%   files, use SETROTATIONALINSTANCES to construct the instanced mesh.
+%
+%   To solve a tiled model using its saved defaults and disable warm starts
+%   for this session:
+%       s = xfemm.femmsession('motor.json');
+%       s.setNativeWarmStart(false);
+%       s.setAGEPosition('airgap', rotorAngle, 0);
+%       status = s.solve();
+%       torque = s.gapintegral('airgap', 0);
+%
 %   The accepted state can optionally be persisted with SAVESTATE and
 %   restored into another session for the same model with LOADSTATE.
-%   After SOLVE, the object is also a fully initialized FPPROC instance;
-%   all magnetic point, contour, block, circuit, mesh, and air-gap analysis
+%   After SOLVE, the object also provides the FPPROC interface.
+%   All magnetic point, contour, block, circuit, mesh, and air-gap analysis
 %   methods documented by FPPROC can be called directly on the session. The
-%   post-processor is refreshed in memory; SOLVE does not write an .ans file.
+%   native compressed path expands post-processing geometry on the first
+%   request for it. SOLVE does not write an .ans file.
 %
 %   FEMMSESSION methods:
-%     setBackend      - select 'triangle' (default) or 'tangle' meshing
+%     setBackend       - select 'triangle' or 'tangle' (default) meshing
 %     mesh             - create the mesh now and return its element count
 %     setCircuit       - set current/voltage/open/coupled circuit constraint
 %     setAGEPosition   - set inner and outer AGE angles in degrees
 %     setFrequency     - set analysis frequency
 %     setTime          - set the evaluation time
 %     setRotationalInstances - mesh one tile and repeat it by rotation
+%     setNativeInstanced - enable compressed planar instanced solving
+%     setNativeWarmStart - reuse the last converged nonlinear native field
 %     instancedInfo    - identities, instance count, materialisation count
 %     setInstanceOverride - per-instance circuit/turns/magnetisation override
 %     solve            - solve and return compact status/statistics
@@ -118,7 +134,27 @@ classdef femmsession < fpproc
 
         function info = instancedInfo(this)
             %INSTANCEDINFO Return instancing identities and counters.
+            %   VIEWGENERATIONCOUNT and NATIVEORDERINGBUILDCOUNT report
+            %   compressed topology builds. POSTPROCESSORREADY indicates
+            %   whether the current trial's post-processing view is open.
             info = session_interface_mex('instanceinfo', this.sessionHandle);
+        end
+
+        function setNativeInstanced(this, enabled)
+            %SETNATIVEINSTANCED Use the compressed solver for planar instanced meshes.
+            %   Call before MESH or SOLVE to avoid expanding the solver mesh.
+            %   Post-processing and circuit linkage from RESULT open an
+            %   expanded in-memory view on demand. This overrides the file
+            %   default for the current session.
+            session_interface_mex('nativeinstanced', this.sessionHandle, enabled);
+        end
+
+        function setNativeWarmStart(this, enabled)
+            %SETNATIVEWARMSTART Reuse the last converged field for native nonlinear solves.
+            %   Applies to eligible planar problems without an accepted initial
+            %   state. This overrides the file default for the current session.
+            %   SOLVE reports whether a warm start succeeded.
+            session_interface_mex('nativewarmstart', this.sessionHandle, enabled);
         end
 
         function setInstanceOverride(this, instance, sourceLabel, circuit, ...
@@ -138,9 +174,11 @@ classdef femmsession < fpproc
         function out = solve(this)
             %SOLVE Synchronize, solve, and return compact status information.
             %   The returned struct contains success, solution identity and
-            %   time, mesh sizes, and solver execution counters. Field and
+            %   time, mesh sizes, and solver execution counters.
+            %   NATIVEINSTANCED and WARMSTARTUSED report the path used. Field and
             %   circuit data are deliberately not copied into this result;
             %   request quantities with the inherited FPPROC methods instead.
+            this.isdocopen = false;
             out = session_interface_mex('solve', this.sessionHandle);
             this.isdocopen = true;
         end
@@ -160,6 +198,7 @@ classdef femmsession < fpproc
         function reject(this)
             %REJECT Discard the latest trial and retain the accepted state.
             session_interface_mex('reject', this.sessionHandle);
+            this.isdocopen = false;
         end
 
         function saveState(this, filename)

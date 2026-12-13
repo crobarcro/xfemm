@@ -171,6 +171,12 @@ void FSolverAnalysisBackend::synchronizeNative(
     const bool topologyChanged = m_nativeView != view || m_nativeOrdering.empty();
     const Dirty invalidatesSeed = Dirty::Mesh | Dirty::PreparedMaterials | Dirty::PreparedCircuits |
                                   Dirty::InitialState | Dirty::NativeWarmStart;
+    if (m_mesh) {
+        // A session that switches modes must release its imported expanded mesh.
+        m_solver = std::make_unique<FSolver>();
+        m_mesh.reset();
+        m_topologyIdentity = 0;
+    }
     if (topologyChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
         m_nativeSeed.clear();
     configure(model, parameters, prepared);

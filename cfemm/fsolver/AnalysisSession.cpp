@@ -6,10 +6,14 @@
 #include "CMaterialProp.h"
 #include "MesherBackend.h"
 #include "TangleMesherBackend.h"
+#include "TiledModelJson.h"
+#include "TiledModelMesher.h"
 #include "TriangleMesherBackend.h"
 
 #include <cmath>
 #include <atomic>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace femm {
@@ -130,6 +134,8 @@ AnalysisSession::AnalysisSession(ModelDefinition model, std::shared_ptr<Analysis
     if (!m_backend)
         throw std::invalid_argument("AnalysisSession requires a solver backend");
     m_parameters.frequency = m_model.problem().Frequency;
+    m_nativeInstanced = m_model.problem().NativeInstanced;
+    m_parameters.nativeWarmStart = m_model.problem().NativeWarmStart;
 
     for (std::size_t i = 0; i < m_model.problem().circproplist.size(); ++i) {
         const auto *circuit = dynamic_cast<const CMCircuit *>(m_model.problem().circproplist[i].get());
@@ -207,6 +213,72 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureMesh()
     ++m_meshTopologyIdentity;
     m_dirty = static_cast<Dirty>(bits(m_dirty) & ~bits(Dirty::Mesh));
     return m_mesh;
+}
+
+std::unique_ptr<AnalysisSession> AnalysisSession::fromTiledModelFile(
+    const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend,
+    const std::string &templateCache)
+{
+    std::ifstream input(filename);
+    if (!input)
+        throw std::runtime_error("could not open tiled model: " + filename);
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> errors;
+    if (!tiled::loadTiledModelJson(buffer.str(), model, errors))
+        throw std::runtime_error("could not parse tiled model: " +
+                                 (errors.empty() ? filename : errors.front().message));
+    const auto validation = tiled::validateTiledModel(model);
+    if (!validation.succeeded())
+        throw std::runtime_error("invalid tiled model: " + validation.diagnostics.front().message);
+
+    fmesher::TangleMesherBackend mesher;
+    auto meshed = templateCache.empty() ? fmesher::meshTiledModel(model, mesher)
+                                        : fmesher::meshTiledModelCached(model, mesher, templateCache);
+    if (!meshed.ok)
+        throw std::runtime_error("could not mesh tiled model: " +
+                                 (meshed.diagnostics.empty() ? filename
+                                                             : meshed.diagnostics.front().message));
+
+    // The session holds the shared properties. Its geometry comes from the tiles.
+    auto problem = tiled::buildTileProblem(model, 0);
+    problem->nodelist.clear();
+    problem->linelist.clear();
+    problem->arclist.clear();
+    problem->labellist.clear();
+    problem->pathName.clear();
+    auto session = std::make_unique<AnalysisSession>(
+        ModelDefinition(std::move(problem)), std::move(backend));
+    session->setInstancedMesh(std::move(meshed.instanced));
+    return session;
+}
+
+std::size_t AnalysisSession::prepareMesh()
+{
+    if (m_instanced && m_nativeInstanced)
+        return ensureInstancedView()->elementCount();
+    return ensureMesh()->elements.size();
+}
+
+void AnalysisSession::setRotationalInstances(double centerX, double centerY,
+                                             std::size_t count, double totalAngle)
+{
+    if (count == 0)
+        throw std::invalid_argument("instance count must be a positive integer");
+    mesh::MeshingRequest request;
+    mesh::TemplateRequest tile;
+    tile.centerXMetres = centerX;
+    tile.centerYMetres = centerY;
+    tile.instanceCount = count;
+    tile.totalAngleDegrees = totalAngle;
+    request.templates.push_back(tile);
+    fmesher::TangleMesherBackend mesher;
+    auto result = mesher.mesh(*m_model.m_problem, request);
+    if (!result.succeeded() || !result.instancedTemplates)
+        throw std::runtime_error("could not build rotational instances");
+    setInstancedMesh(std::move(*result.instancedTemplates));
 }
 
 void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
@@ -293,6 +365,12 @@ void AnalysisSession::setNativeInstanced(bool enabled)
         return;
     m_nativeInstanced = enabled;
     m_logicalView.reset();
+    if (enabled && m_instanced) {
+        m_mesh.reset();
+        m_canonicalMesh.reset();
+        m_instancingProvenance = {};
+        m_meshTopologyIdentity = 0;
+    }
     invalidate(Dirty::Mesh | Dirty::PreparedCircuits | Dirty::Operator |
                Dirty::RightHandSide);
 }
@@ -478,6 +556,8 @@ std::shared_ptr<const mesh::LogicalMeshView> AnalysisSession::ensureInstancedVie
             (diagnostics.empty() ? std::string("no diagnostic") : diagnostics.front().message));
     }
     m_logicalView = std::move(view);
+    m_templateTopologyIdentity = mesh::templateTopologyIdentity(*m_instanced);
+    m_instanceLayoutIdentity = mesh::instanceLayoutIdentity(*m_instanced);
     ++m_viewGenerations;
     m_dirty = static_cast<Dirty>(bits(m_dirty) & ~bits(Dirty::Mesh));
     return m_logicalView;
