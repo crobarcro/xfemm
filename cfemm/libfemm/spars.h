@@ -73,6 +73,8 @@ public:
      *          iterations without reaching Precision.
      */
     bool PCGSolve(int flag, int maxIterations = 0, int *iterations = nullptr);
+    /// True if the last PCGSolve built a contiguous matrix snapshot.
+    bool usedPackedRows() const { return m_usedPackedRows; }
     void MultPC(const double *X, double *Y);
     void AddTo(double v, int p, int q);
     void MultA(double *X, double *Y);
@@ -86,6 +88,7 @@ public:
 //		CFknDlg *TheView;
 
 private:
+    bool m_usedPackedRows = false;
 
 };
 

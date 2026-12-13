@@ -138,6 +138,19 @@ Known limitation: harmonic problems that use the Newton iteration
 (`ACSolver = 1` in the problem file) are not yet supported by the PETSc
 backend; use the legacy backend for those.
 
+### Legacy real PCG storage
+
+Real legacy PCG uses packed rows by default. The initial residual check
+uses the assembled linked lists, so a zero load or an already converged
+starting guess avoids copying the matrix. When iterations are needed,
+each solve builds a fresh contiguous copy for matrix products and SSOR.
+Both representations occupy memory during iteration.
+
+Set `XFEMM_LEGACY_PCG_STORAGE=linked` to keep only the original linked
+lists for memory-constrained runs or reference comparisons. Set it to
+`packed` or leave it unset for the default. Complex solvers, PETSc linear
+systems and node ordering are unchanged.
+
 ## Compiling Matlab Interface
 
 Detailed instructions for compiling the Matlab inteface can be found in

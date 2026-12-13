@@ -1553,6 +1553,7 @@ struct NativeMachineOptions {
     bool electrical = false;
     bool multigrid = false;
     bool templateOrdering = false;
+    bool tightPrecision = false;
 };
 
 void runMachine(const std::string &path, const std::string &originalPath,
@@ -1568,6 +1569,11 @@ void runMachine(const std::string &path, const std::string &originalPath,
     check(tiled::loadTiledModelJson(readFile(path), model, diagnostics),
           "cannot parse pinned machine JSON" +
           (diagnostics.empty() ? std::string() : ": " + diagnostics.front().message));
+    // Different SSOR orderings can stop at slightly different nonlinear
+    // states at fixture precision. Tighten both solves when comparing the
+    // last assembled RHS entry by entry. Keep all comparison limits fixed.
+    if (nativeOptions.tightPrecision)
+        model.precision = 1.e-12;
     check(model.tiles.size() == 2, "expected rotor and stator machine tiles");
     check(model.circuitProps.size() == 3, "expected three machine phase circuits");
     check(!qualification || (full && !excited && originalPath.empty()),
@@ -2405,8 +2411,9 @@ int main(int argc, char **argv)
             else if (arg == "--single" && !single) single = true;
             else if (arg == "--multigrid") options.multigrid = true;
             else if (arg == "--template-ordering") options.templateOrdering = true;
+            else if (arg == "--tight-precision") options.tightPrecision = true;
             else {
-                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single] [--template-ordering] [--multigrid]\n";
+                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single] [--template-ordering] [--multigrid] [--tight-precision]\n";
                 return 2;
             }
         }

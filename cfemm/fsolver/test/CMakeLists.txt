@@ -117,6 +117,15 @@ set_tests_properties(native_machine_g5_7_balanced PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.7")
 
+# Exercise packed SSOR across nonlinear reassembly, constraints and mask
+# solves. Leave the default-path test above on the configured backend.
+add_test(NAME native_machine_packed_pcg
+    COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}"
+        --excited --single --template-ordering --tight-precision)
+set_tests_properties(native_machine_packed_pcg PROPERTIES
+    ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+    TIMEOUT 300 LABELS "magnetics;solver;instanced;native;machine;legacy")
+
 if(XFEMM_USE_PETSc)
     # Compare the optimised native path to materialised CG/ILU on the
     # nonlinear loaded machine. Keep the existing default-path test above.

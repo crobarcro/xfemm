@@ -26,6 +26,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 #include <utility>
 
 using std::swap;
@@ -236,12 +238,74 @@ void CBigLinProb::MultPC(const double *X, double *Y)
     }
 }
 
+namespace {
+
+// Snapshot only the strict upper triangle and diagonal, in the exact order
+// used by MultA and MultPC. Rebuild for every solve because callers can
+// change CEntry values and structure directly between Newton steps.
+struct PackedRows
+{
+    std::vector<double> diagonal, values;
+    std::vector<int> columns;
+    std::vector<std::size_t> offsets;
+
+    void pack(CEntry *const *rows, int n)
+    {
+        diagonal.resize(n);
+        offsets.resize(static_cast<std::size_t>(n) + 1);
+        for (int i = 0; i < n; ++i) {
+            diagonal[i] = rows[i]->x;
+            for (const CEntry *e = rows[i]->next; e; e = e->next) {
+                columns.push_back(e->c);
+                values.push_back(e->x);
+            }
+            offsets[i + 1] = values.size();
+        }
+    }
+
+    void multiply(const double *x, double *y) const
+    {
+        const auto n = diagonal.size();
+        std::fill(y, y + n, 0.);
+        for (std::size_t i = 0; i < n; ++i) {
+            y[i] += diagonal[i] * x[i];
+            for (auto k = offsets[i]; k < offsets[i + 1]; ++k) {
+                y[i] += values[k] * x[columns[k]];
+                y[columns[k]] += values[k] * x[i];
+            }
+        }
+    }
+
+    void ssor(const double *x, double *y, double lambda) const
+    {
+        const auto n = diagonal.size();
+        const double scale = lambda * (2. - lambda);
+        for (std::size_t i = 0; i < n; ++i)
+            y[i] = x[i] * scale;
+        for (std::size_t i = 0; i < n; ++i) {
+            y[i] /= diagonal[i];
+            for (auto k = offsets[i]; k < offsets[i + 1]; ++k)
+                y[columns[k]] -= values[k] * y[i] * lambda;
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            y[i] *= diagonal[i];
+        for (auto i = n; i-- > 0;) {
+            for (auto k = offsets[i]; k < offsets[i + 1]; ++k)
+                y[i] -= values[k] * y[columns[k]] * lambda;
+            y[i] /= diagonal[i];
+        }
+    }
+};
+
+} // namespace
+
 bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
 {
     int i;
     double res,res_o,res_new;
     double er,del,rho,pAp;
 
+    m_usedPackedRows = false;
     if (iterations)
         *iterations = 0;
 
@@ -287,6 +351,15 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
     if (er <= Precision)
         return true;
 
+    // Initial residual checks use the assembled lists. A zero RHS or an
+    // already converged warm start needs no second copy of the matrix.
+    const char *storage = std::getenv("XFEMM_LEGACY_PCG_STORAGE");
+    PackedRows rows;
+    if (!storage || std::strcmp(storage, "linked") != 0) {
+        rows.pack(M, n);
+        m_usedPackedRows = true;
+    }
+
     // Conjugate gradients converge in at most n steps in exact arithmetic,
     // so n is a ceiling that never rejects a solve the theory says should
     // have finished; the floor keeps small problems from being cut short by
@@ -298,7 +371,10 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
     do
     {
         // step i)
-        MultA(P,U);
+        if (m_usedPackedRows)
+            rows.multiply(P, U);
+        else
+            MultA(P, U);
         pAp=Dot(P,U);
         if (!std::isfinite(pAp) || pAp == 0)
             return false;
@@ -317,7 +393,10 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
             ++*iterations;
 
         // step iv)
-        MultPC(R,Z);
+        if (m_usedPackedRows)
+            rows.ssor(R, Z, Lambda);
+        else
+            MultPC(R, Z);
         res_new=Dot(Z,R);
         rho=res_new/res;
         res=res_new;
