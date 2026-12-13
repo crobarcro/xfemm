@@ -13,6 +13,11 @@
 
 #include <petsc.h>
 
+#ifdef XFEMM_PETSC_MEX
+#include <mex.h>
+#include <stdexcept>
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -25,14 +30,31 @@ namespace femm {
 
 namespace {
 
-/** One-time PETSc initialization for the CLI solvers (single process). */
+/** Initialize PETSc once per process, including when shared by MEX gateways. */
 void ensure_petsc_initialized()
 {
     PetscBool initialized = PETSC_FALSE;
     PetscInitialized(&initialized);
     if (!initialized)
     {
+#ifdef XFEMM_PETSC_MEX
+        // Keep the host's signal handlers. PETSc retains the argument list.
+        static char program[] = "xfemm";
+        static char noSignalHandler[] = "-no_signal_handler";
+        static char *arguments[] = {program, noSignalHandler, nullptr};
+        int argc = 2;
+        char **argv = arguments;
+        PetscBool finalized = PETSC_FALSE;
+        PetscFinalized(&finalized);
+        if (finalized || PetscInitialize(&argc, &argv, nullptr, nullptr))
+            throw std::runtime_error("Could not initialize PETSc in the MEX host");
+
+        // Prevent clearing the initializing gateway from unloading its
+        // exit callback and finalizing PETSc while other gateways use it.
+        mexLock();
+#else
         PetscInitializeNoArguments();
+#endif
         std::atexit([]() { PetscFinalize(); });
     }
 }

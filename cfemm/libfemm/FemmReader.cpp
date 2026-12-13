@@ -269,6 +269,24 @@ ParserResult FemmReader<PointPropT,BoundaryPropT,BlockPropT,CircuitPropT,BlockLa
             continue;
         }
 
+        if (token == "[nativeinstanced]" || token == "[nativewarmstart]")
+        {
+            const bool hasEquals = expectChar(lineStream, '=', err);
+            string value;
+            getline(lineStream, value);
+            trim(value);
+            if (!hasEquals || (value != "0" && value != "1"))
+            {
+                err << "Expected 0 or 1 for " << token << "\n";
+                success = false;
+            }
+            else if (token == "[nativeinstanced]")
+                problem->NativeInstanced = (value == "1");
+            else
+                problem->NativeWarmStart = (value == "1");
+            continue;
+        }
+
         // Point Properties
         if( token == "[pointprops]" )
         {
