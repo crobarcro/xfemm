@@ -50,6 +50,7 @@ struct Options {
     std::string tiled;
     std::string redraw;
     int repeats = 1;
+    bool templateOrdering = false;
     int instanceDivisor = 1;
     double innerAngle = 0.0;
     double outerAngle = 0.0;
@@ -229,6 +230,7 @@ Report runTiled(const Options &options, const std::string &method)
     auto solver = std::make_shared<FSolverAnalysisBackend>();
     solver->setNativeStiffnessCache(options.stiffnessCache == "on");
     AnalysisSession session(ModelDefinition(std::move(owned)), solver);
+    solver->setTemplateOrdering(options.templateOrdering);
     session.setInstancedMesh(std::move(meshed.instanced));
     if (method == "native")
         session.setNativeInstanced(true);
@@ -325,6 +327,7 @@ void printReport(const Report &report)
 
 void printUsage(const char *program)
 {
+    std::cout << "Native solver options [--template-ordering]\n";
     std::cout << "usage: " << program
               << " [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
@@ -358,6 +361,8 @@ int main(int argc, char **argv)
             options.repeats = std::stoi(next("--repeats"));
         else if (argument == "--instance-divisor")
             options.instanceDivisor = std::stoi(next("--instance-divisor"));
+        else if (argument == "--template-ordering")
+            options.templateOrdering = true;
         else if (argument == "--position") {
             options.innerAngle = std::stod(next("--position"));
             options.outerAngle = std::stod(next("--position"));
@@ -379,6 +384,11 @@ int main(int argc, char **argv)
     }
     if (options.repeats < 1)
         options.repeats = 1;
+
+    if (options.templateOrdering && options.method != "native") {
+        std::cerr << "--template-ordering requires --method native\n";
+        return 2;
+    }
 
     try {
         printHeader();

@@ -97,6 +97,11 @@ public:
     std::vector<MeshIndex> cuthillMcKeeOrdering() const;
     std::vector<MeshIndex> cuthillMcKeeOrdering(const Adjacency &adjacency) const;
 
+    /** Repeat a reverse Cuthill--McKee traversal per template, numbering
+     * welded nodes on first encounter. Returns old -> new and computes
+     * the exact element bandwidth without building global adjacency. */
+    std::vector<MeshIndex> templateOrdering(std::size_t &band) const;
+
     /** Matrix bandwidth of an ordering: max |new(a) - new(b)| + 1 over edges. */
     static std::size_t bandwidth(const Adjacency &adjacency,
                                  const std::vector<MeshIndex> &oldToNew);

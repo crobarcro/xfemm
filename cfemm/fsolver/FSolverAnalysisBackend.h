@@ -73,6 +73,8 @@ public:
     const femm::LinearSystemBackend<double> &nativeSystem() const;
     bool hasNativeSessionResult() const { return m_hasNativeSessionResult; }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
+    /** Choose the native session ordering before the first synchronization. */
+    void setTemplateOrdering(bool enabled);
     /** System bandwidth of the last native setup. */
     int nativeBandwidth() const { return m_nativeBandwidth; }
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
@@ -134,6 +136,7 @@ private:
     std::map<std::string, std::pair<double, double>> m_nativeAirGapPositions;
     /** Cuthill-McKee ordering (old -> new) cached with the native view. */
     std::vector<std::size_t> m_nativeOrdering;
+    bool m_templateOrdering = false;
     int m_nativeBandwidth = 0;
     std::size_t m_nativeOrderingBuilds = 0;
     /** new -> old global node map of the last native assembly. */

@@ -327,6 +327,13 @@ bool testAdjacencyAndOrdering()
     const std::size_t orderedProfile = LogicalMeshView::profile(adjacency, ordering);
     REQUIRE(orderedBandwidth <= naturalBandwidth);
     REQUIRE(orderedProfile <= naturalProfile);
+
+    std::size_t band = 0;
+    auto repeated = view.templateOrdering(band);
+    REQUIRE(repeated == view.templateOrdering(band));
+    REQUIRE(band == LogicalMeshView::bandwidth(adjacency, repeated));
+    std::sort(repeated.begin(), repeated.end());
+    REQUIRE(repeated == natural);
     return true;
 }
 

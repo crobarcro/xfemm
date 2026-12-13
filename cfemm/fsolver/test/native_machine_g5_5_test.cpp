@@ -1549,8 +1549,13 @@ void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
               << " AGE_torque_delta_Nm=" << age << std::endl;
 }
 
+struct NativeMachineOptions {
+    bool templateOrdering = false;
+};
+
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
+                NativeMachineOptions nativeOptions = {},
                 FiveDegreeResult *qualification = nullptr, bool asymmetric = false,
                 bool independentFull = false, double arcCap = 0.,
                 double diameterCap = 0., bool coggingOnly = false, bool preserveMinAngle = false,
@@ -1626,6 +1631,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
     const auto meshSeconds = elapsed(meshStart);
     Machine fixture(model, std::move(meshed.instanced));
+    fixture.nativeBackend->setTemplateOrdering(nativeOptions.templateOrdering);
     // G5.5 retains its independently drawn sector reference. G5.6 neither
     // compares nor solves that unrelated sector in the full-ring run.
     auto originalBackend = std::make_shared<FSolverAnalysisBackend>();
@@ -2233,7 +2239,7 @@ int main(int argc, char **argv)
                                 std::isfinite(diameterCap) && diameterCap > 0.),
                   "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
-            runMachine(argv[1], argv[3], true, false, true, nullptr, true, true,
+            runMachine(argv[1], argv[3], true, false, true, {}, nullptr, true, true,
                        arcCap, diameterCap, coggingOnly, preserveMinAngle, statorAirDiameter);
             return 0;
         } catch (const std::exception &e) {
@@ -2264,8 +2270,8 @@ int main(int argc, char **argv)
         try {
             std::cout << std::setprecision(12);
             FiveDegreeResult reused;
-            runMachine(argv[1], {}, true, false, false, &reused);
-            runMachine(argv[1], {}, true, true, false, &reused);
+            runMachine(argv[1], {}, true, false, false, {}, &reused);
+            runMachine(argv[1], {}, true, true, false, {}, &reused);
             std::cout << "G5.6 PASS full zero-current sweep and fresh 5-degree comparison" << std::endl;
             return 0;
         } catch (const std::exception &e) {
@@ -2297,18 +2303,20 @@ int main(int argc, char **argv)
     if (argc >= 3 && (std::string(argv[2]) == "--excited" ||
                       std::string(argv[2]) == "--asymmetric")) {
         const bool asymmetric = std::string(argv[2]) == "--asymmetric";
+        NativeMachineOptions options;
         bool full = asymmetric, single = false;
         for (int i = 3; i < argc; ++i) {
             const std::string arg(argv[i]);
             if (arg == "--full" && !full) full = true;
             else if (arg == "--single" && !single) single = true;
+            else if (arg == "--template-ordering") options.templateOrdering = true;
             else {
-                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single]\n";
+                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single] [--template-ordering]\n";
                 return 2;
             }
         }
         try {
-            runMachine(argv[1], {}, full, single, true, nullptr, asymmetric);
+            runMachine(argv[1], {}, full, single, true, options, nullptr, asymmetric);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.7 FAILED: " << e.what() << "\n";
