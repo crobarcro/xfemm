@@ -295,6 +295,14 @@ add_test(NAME instanced_benchmark_native_path
 set_tests_properties(instanced_benchmark_native_path PROPERTIES
     LABELS "magnetics;solver;instanced;native;benchmark" TIMEOUT 30)
 
+add_test(NAME native_h1_stiffness_cache_benchmark
+    COMMAND instanced_solver_benchmark --method native --instance-divisor 6 --repeats 2
+        --stiffness-cache on --tiled "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/tiled_ring.json")
+set_tests_properties(native_h1_stiffness_cache_benchmark PROPERTIES
+    PASS_REGULAR_EXPRESSION "cache=on .*entries=[1-9][0-9]* reuses=[1-9]"
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    LABELS "magnetics;solver;instanced;native;benchmark;H1" TIMEOUT 30)
+
 add_executable(periodic_pbc_without_age_test periodic_pbc_without_age_test.cpp)
 target_link_libraries(periodic_pbc_without_age_test PRIVATE fsolver)
 add_test(NAME periodic_pbc_without_age

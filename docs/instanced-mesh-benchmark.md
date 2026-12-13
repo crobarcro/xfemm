@@ -39,6 +39,66 @@ cfemm/bin/instanced_solver_benchmark --method native \
     --instance-divisor 6 --repeats 2 --position 15 0
 ```
 
+## H1 isotropic stiffness cache
+
+Call `FSolverAnalysisBackend::setNativeStiffnessCache(true)` before solving to
+enable the experimental cache. The default is off. Each native solve attempt
+starts with empty storage keyed by template and local triangle. For
+`LamType == 0` and equal x and y permeabilities, rigid rotation preserves
+the geometric stiffness matrix `Mx + My`. The first assembly computes this
+matrix from each occurrence's canonical welded coordinates. It accepts reuse
+when every upper-triangle entry agrees with the first eligible occurrence
+within `1e-12 * max(1, abs(entry))`. Otherwise that occurrence uses ordinary
+assembly throughout the attempt. Subsequent Newton steps skip the geometric
+matrix calculation for accepted elements. Material response, tangent updates,
+currents, magnetisation and boundary terms remain local to each occurrence.
+
+Compare the same sector with and without caching in a Release build. Run
+from the repository root and use the same CPU for each process.
+
+```bash
+for backend in legacy petsc; do
+  for mode in off on on off off on; do
+    XFEMM_SOLVER_BACKEND=$backend taskset -c 3 cfemm/bin/instanced_solver_benchmark \
+      --method native --instance-divisor 6 --repeats 1 --stiffness-cache "$mode"
+  done
+done
+```
+
+Use only `legacy` for a build without PETSc. With the flag present, stderr
+reports the median time spent in volume assembly across solves, including
+first-pass validation and matrix insertion. The ordinary solve time also
+includes cache allocation, setup within the solve, constraints and the
+linear solver. Counts describe the last solve. Each accepted application
+after an entry's first use counts as a reuse, including the first assembly's
+validated matches. The cache and logical-element pointers use temporary
+solver memory, reflected in peak RSS and excluded from stored mesh bytes.
+
+The `native_static2d` H1 cases compare the final constrained matrix, RHS and
+nodal solution against uncached native assembly. The
+`native_h1_stiffness_cache_benchmark` smoke test requires actual reuse on a
+tiled ring. Wall-clock times are not CI pass criteria.
+
+### H1 sector measurements
+
+A Release build with Tangle and complex PETSc produced the following
+medians over three processes per setting using the sequence above on a
+shared Linux worker. The 60° sector had 40,329 nodes and 79,750 elements.
+Both modes took nine assemblies and printed the same rounded checksum
+(1.242). The cache held 15,232 entries and recorded 465,719 reuses.
+
+| Backend | Cache | Volume assembly (s) | Peak RSS (MiB) |
+| --- | --- | ---: | ---: |
+| Legacy | off | 0.314 | 37.6 |
+| Legacy | on | 0.290 | 39.8 |
+| PETSc | off | 0.596 | 79.8 |
+| PETSc | on | 0.512 | 81.8 |
+
+Timing varied with concurrent workloads. In a separate three-repeat PETSc
+run the cached volume time increased from 0.511 to 0.640 s. Total solve
+times varied by more than the observed assembly savings. Keep the cache
+opt-in pending measurements on an isolated machine.
+
 ## Historical measurements
 
 Older benchmark RSS results are not a valid compressed-path baseline.

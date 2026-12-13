@@ -35,7 +35,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <vector>
 
@@ -43,6 +45,32 @@ using femm::mesh::MeshIndex;
 using NativeStatus = femm::NativeStaticSolveReport::Status;
 
 namespace {
+
+// Mx + My is the Gram matrix of the shape gradients scaled by signed
+// area. Rigid rotations preserve it. Check the actual welded geometry once
+// per occurrence, since a seam may be accepted with a small displacement.
+struct IsotropicStiffness {
+    double m[3][3] = {};
+    bool initialized = false;
+
+    bool matches(const double p[3], const double q[3], double area)
+    {
+        const double scale = -1. / (4. * area);
+        for (int j = 0; j < 3; ++j) {
+            for (int k = j; k < 3; ++k) {
+                const double value = scale * p[j] * p[k] + scale * q[j] * q[k];
+                if (!std::isfinite(value))
+                    return false;
+                if (!initialized)
+                    m[j][k] = m[k][j] = value;
+                else if (std::abs(value - m[j][k]) > 1e-12 * std::max(1., std::abs(value)))
+                    return false;
+            }
+        }
+        initialized = true;
+        return true;
+    }
+};
 
 double nativePower(double x, int y)
 {
@@ -149,7 +177,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                                 &airGapPositions,
                             const std::vector<std::size_t> &nodePermutation,
                             femm::NativeStaticSolveReport *diagnostics,
-                            bool checkNonlinearResidual, const std::vector<double> *seed)
+                            bool checkNonlinearResidual, const std::vector<double> *seed,
+                            bool cacheIsotropicStiffness)
 {
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
@@ -186,6 +215,11 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             defaultLabel = i;
     }
 
+    // Deque growth keeps pointers stable as later local elements are visited.
+    std::map<std::size_t, std::deque<IsotropicStiffness>> byTemplate;
+    std::vector<IsotropicStiffness *> stiffness(cacheIsotropicStiffness ? elementCount : 0);
+    std::size_t eligible = 0;
+
     // Resolve the solver label, block property, and side markers of every
     // logical element once. Side markers use the same encoding as LoadMesh.
     std::vector<int> elementLabel(elementCount, -1);
@@ -208,8 +242,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (elementBlock[e] < 0 || elementBlock[e] >= NumBlockProps)
             return 0;
 
+        const auto &material = blockproplist[elementBlock[e]];
+        if (cacheIsotropicStiffness && material.LamType == 0 && material.mu_x == material.mu_y) {
+            auto &entries = byTemplate[provenance.templateIndex];
+            if (entries.size() <= provenance.localElement)
+                entries.resize(provenance.localElement + 1);
+            stiffness[e] = &entries[provenance.localElement];
+            ++eligible;
+        }
         if (checkNonlinearResidual) {
-            const auto &material = blockproplist[elementBlock[e]];
             if (material.BHpoints > 0) {
                 nonlinear = true;
                 isotropicNonlinear &= material.LamType == 0 && material.LamFill == 1. &&
@@ -630,6 +671,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
 
         // Volume element contributions.
+        const auto volumeStart = std::chrono::steady_clock::now();
         for (std::size_t e = 0; e < elementCount; ++e) {
             const std::array<int, 3> &n = elementNodes[e];
             const double *x = elementX[e].data();
@@ -660,27 +702,26 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             }
             const double a = (p[0] * q[1] - p[1] * q[0]) / 2.;
 
-            double K = (-1. / (4. * a));
-            for (int j = 0; j < 3; ++j)
-                for (int k = j; k < 3; ++k) {
-                    Mx[j][k] = K * p[j] * p[k];
-                    if (j != k)
-                        Mx[k][j] = K * p[j] * p[k];
+            auto *cached = cacheIsotropicStiffness ? stiffness[e] : nullptr;
+            if (cached && iteration == 0) {
+                const bool first = !cached->initialized;
+                if (!cached->matches(p, q, a)) {
+                    cached = stiffness[e] = nullptr;
+                    --eligible;
+                } else if (first) {
+                    ++report.stiffnessEntries;
                 }
-            K = (-1. / (4. * a));
-            for (int j = 0; j < 3; ++j)
-                for (int k = j; k < 3; ++k) {
-                    My[j][k] = K * q[j] * q[k];
-                    if (j != k)
-                        My[k][j] = K * q[j] * q[k];
-                }
-            K = (-1. / (4. * a));
-            for (int j = 0; j < 3; ++j)
-                for (int k = j; k < 3; ++k) {
-                    Mxy[j][k] = K * (p[j] * q[k] + p[k] * q[j]);
-                    if (j != k)
-                        Mxy[k][j] = K * (p[j] * q[k] + p[k] * q[j]);
-                }
+            }
+            double K;
+            if (!cached) {
+                K = -1. / (4. * a);
+                for (int j = 0; j < 3; ++j)
+                    for (int k = j; k < 3; ++k) {
+                        Mx[k][j] = Mx[j][k] = K * p[j] * p[k];
+                        My[k][j] = My[j][k] = K * q[j] * q[k];
+                        Mxy[k][j] = Mxy[j][k] = K * (p[j] * q[k] + p[k] * q[j]);
+                    }
+            }
 
             // Derivative boundary conditions.
             for (int j = 0; j < 3; ++j) {
@@ -769,7 +810,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     for (int j = 0; j < 3; ++j) {
                         v[j] = 0.0;
                         for (int w = 0; w < 3; ++w)
-                            v[j] += (Mx[j][w] + My[j][w]) * L.solution()[n[w]];
+                            v[j] += (cached ? cached->m[j][w] : Mx[j][w] + My[j][w]) *
+                                    L.solution()[n[w]];
                     }
                     const double coefficient = -200. * c * c * c * dv / a;
                     for (int j = 0; j < 3; ++j)
@@ -830,12 +872,24 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 }
             }
 
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k) {
-                    Me[j][k] += Mx[j][k] / mu2[e] + My[j][k] / mu1[e] +
-                                Mxy[j][k] * v12[e] + Mn[j][k];
-                    be[j] += Mn[j][k] * L.solution()[n[k]];
+            if (cached) {
+                // Only the upper triangle is scattered. Linear elements have
+                // no tangent correction, even in a nonlinear model.
+                for (int j = 0; j < 3; ++j) {
+                    for (int k = j; k < 3; ++k)
+                        Me[j][k] += cached->m[j][k] / mu1[e] + Mn[j][k];
+                    if (blockproplist[block].BHpoints > 0)
+                        for (int k = 0; k < 3; ++k)
+                            be[j] += Mn[j][k] * L.solution()[n[k]];
                 }
+            } else {
+                for (int j = 0; j < 3; ++j)
+                    for (int k = 0; k < 3; ++k) {
+                        Me[j][k] += Mx[j][k] / mu2[e] + My[j][k] / mu1[e] +
+                                    Mxy[j][k] * v12[e] + Mn[j][k];
+                        be[j] += Mn[j][k] * L.solution()[n[k]];
+                    }
+            }
 
             for (int j = 0; j < 3; ++j) {
                 for (int k = j; k < 3; ++k)
@@ -843,6 +897,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 L.rhs()[n[j]] -= be[j];
             }
         }
+
+        report.volumeAssemblySeconds += std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - volumeStart).count();
+        report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
 
         // Point currents and fixed point values.
         for (std::size_t i = 0; i < nodeCount; ++i) {
