@@ -1250,7 +1250,6 @@ int femmcli::LuaMagneticsCommands::luaGetCircuitProperties(lua_State *L)
 {
     auto luaInstance = LuaInstance::instance(L);
     std::shared_ptr<FemmState> femmState = std::dynamic_pointer_cast<FemmState>(luaInstance->femmState());
-    std::shared_ptr<FemmProblem> doc = femmState->femmDocument();
     std::shared_ptr<FPProc> fpproc = std::dynamic_pointer_cast<FPProc>(femmState->getPostProcessor());
     if (!fpproc)
     {
@@ -1268,15 +1267,17 @@ int femmcli::LuaMagneticsCommands::luaGetCircuitProperties(lua_State *L)
     luaExpectParameterCount(L, 1);
     std::string circuitname = lua_tostring(L,1);
 
-    // ok we need to find the correct entry for the circuit name
-    auto searchResult = doc->circuitMap.find(circuitname);
-    // get out of here if there's no matching circuit
-    if (searchResult == doc->circuitMap.end())
+    // Input edits can rename or append circuits after mi_loadsolution.
+    // Only the solved table has indices valid for this postprocessor.
+    int idx = 0;
+    for (const auto &circuit : fpproc->circproplist)
     {
-        debug << "mo_getcircuitproperties(): No circuit of name " << circuitname << "\n";
-        return 0;
+        if (circuit.CircName == circuitname)
+            break;
+        ++idx;
     }
-    int idx = searchResult->second;
+    if (idx == static_cast<int>(fpproc->circproplist.size()))
+        return 0;
 
     CComplex amps = fpproc->circproplist[idx].Amps;
     CComplex volts = fpproc->GetVoltageDrop(idx);
