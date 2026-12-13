@@ -1550,6 +1550,7 @@ void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
 }
 
 struct NativeMachineOptions {
+    bool multigrid = false;
     bool templateOrdering = false;
 };
 
@@ -1631,6 +1632,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
     const auto meshSeconds = elapsed(meshStart);
     Machine fixture(model, std::move(meshed.instanced));
+    fixture.nativeBackend->setNativeMultigrid(nativeOptions.multigrid);
     fixture.nativeBackend->setTemplateOrdering(nativeOptions.templateOrdering);
     // G5.5 retains its independently drawn sector reference. G5.6 neither
     // compares nor solves that unrelated sector in the full-ring run.
@@ -2309,9 +2311,10 @@ int main(int argc, char **argv)
             const std::string arg(argv[i]);
             if (arg == "--full" && !full) full = true;
             else if (arg == "--single" && !single) single = true;
+            else if (arg == "--multigrid") options.multigrid = true;
             else if (arg == "--template-ordering") options.templateOrdering = true;
             else {
-                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single] [--template-ordering]\n";
+                std::cerr << "usage: native_machine_g5_5_test tiled.json --excited [--full] [--single] [--template-ordering] [--multigrid]\n";
                 return 2;
             }
         }

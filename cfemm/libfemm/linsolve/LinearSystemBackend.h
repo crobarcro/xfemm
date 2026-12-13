@@ -106,6 +106,10 @@ class LinearSystemBackend
 public:
     virtual ~LinearSystemBackend() = default;
 
+    /** Request algebraic multigrid with interpolation shared across
+     * numeric updates on a fixed graph. Call before create(). */
+    virtual bool enableReusableMultigrid() { return false; }
+
     virtual ScalarType scalar_type() const = 0;
 
     /** Allocate storage.  bandwidth is a speed hint for the legacy backend

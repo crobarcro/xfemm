@@ -117,6 +117,17 @@ set_tests_properties(native_machine_g5_7_balanced PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.7")
 
+if(XFEMM_USE_PETSc)
+    # Compare the optimised native path to materialised CG/ILU on the
+    # nonlinear loaded machine. Keep the existing default-path test above.
+    add_test(NAME native_machine_template_multigrid
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}"
+            --excited --single --template-ordering --multigrid)
+    set_tests_properties(native_machine_template_multigrid PROPERTIES
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=petsc;PETSC_OPTIONS="
+        TIMEOUT 300 LABELS "magnetics;solver;instanced;native;machine;petsc")
+endif()
+
 add_test(NAME native_machine_warm_start
     COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --warm-start)
 set_tests_properties(native_machine_warm_start PROPERTIES

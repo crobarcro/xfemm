@@ -436,9 +436,16 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto system = create_backend<double>(kind);
     if (!system)
         return false;
+    if (m_nativeMultigrid && !system->enableReusableMultigrid())
+        throw std::invalid_argument("native multigrid requires the PETSc backend");
     system->set_precision(m_solver->Precision);
     if (!system->create(m_solver->NumNodes, bandwidth))
         return false;
+    // CG tests a preconditioned residual. With GAMG, permeability contrast
+    // can hide errors in the final nonlinear load at the usual ILU tolerance.
+    // Set this after create(), which resets PETSc's stored precision.
+    if (m_nativeMultigrid)
+        system->set_precision(std::min(m_solver->Precision, 1e-11));
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness) != 1)
         return false;

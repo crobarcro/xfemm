@@ -51,6 +51,7 @@ struct Options {
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
+    bool multigrid = false;
     bool templateOrdering = false;
     int instanceDivisor = 1;
     double innerAngle = 0.0;
@@ -236,6 +237,7 @@ Report runTiled(const Options &options, const std::string &method)
     auto solver = std::make_shared<FSolverAnalysisBackend>();
     solver->setNativeStiffnessCache(options.stiffnessCache == "on");
     AnalysisSession session(ModelDefinition(std::move(owned)), solver);
+    solver->setNativeMultigrid(options.multigrid);
     solver->setTemplateOrdering(options.templateOrdering);
     session.setInstancedMesh(std::move(meshed.instanced));
     if (method == "native")
@@ -333,7 +335,7 @@ void printReport(const Report &report)
 
 void printUsage(const char *program)
 {
-    std::cout << "Native solver options [--template-ordering]\n";
+    std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
               << " [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
@@ -369,6 +371,8 @@ int main(int argc, char **argv)
             options.repeats = std::stoi(next("--repeats"));
         else if (argument == "--instance-divisor")
             options.instanceDivisor = std::stoi(next("--instance-divisor"));
+        else if (argument == "--multigrid")
+            options.multigrid = true;
         else if (argument == "--template-ordering")
             options.templateOrdering = true;
         else if (argument == "--position") {
@@ -393,8 +397,8 @@ int main(int argc, char **argv)
     if (options.repeats < 1)
         options.repeats = 1;
 
-    if (options.templateOrdering && options.method != "native") {
-        std::cerr << "--template-ordering requires --method native\n";
+    if ((options.templateOrdering || options.multigrid) && options.method != "native") {
+        std::cerr << "--template-ordering and --multigrid require --method native\n";
         return 2;
     }
 

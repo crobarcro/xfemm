@@ -38,6 +38,7 @@ public:
     PetscLinearSystemBackend();
     ~PetscLinearSystemBackend() override;
 
+    bool enableReusableMultigrid() override;
     ScalarType scalar_type() const override;
     bool create(int dimension, int bandwidth, int node_count = -1) override;
     int dimension() const override;
