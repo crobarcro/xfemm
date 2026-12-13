@@ -1550,6 +1550,7 @@ void compareColdStart(const TrialSolution &reused, const TrialSolution &cold,
 }
 
 struct NativeMachineOptions {
+    bool electrical = false;
     bool multigrid = false;
     bool templateOrdering = false;
 };
@@ -1724,7 +1725,14 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
     constexpr double loadPeak = 1.25;
     constexpr double stressPeak = 5.;
-    const std::vector<MachineState> states = coggingOnly ?
+    // Four open-circuit positions, a single driven phase and an unbalanced load.
+    const bool electrical = nativeOptions.electrical;
+    std::vector<std::array<double, 3>> openFlux, nativeFlux;
+    const std::vector<MachineState> states = electrical ?
+        std::vector<MachineState>{{0., 0., 0., 0.}, {5., 0., 0., 0.},
+                                  {10., 0., 0., 0.}, {60., 0., 0., 0.},
+                                  {5., loadPeak, 0., 0.}, {12.5, -loadPeak, .5, .25}} :
+        coggingOnly ?
         std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.)} :
         independentFull ? std::vector<MachineState>{balancedState(0., 0.), balancedState(2.5, 0.),
                                   balancedState(5., loadPeak), balancedState(5., loadPeak)} :
@@ -1818,7 +1826,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
         const bool driven = std::any_of(requestedAmperes.begin(), requestedAmperes.end(),
                                         [](double amps) { return std::abs(amps) > 1e-9; });
         if (excited) {
-            check(std::abs(state.ia + state.ib + state.ic) < 1e-12,
+            check(electrical || std::abs(state.ia + state.ib + state.ic) < 1e-12,
                   "G5.7 balanced currents do not sum to zero");
             std::cout << "G5.7 START mode=" << (full ? "full" : "sector")
                       << " angle_deg=" << state.angle
@@ -2029,7 +2037,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
         }
         // Complement generic G5.2 B with element H evaluated using the
         // actual Lua magnetisation and constitutive laws.
-        const bool recordSteel = excited && !asymmetric && !onePosition && (position == 0 || position == 2 || position == 3);
+        const bool recordSteel = excited && !asymmetric && !onePosition && !electrical && (position == 0 || position == 2 || position == 3);
         std::vector<CComplex> steelB;
         double rmsHError = 0.;
         const double maximumHError = compareMachineH(
@@ -2037,7 +2045,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
             fixture.nativeBackend->solvedSolver(), referenceTrial, nativeTrial,
             options.baseline.field.nodal.coordinateTolerance, &rmsHError,
             recordSteel ? &steelB : nullptr);
-        if (excited && !asymmetric && !onePosition) {
+        if (excited && !asymmetric && !onePosition && !electrical) {
             if (position == 0) zeroSteel = std::move(steelB);
             if (position == 2) loadedSteel = std::move(steelB);
             if (position == 3) checkSaturation(zeroSteel, loadedSteel, steelB, stressPeak / loadPeak);
@@ -2097,6 +2105,40 @@ void runMachine(const std::string &path, const std::string &originalPath,
                   "solved machine circuit did not carry requested phase current");
             maximumFlux = std::max(maximumFlux, std::abs(circuit.fluxLinkage));
         }
+        if (full && excited && !independentFull) {
+            // Exercise the two public postprocessors in addition to the
+            // equivalence harness, which reconstructs its own circuit table.
+            FPProc flat, native;
+            check(flat.OpenDocument(fixture.reference.model().problem(),
+                                    fixture.referenceBackend->solvedSolver(),
+                                    fixture.referenceBackend->solvedSystem()) &&
+                  native.OpenNativeDocument(fixture.native.model().problem(), *fixture.nativeBackend),
+                  "failed to open production circuit results");
+            std::array<double, 3> waveform{}, nativeWaveform{};
+            for (std::size_t k = 0; k < model.circuitProps.size(); ++k) {
+                const auto &ref = result.baseline.reference.circuits.at(k);
+                for (auto *post : {&flat, &native}) {
+                    const auto &c = post->circproplist.at(k);
+                    check(c.CircName == model.circuitProps[k]->CircName &&
+                          abs(c.Amps - CComplex(ref.current)) < 1e-12, "wrong full-ring phase");
+                    check(abs(post->GetFluxLinkage(k) - CComplex(ref.fluxLinkage)) <
+                          1e-8 + 1e-4 * std::abs(ref.fluxLinkage), "production linkage mismatch");
+                }
+                const auto voltage = flat.GetVoltageDrop(k);
+                check(abs(voltage - native.GetVoltageDrop(k)) < 1e-10 + 1e-6 * abs(voltage),
+                      "production voltage mismatch");
+                if (k < 3) {
+                    waveform[k] = ref.fluxLinkage;
+                    nativeWaveform[k] = result.baseline.native.circuits.at(k).fluxLinkage;
+                }
+                std::cout << "C6 phase=" << k << " A=" << ref.current
+                          << " Wb=" << ref.fluxLinkage << " V=" << voltage.re << std::endl;
+            }
+            if (electrical && !driven) {
+                openFlux.push_back(waveform);
+                nativeFlux.push_back(nativeWaveform);
+            }
+        }
         maximumTorque = std::max(maximumTorque, std::abs(result.reference.airGapTorque));
         check(fixture.native.materializationCount() == 0,
               "G5.5 native path unexpectedly allocated expanded SolverMesh");
@@ -2152,6 +2194,26 @@ void runMachine(const std::string &path, const std::string &originalPath,
                   << " max_force_delta_N=" << result.maximumForceDifference
                   << " max_torque_delta_Nm=" << result.maximumTorqueDifference
                   << " AGE_torque_Nm=" << result.reference.airGapTorque << "\n";
+    }
+    if (electrical) {
+        check(openFlux.size() == 4, "missing open-circuit waveform samples");
+        double peakEmf = 0.;
+        for (std::size_t k = 0; k < 3; ++k) {
+            // Advancing one stator pitch cycles the 1, 3, 2 winding pattern.
+            check(std::abs(openFlux[2][k] - openFlux[0][(k+1)%3]) < 1e-8 + 1e-4 * maximumFlux,
+                  "open-circuit phases do not follow stator pitch");
+            // The six repeated rotor tiles make 60 mechanical degrees a period.
+            check(std::abs(openFlux[0][k] - openFlux[3][k]) < 1e-8 + 1e-4 * maximumFlux,
+                  "phase linkage is not periodic");
+            const double radians = 10. * std::acos(-1.) / 180.;
+            const double emf = (openFlux[0][k] - openFlux[2][k]) / radians;
+            const double nativeEmf = (nativeFlux[0][k] - nativeFlux[2][k]) / radians;
+            check(std::abs(nativeEmf - emf) < 2e-8 / radians + 1e-4 * std::abs(emf),
+                  "back EMF per rad/s differs");
+            peakEmf = std::max(peakEmf, std::abs(emf));
+            std::cout << "C6 phase=" << k << " emf_per_rad_s=" << emf << std::endl;
+        }
+        check(peakEmf > 1e-9, "trivial open-circuit waveform");
     }
     check(independentPassed, "G5.8 independent physical comparison exceeded initial tolerances");
     check(solvedElements > 0 && maximumFlux > 1e-12,
@@ -2278,6 +2340,17 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.6 FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (argc == 3 && std::string(argv[2]) == "--electrical") {
+        try {
+            NativeMachineOptions options;
+            options.electrical = options.templateOrdering = options.multigrid = true;
+            runMachine(argv[1], {}, true, false, true, options);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "C6 FAILED: " << e.what() << "\n";
             return 1;
         }
     }
