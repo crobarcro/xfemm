@@ -64,6 +64,11 @@ int main(int argc, char **argv)
         }
     }
     for (std::size_t i=0;i<persisted.circproplist.size();++i) {
+        for (const auto *post : {&persisted, &memory}) {
+            for (auto value : {post->GetVoltageDrop(static_cast<int>(i)),
+                               post->GetFluxLinkage(static_cast<int>(i))})
+                REQUIRE(std::isfinite(value.re) && std::isfinite(value.im));
+        }
         REQUIRE(close(persisted.GetVoltageDrop(static_cast<int>(i)), memory.GetVoltageDrop(static_cast<int>(i))));
         REQUIRE(close(persisted.GetFluxLinkage(static_cast<int>(i)), memory.GetFluxLinkage(static_cast<int>(i))));
     }

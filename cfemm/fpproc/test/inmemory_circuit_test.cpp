@@ -85,8 +85,8 @@ int main()
             throw std::runtime_error("in-memory post-processing failed");
 
         const CComplex flux = postprocessor.GetFluxLinkage(0);
-        if (!std::isfinite(flux.re) || !std::isfinite(flux.im)) {
-            std::cerr << "non-finite series-circuit flux linkage: " << flux.re
+        if (!std::isfinite(flux.re) || !std::isfinite(flux.im) || std::abs(flux.re) < 1e-12) {
+            std::cerr << "invalid series-circuit flux linkage: " << flux.re
                       << ", " << flux.im << '\n';
             return 1;
         }

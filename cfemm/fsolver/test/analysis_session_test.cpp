@@ -8,11 +8,11 @@
 #include "MesherBackend.h"
 #include "TriangleMesherBackend.h"
 
-#include <cassert>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#define REQUIRE(expr) do { if (!(expr)) throw std::runtime_error("Session requirement failed: " #expr); } while (false)
 
 namespace {
 
@@ -168,9 +168,9 @@ int main()
         // injectable for compatibility and baseline generation.
         auto solver = std::make_shared<femm::FSolverAnalysisBackend>();
         femm::AnalysisSession defaultSession(femm::ModelDefinition(makeProblem()), solver);
-        assert(std::string(defaultSession.mesherBackendName()) == "Tangle");
+        REQUIRE(std::string(defaultSession.mesherBackendName()) == "Tangle");
         defaultSession.setMesher(std::make_shared<fmesher::TriangleMesherBackend>());
-        assert(std::string(defaultSession.mesherBackendName()) == "Triangle");
+        REQUIRE(std::string(defaultSession.mesherBackendName()) == "Triangle");
     }
 
     {
@@ -180,12 +180,12 @@ int main()
                                           mesher, solver);
         holeSession.solve();
         const auto &imported = solver->solvedSolver();
-        assert(imported.labellist.size() == 1);
-        assert(imported.labellist.front().BlockType == 0);
-        assert(imported.labellist.front().BlockTypeName == "air");
-        assert(imported.meshele.size() == 1);
-        assert(imported.meshele.front().lbl == 0);
-        assert(imported.meshele.front().blk == 0);
+        REQUIRE(imported.labellist.size() == 1);
+        REQUIRE(imported.labellist.front().BlockType == 0);
+        REQUIRE(imported.labellist.front().BlockTypeName == "air");
+        REQUIRE(imported.meshele.size() == 1);
+        REQUIRE(imported.meshele.front().lbl == 0);
+        REQUIRE(imported.meshele.front().blk == 0);
     }
 
     auto backend = std::make_shared<RecordingBackend>();
@@ -197,40 +197,40 @@ int main()
     const auto gap = session.model().airGap("rotor-gap");
 
     session.synchronize();
-    assert(backend->synchronizations == 1);
-    assert(mesher->calls == 1);
-    assert(backend->lastMesh == session.mesh());
-    assert(backend->lastTopology == session.meshTopologyIdentity());
-    assert(session.prepared().circuits.size() == 2);
-    assert(session.prepared().circuits[0].signedTurns == 10);
-    assert(session.prepared().circuits[1].signedTurns == -5);
+    REQUIRE(backend->synchronizations == 1);
+    REQUIRE(mesher->calls == 1);
+    REQUIRE(backend->lastMesh == session.mesh());
+    REQUIRE(backend->lastTopology == session.meshTopologyIdentity());
+    REQUIRE(session.prepared().circuits.size() == 2);
+    REQUIRE(session.prepared().circuits[0].signedTurns == 10);
+    REQUIRE(session.prepared().circuits[1].signedTurns == -5);
     // Preparing series windings must not rewrite the authoritative labels or circuit.
-    assert(session.model().problem().labellist[0]->InCircuit == 0);
-    assert(dynamic_cast<const femm::CMCircuit *>(
+    REQUIRE(session.model().problem().labellist[0]->InCircuit == 0);
+    REQUIRE(dynamic_cast<const femm::CMCircuit *>(
                session.model().problem().circproplist[0].get())->CircType == 1);
 
     session.setCircuitCurrent(circuit, CComplex(7, 0));
     session.synchronize();
-    assert(backend->synchronizations == 2);
-    assert(mesher->calls == 1); // circuit changes do not affect topology.
-    assert((session.dirty() & femm::Dirty::SolveState) != femm::Dirty::None);
-    assert(session.prepared().circuits[0].constraint.value == CComplex(7, 0));
+    REQUIRE(backend->synchronizations == 2);
+    REQUIRE(mesher->calls == 1); // circuit changes do not affect topology.
+    REQUIRE((session.dirty() & femm::Dirty::SolveState) != femm::Dirty::None);
+    REQUIRE(session.prepared().circuits[0].constraint.value == CComplex(7, 0));
 
     session.setAirGapAngle(gap, 12, 2);
     session.setFrequency(50);
     session.setMaterialProperty(material, femm::MaterialProperty::Conductivity, 5.8);
     session.synchronize();
-    assert(session.prepared().frequency == 50);
-    assert(session.prepared().airGapPositions.at(gap).innerAngle == 12);
-    assert(session.model().problem().Frequency == 0); // not copied to the model.
+    REQUIRE(session.prepared().frequency == 50);
+    REQUIRE(session.prepared().airGapPositions.at(gap).innerAngle == 12);
+    REQUIRE(session.model().problem().Frequency == 0); // not copied to the model.
 
     const auto trial = session.solve();
-    assert(backend->solves == 1);
-    assert(trial.id != 0);
-    assert(trial.circuits[0].fluxLinkage == CComplex(14, 0));
+    REQUIRE(backend->solves == 1);
+    REQUIRE(trial.id != 0);
+    REQUIRE(trial.circuits[0].fluxLinkage == CComplex(14, 0));
     const auto accepted = session.acceptSolution(trial);
-    assert(accepted->backendState == "accepted-field-state");
-    assert(session.solveParameters().initialState == accepted);
+    REQUIRE(accepted->backendState == "accepted-field-state");
+    REQUIRE(session.solveParameters().initialState == accepted);
 
     session.setTime(0.01);
     bool staleRejected = false;
@@ -239,7 +239,7 @@ int main()
     } catch (const std::invalid_argument &) {
         staleRejected = true;
     }
-    assert(staleRejected);
+    REQUIRE(staleRejected);
 
     const auto before = session.solveParameters();
     bool invalidBatchRejected = false;
@@ -250,17 +250,17 @@ int main()
     } catch (const std::invalid_argument &) {
         invalidBatchRejected = true;
     }
-    assert(invalidBatchRejected);
-    assert(session.solveParameters().frequency == before.frequency);
+    REQUIRE(invalidBatchRejected);
+    REQUIRE(session.solveParameters().frequency == before.frequency);
 
     auto concrete = std::make_shared<femm::FSolverAnalysisBackend>();
     auto concreteMesher = std::make_shared<RecordingMesher>();
     femm::AnalysisSession concreteSession(femm::ModelDefinition(makeProblem()),
                                           concreteMesher, concrete);
     concreteSession.synchronize();
-    assert(concreteSession.meshGenerationCount() == 1);
-    assert(concrete->topologyImportCount() == 1);
-    assert(concrete->orderingCount() == 1);
+    REQUIRE(concreteSession.meshGenerationCount() == 1);
+    REQUIRE(concrete->topologyImportCount() == 1);
+    REQUIRE(concrete->orderingCount() == 1);
     constexpr int evaluations = 3;
     femm::TrialSolution lastTrial;
     for (int step = 0; step < evaluations; ++step) {
@@ -271,32 +271,32 @@ int main()
         concreteSession.setTime(0.01 * step);
         lastTrial = concreteSession.solve();
     }
-    assert(concreteMesher->calls == 1);
-    assert(concreteSession.meshGenerationCount() == 1);
-    assert(concrete->topologyImportCount() == 1);
-    assert(concrete->orderingCount() == 1);
-    assert(concrete->solveCount() == evaluations);
+    REQUIRE(concreteMesher->calls == 1);
+    REQUIRE(concreteSession.meshGenerationCount() == 1);
+    REQUIRE(concrete->topologyImportCount() == 1);
+    REQUIRE(concrete->orderingCount() == 1);
+    REQUIRE(concrete->solveCount() == evaluations);
     // Assembly reuse is intentionally not part of this contract yet.
-    assert(concrete->operatorAssemblyCount() >= 1);
-    assert(concrete->operatorAssemblyCount() <= evaluations);
-    assert(concrete->rightHandSideAssemblyCount() >= 1);
-    assert(concrete->rightHandSideAssemblyCount() <= evaluations);
-    assert(concrete->meshFileWriteCount() == 0);
-    assert(concrete->meshFileReadCount() == 0);
+    REQUIRE(concrete->operatorAssemblyCount() >= 1);
+    REQUIRE(concrete->operatorAssemblyCount() <= evaluations);
+    REQUIRE(concrete->rightHandSideAssemblyCount() >= 1);
+    REQUIRE(concrete->rightHandSideAssemblyCount() <= evaluations);
+    REQUIRE(concrete->meshFileWriteCount() == 0);
+    REQUIRE(concrete->meshFileReadCount() == 0);
 
     const auto &solved = concrete->solvedSolver();
-    assert(solved.NumCircProps == 3);
-    assert(solved.labellist[0].InCircuit == 1);
-    assert(solved.labellist[1].InCircuit == 2);
-    assert(solved.circproplist[1].Amps == CComplex(110, 0));
-    assert(solved.circproplist[2].Amps == CComplex(-55, 0));
+    REQUIRE(solved.NumCircProps == 3);
+    REQUIRE(solved.labellist[0].InCircuit == 1);
+    REQUIRE(solved.labellist[1].InCircuit == 2);
+    REQUIRE(solved.circproplist[1].Amps == CComplex(110, 0));
+    REQUIRE(solved.circproplist[2].Amps == CComplex(-55, 0));
     // The expanded excitation must produce a finite field. A singular,
     // unconstrained patch would still be reported as solved by the legacy
     // conjugate-gradient backend while returning infinities, and would make
     // the PETSc backend report a divergence instead.
-    assert(lastTrial.real);
+    REQUIRE(lastTrial.real);
     for (double a : lastTrial.real->nodal.magneticVectorPotential)
-        assert(std::isfinite(a));
+        REQUIRE(std::isfinite(a));
 
     auto parallelProblem = makeProblem();
     dynamic_cast<femm::CMCircuit *>(parallelProblem->circproplist[0].get())->CircType = 0;
@@ -312,5 +312,14 @@ int main()
     } catch (const std::invalid_argument &) {
         parallelVoltageRejected = true;
     }
-    assert(parallelVoltageRejected);
+    REQUIRE(parallelVoltageRejected);
+
+    concreteSession.setFrequency(50.);
+    try {
+        concreteSession.solve();
+    } catch (const std::invalid_argument &error) {
+        REQUIRE(std::string(error.what()).find("zero-frequency") != std::string::npos);
+        return 0;
+    }
+    throw std::runtime_error("harmonic session unexpectedly accepted");
 }
