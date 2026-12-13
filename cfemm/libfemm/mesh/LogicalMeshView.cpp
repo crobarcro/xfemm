@@ -31,6 +31,8 @@ LogicalMeshView LogicalMeshView::build(const InstancedMesh &instanced,
 
     view.m_templates = instanced.templates;
     view.m_instances = instanced.instances;
+    view.m_hasReflections = std::any_of(view.m_instances.begin(), view.m_instances.end(),
+        [](const auto &instance) { return instance.transform.reflectY; });
     const std::size_t instanceCount = view.m_instances.size();
 
     // Per-template local edge markers let an element's boundary sides be read
@@ -280,16 +282,16 @@ void LogicalMeshView::elementCoordinates(MeshIndex element, double x[3], double 
 
 std::array<std::int32_t, 3> LogicalMeshView::elementEdgeMarkers(MeshIndex element) const
 {
-    const auto provenance = elementProvenance(element);
-    auto result = localEdgeMarkers(provenance);
+    auto result = localEdgeMarkers(element);
     // (0,1,2) -> (0,2,1) maps side indices to (2,1,0).
-    if (instanceReflected(provenance.instanceIndex))
+    if (m_hasReflections && instanceReflected(elementInstance(element)))
         std::swap(result[0], result[2]);
     return result;
 }
 
-std::array<std::int32_t, 3> LogicalMeshView::localEdgeMarkers(const ElementProvenance &provenance) const
+std::array<std::int32_t, 3> LogicalMeshView::localEdgeMarkers(MeshIndex element) const
 {
+    const ElementProvenance provenance = elementProvenance(element);
     const auto &local =
         m_templates[provenance.templateIndex].localMesh.elements[provenance.localElement];
     const auto &markers = m_templateEdgeMarkers[provenance.templateIndex];

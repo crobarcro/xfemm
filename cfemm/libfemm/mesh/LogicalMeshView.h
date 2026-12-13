@@ -116,7 +116,8 @@ public:
     std::size_t expandedByteCount() const;
 
 private:
-    std::array<std::int32_t, 3> localEdgeMarkers(const ElementProvenance &provenance) const;
+    std::array<std::int32_t, 3> localEdgeMarkers(MeshIndex element) const;
+    bool m_hasReflections = false;
     std::vector<MeshTemplate> m_templates;
     std::vector<MeshInstance> m_instances;
     bool m_valid = false;
