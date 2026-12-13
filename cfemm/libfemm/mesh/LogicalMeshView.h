@@ -54,7 +54,7 @@ public:
     void nodeCoordinates(MeshIndex node, double &x, double &y) const;
     /** Fill canonical first-encounter coordinates of all welded global nodes. */
     void allNodeCoordinates(std::vector<double> &x, std::vector<double> &y) const;
-    /** Raw template boundary marker of a global node (see SolverMesh::Node). */
+    /** Resolved boundary marker of a global node (see SolverMesh::Node). */
     std::int32_t nodeBoundaryMarker(MeshIndex node) const;
     std::array<MeshIndex, 3> elementNodes(MeshIndex element) const;
     /** Element corner coordinates in metres, using canonical welded nodes. */
@@ -138,6 +138,8 @@ private:
     std::vector<std::pair<MeshIndex, std::pair<std::size_t, MeshIndex>>> m_weldedGlobalToLocal;
     /** First global element of each instance; size instanceCount + 1. */
     std::vector<std::size_t> m_instanceElementBase;
+    // Only nodes where a later seam member supplied the point condition.
+    std::vector<std::pair<MeshIndex, std::int32_t>> m_pointOverrides;
     /** Sorted canonical edge -> nonzero boundary marker. */
     std::vector<std::pair<std::pair<MeshIndex, MeshIndex>, std::int32_t>> m_markedEdges;
     /** Three side markers per template element, shared by all occurrences.
