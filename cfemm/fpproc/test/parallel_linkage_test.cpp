@@ -109,6 +109,24 @@ int main()
         post.blocklist[i].Case = 0;
         post.blockproplist[i].Cduct = 58;
     }
+    // A prescribed gradient is per metre for planar problems and
+    // per radian for axisymmetric ones. It is shared by parallel blocks.
+    post.circproplist[1].CircType = 2;
+    post.blocklist[0].dVolts = -3;
+    post.Depth = 2;
+    if (post.GetVoltageDrop(1) != 6.) {
+        std::cerr << "Expected planar prescribed voltage of 6 V\n";
+        return 1;
+    }
+    post.problemType = femm::AXISYMMETRIC;
+    if (!(std::abs(post.GetVoltageDrop(1).re - 6*std::acos(-1.0)) < 1e-12)) {
+        std::cerr << "Incorrect axisymmetric prescribed voltage\n";
+        return 1;
+    }
+    post.problemType = femm::PLANAR;
+    post.Depth = 1;
+    post.blocklist[0].dVolts = 0;
+    post.circproplist[1].CircType = 0;
     ok &= check(post, 1, 2.0, "first conductive circuit");
     ok &= check(post, 2, 6.0, "second conductive circuit");
     // Axisymmetric nodes store 2*pi*r*A_phi. Use A_phi=2 throughout
