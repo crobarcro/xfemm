@@ -30,6 +30,27 @@ int main()
         circuit.CircType = 0;
         circuit.Amps = 0;
     }
+    // A definition may be unused, or have a label without mesh elements.
+    bool emptyOK = check(post, 0, 0, "unused parallel");
+    post.Frequency = 50;
+    emptyOK &= check(post, 0, 0, "unused AC parallel");
+    post.Frequency = 0;
+    post.blocklist.resize(1);
+    post.blocklist[0].InCircuit = 0;
+    post.blocklist[0].Case = 0;
+    emptyOK &= check(post, 0, 0, "empty conductive parallel");
+    post.circproplist[0].CircType = 1;
+    post.problemType = femm::AXISYMMETRIC;
+    emptyOK &= check(post, 0, 0, "empty solid series");
+    post.blocklist[0].Case = 1;
+    emptyOK &= check(post, 0, 0, "empty stranded series");
+    post.Frequency = 50;
+    emptyOK &= check(post, 0, 0, "empty AC series");
+    if (!emptyOK) return 1;
+
+    post.Frequency = 0;
+    post.problemType = femm::PLANAR;
+    post.circproplist[0].CircType = 0;
     post.meshnode.resize(6);
     post.meshelem.resize(2);
     post.blocklist.resize(2);

@@ -4916,6 +4916,7 @@ CComplex FPProc::GetStrandedVoltageDrop(int lbl) const
             else dVolts+=AxiInt(a,V,U,r);
         }
     }
+    if (atot == 0.) return 0.;
     dVolts*=( ((double) blocklist[lbl].Turns) / atot);
 
     return dVolts;
@@ -5099,6 +5100,7 @@ CComplex FPProc::GetStrandedLinkage(int lbl) const
             else FluxLinkage+=AxiInt(a,A,U,r);
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage*=( ((double) blocklist[lbl].Turns) / atot);
 
     return FluxLinkage;
@@ -5142,6 +5144,7 @@ CComplex FPProc::GetSolidAxisymmetricLinkage(int lbl) const
             FluxLinkage+=2.*PI*R*a*(Aa/R);
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage*=( ((double) blocklist[lbl].Turns) / atot);
 
     return FluxLinkage;
@@ -5194,6 +5197,7 @@ CComplex FPProc::GetParallelLinkage(int numcirc) const
             }
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage/=atot;
 
     return FluxLinkage;
@@ -5240,6 +5244,7 @@ CComplex FPProc::GetParallelLinkageAlt(int numcirc) const
             else FluxLinkage+=AxiInt(a,A,U,r);
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage/=atot;
 
     return FluxLinkage;
@@ -5326,6 +5331,7 @@ CComplex FPProc::GetVoltageDrop(int circnum) const
                     else FluxLinkage+=AxiInt(a,A,U,r);
                 }
             }
+            if (atot == 0.) return 0.;
             Volts=(2.*PI*Frequency/atot)*FluxLinkage;
         }
     }
