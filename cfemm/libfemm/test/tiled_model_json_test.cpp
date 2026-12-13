@@ -1,8 +1,10 @@
 #include "TiledModelJson.h"
+#include "FemmProblem.h"
 
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -26,6 +28,8 @@ TiledModel makeModel()
     model.depth = 0.0889;
     model.problemType = PLANAR;
     model.lengthUnits = LengthMeters;
+    model.nativeInstanced = true;
+    model.nativeWarmStart = true;
 
     auto seam = std::make_unique<CMBoundaryProp>();
     seam->BdryName = "slot-seam";
@@ -70,10 +74,10 @@ TiledModel makeModel()
     tile.seamBoundary = "slot-seam";
     tile.airGapBoundary = "sliding-gap";
     tile.geometry.nodes = {
-        {ri, 0.0, 0, 0},
-        {ro, 0.0, 0, 0},
-        {ri * std::cos(sector), ri * std::sin(sector), 0, 0},
-        {ro * std::cos(sector), ro * std::sin(sector), 0, 0},
+        {ri, 0.0, -1, 0},
+        {ro, 0.0, -1, 0},
+        {ri * std::cos(sector), ri * std::sin(sector), -1, 0},
+        {ro * std::cos(sector), ro * std::sin(sector), -1, 0},
     };
     tile.geometry.segments = {{0, 1, -1, 0, false, 0}, {2, 3, -1, 0, false, 0}};
     tile.geometry.arcs = {
@@ -107,6 +111,16 @@ bool testRoundTrip()
     std::vector<TiledDiagnostic> errors;
     REQUIRE(loadTiledModelJson(text, loaded, errors));
     REQUIRE(errors.empty());
+    REQUIRE(loaded.nativeInstanced && loaded.nativeWarmStart);
+    const auto problem = buildTileProblem(loaded, 0);
+    REQUIRE(problem && problem->NativeInstanced && problem->NativeWarmStart);
+    FemmProblem femProblem(FileType::MagneticsFile);
+    femProblem.NativeInstanced = true;
+    femProblem.NativeWarmStart = true;
+    std::ostringstream fem;
+    femProblem.writeProblemDescription(fem);
+    REQUIRE(fem.str().find("[NativeInstanced] = 1\n") != std::string::npos);
+    REQUIRE(fem.str().find("[NativeWarmStart] = 1\n") != std::string::npos);
 
     REQUIRE(loaded.tiles.size() == 1);
     REQUIRE(loaded.tiles[0].name == "slot");
@@ -155,6 +169,30 @@ bool testMalformedJson()
     return true;
 }
 
+bool testAnalysisOptions()
+{
+    TiledModel loaded;
+    std::vector<TiledDiagnostic> errors;
+    auto model = makeModel();
+    model.nativeInstanced = false;
+    model.nativeWarmStart = false;
+    std::string text = saveTiledModelJson(model);
+    REQUIRE(loadTiledModelJson(text, loaded, errors));
+    REQUIRE(!loaded.nativeInstanced && !loaded.nativeWarmStart);
+
+    const auto optionPosition = text.find("\"minAngle\"");
+    REQUIRE(optionPosition != std::string::npos);
+    text.insert(optionPosition, "\"nativeWarmStart\":false,");
+    REQUIRE(loadTiledModelJson(text, loaded, errors));
+    REQUIRE(!loaded.nativeWarmStart);
+
+    text.insert(optionPosition, "\"nativeInstanced\":1,");
+    REQUIRE(!loadTiledModelJson(text, loaded, errors));
+    REQUIRE(!errors.empty());
+    REQUIRE(errors.front().message.find("problem.nativeInstanced") != std::string::npos);
+    return true;
+}
+
 bool testWrongVersion()
 {
     TiledModel model;
@@ -187,8 +225,8 @@ bool testUnknownReference()
 
 int main()
 {
-    const bool ok = testRoundTrip() && testMalformedJson() && testWrongVersion() &&
-                    testUnknownReference();
+    const bool ok = testRoundTrip() && testMalformedJson() && testAnalysisOptions() &&
+                    testWrongVersion() && testUnknownReference();
     if (!ok) {
         std::cerr << "tiled model JSON tests FAILED\n";
         return 1;

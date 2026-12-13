@@ -152,6 +152,8 @@ struct TiledModel {
     LengthUnit lengthUnits = LengthMeters;
     ProblemType problemType = PLANAR;
     CoordsType coords = CART;
+    bool nativeInstanced = false;
+    bool nativeWarmStart = false;
 
     std::vector<std::unique_ptr<CMPointProp>> pointProps;
     std::vector<std::unique_ptr<CMBoundaryProp>> boundaryProps;

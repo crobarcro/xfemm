@@ -124,6 +124,7 @@ jobs:
         Test_femmsession;
         Test_femmsession_instanced;
         Test_tiledmodel_mfemm;
+        Test_femmsession_tiled;
         Test_radial_machine_sliding_vs_redraw;"
 
   python:
@@ -184,3 +185,4 @@ jobs:
           fprintf('START Test_femmsession_instanced\n');
           Test_femmsession_instanced;
           fprintf('PASS Test_femmsession_instanced\n');
+          Test_femmsession_tiled;

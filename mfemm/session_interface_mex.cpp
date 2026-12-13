@@ -7,14 +7,11 @@
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
-#include "TiledModel.h"
-#include "TiledModelJson.h"
-#include "TiledModelMesher.h"
 #include "TriangleMesherBackend.h"
 #include "postproc/fpproc_interface.h"
 
 #include <cmath>
-#include <fstream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -47,6 +44,16 @@ CComplex inputComplex(const mxArray *value, const char *name)
     return CComplex(real, imaginary);
 }
 
+bool booleanValue(const mxArray *value)
+{
+    if (mxIsLogical(value) && mxGetNumberOfElements(value) == 1)
+        return mxIsLogicalScalarTrue(value);
+    const double number = scalarValue(value, "enabled");
+    if (mxIsComplex(value) || (number != 0 && number != 1))
+        throw std::invalid_argument("enabled must be true or false");
+    return number == 1;
+}
+
 class SessionGateway {
 public:
     void backend(const std::string &name)
@@ -57,7 +64,6 @@ public:
             m_session->setMesher(std::make_shared<fmesher::TangleMesherBackend>());
         else
             throw std::invalid_argument("backend must be 'triangle' or 'tangle'");
-        m_backendName = name;
     }
 
     static std::unique_ptr<SessionGateway> create(const std::string &filename)
@@ -74,7 +80,6 @@ public:
         result->m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
         result->m_session.reset(new femm::AnalysisSession(
             femm::ModelDefinition(std::move(owned)), result->m_solver));
-        result->m_filename = filename;
         return result;
     }
 
@@ -85,77 +90,29 @@ public:
      */
     static std::unique_ptr<SessionGateway> createTiled(const std::string &filename)
     {
-        std::ifstream input(filename);
-        if (!input)
-            throw std::runtime_error("could not open tiled model: " + filename);
-        std::ostringstream buffer;
-        buffer << input.rdbuf();
-
-        femm::tiled::TiledModel model;
-        std::vector<femm::tiled::TiledDiagnostic> errors;
-        if (!femm::tiled::loadTiledModelJson(buffer.str(), model, errors))
-            throw std::runtime_error("could not parse tiled model: " +
-                                     (errors.empty() ? filename : errors.front().message));
-        const femm::tiled::TiledValidationResult validation =
-            femm::tiled::validateTiledModel(model);
-        if (!validation.succeeded())
-            throw std::runtime_error("invalid tiled model: " +
-                                     validation.diagnostics.front().message);
-
         std::unique_ptr<SessionGateway> result(new SessionGateway);
-        std::unique_ptr<femm::FemmProblem> owned = femm::tiled::buildTileProblem(model, 0);
-        owned->nodelist.clear();
-        owned->linelist.clear();
-        owned->arclist.clear();
-        owned->labellist.clear();
-        owned->pathName.clear();
         result->m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
-        result->m_session.reset(new femm::AnalysisSession(
-            femm::ModelDefinition(std::move(owned)), result->m_solver));
-        result->m_filename = filename;
-
-        fmesher::TangleMesherBackend backend;
-        fmesher::TiledMeshResult meshed = fmesher::meshTiledModel(model, backend);
-        if (!meshed.ok)
-            throw std::runtime_error(
-                "could not mesh tiled model: " +
-                (meshed.diagnostics.empty() ? filename : meshed.diagnostics.front().message));
-        result->m_session->setInstancedMesh(std::move(meshed.instanced));
-        result->m_backendName = "tangle";
+        result->m_session = femm::AnalysisSession::fromTiledModelFile(filename, result->m_solver);
         return result;
     }
 
-    void mesh() { m_session->ensureMesh(); }
-
-    /** Mesh the loaded problem as one tile and repeat it rotationally. */
     void instanceRotational(double centerX, double centerY, double instanceCount,
                             double totalAngle)
     {
-        if (instanceCount < 1 || instanceCount != std::floor(instanceCount))
+        if (instanceCount < 1 || instanceCount != std::floor(instanceCount) ||
+            instanceCount >= std::ldexp(1., std::numeric_limits<std::size_t>::digits))
             throw std::invalid_argument("instance count must be a positive integer");
-        femm::mesh::MeshingRequest request;
-        femm::mesh::TemplateRequest tmpl;
-        tmpl.centerXMetres = centerX;
-        tmpl.centerYMetres = centerY;
-        tmpl.instanceCount = static_cast<std::size_t>(instanceCount);
-        tmpl.totalAngleDegrees = totalAngle;
-        request.templates.push_back(tmpl);
-        fmesher::TangleMesherBackend backend;
-        // The backend only reads the problem; the const_cast preserves the
-        // read-only contract of the session model.
-        auto result = backend.mesh(
-            const_cast<femm::FemmProblem &>(m_session->model().problem()), request);
-        if (!result.succeeded() || !result.instancedTemplates)
-            throw std::runtime_error("could not build rotational instances");
-        m_session->setInstancedMesh(std::move(*result.instancedTemplates));
+        m_session->setRotationalInstances(centerX, centerY,
+                                          static_cast<std::size_t>(instanceCount), totalAngle);
     }
 
     mxArray *instanceInfo() const
     {
         const char *fields[] = {"templateTopologyIdentity", "instanceLayoutIdentity",
                                 "meshTopologyIdentity", "materializationCount",
-                                "instanceCount"};
-        mxArray *out = mxCreateStructMatrix(1, 1, 5, fields);
+                                "instanceCount", "viewGenerationCount", "nativeOrderingBuildCount",
+                                "postProcessorReady"};
+        mxArray *out = mxCreateStructMatrix(1, 1, 8, fields);
         mxSetField(out, 0, "templateTopologyIdentity",
                    mxCreateDoubleScalar(static_cast<double>(m_session->templateTopologyIdentity())));
         mxSetField(out, 0, "instanceLayoutIdentity",
@@ -168,6 +125,11 @@ public:
         mxSetField(out, 0, "instanceCount",
                    mxCreateDoubleScalar(instanced ? static_cast<double>(instanced->instances.size())
                                                   : 0.0));
+        mxSetField(out, 0, "viewGenerationCount", mxCreateDoubleScalar(m_session->viewGenerationCount()));
+        mxSetField(out, 0, "nativeOrderingBuildCount",
+                   mxCreateDoubleScalar(m_solver->nativeOrderingBuildCount()));
+        mxSetField(out, 0, "postProcessorReady",
+                   mxCreateLogicalScalar(m_trial && !m_nativePostPending && !m_externalPost));
         return out;
     }
 
@@ -188,7 +150,6 @@ public:
     femm::AnalysisSession &session() { return *m_session; }
     const femm::AnalysisSession &session() const { return *m_session; }
     const femm::FSolverAnalysisBackend &solver() const { return *m_solver; }
-    const std::string &backendName() const { return m_backendName; }
     femm::TrialSolution &trial() {
         if (!m_trial) throw std::logic_error("there is no trial solution; call solve first");
         return *m_trial;
@@ -198,36 +159,66 @@ public:
         return *m_trial;
     }
     void solve() {
-        m_trial.reset(new femm::TrialSolution(m_session->solve()));
-        if (!m_postProcessor.processor().OpenDocument(m_session->model().problem(),
-                                                      m_solver->solvedSolver(),
-                                                      m_solver->solvedSystem()))
+        reject();
+        auto trial = std::make_unique<femm::TrialSolution>(m_session->solve());
+        m_nativePostPending = m_solver->hasNativeSessionResult();
+        if (!m_nativePostPending &&
+            !m_postProcessor.processor().OpenDocument(m_session->model().problem(),
+                                                      m_solver->solvedSolver(), m_solver->solvedSystem()))
             throw std::runtime_error("could not initialize in-memory post-processor");
+        m_trial = std::move(trial);
     }
     void writeSolution(const std::string &path) { trial(); m_solver->writeSolution(path); }
     void accept() { m_accepted = m_session->acceptSolution(trial()); m_session->setInitialState(m_accepted); }
-    void reject() { m_trial.reset(); }
+    void reject() {
+        m_trial.reset();
+        m_nativePostPending = false;
+        m_externalPost = false;
+        m_postProcessor.processor().NewDocument();
+    }
     void restore(std::shared_ptr<const femm::AcceptedState> state) {
         m_accepted = std::move(state); m_session->setInitialState(m_accepted);
     }
     std::shared_ptr<const femm::AcceptedState> accepted() const { return m_accepted; }
-    FPProc_interface &postProcessor() { return m_postProcessor; }
+    void openDocument(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[]) {
+        m_externalPost = true;
+        m_postProcessor.opendocument(nlhs, plhs, nrhs, prhs);
+    }
+    FPProc_interface &postProcessor() {
+        if (m_nativePostPending && !m_externalPost) {
+            openNativePost(m_postProcessor.processor());
+            m_nativePostPending = false;
+        }
+        return m_postProcessor;
+    }
+    FPProc &resultPost(std::unique_ptr<FPProc> &temporary) {
+        if (!m_externalPost)
+            return postProcessor().processor();
+        // A legacy document explicitly opened for display is not the trial result.
+        temporary = std::make_unique<FPProc>();
+        openNativePost(*temporary);
+        return *temporary;
+    }
 
 private:
     SessionGateway() = default;
+    void openNativePost(FPProc &post) {
+        if (!post.OpenNativeDocument(m_session->model().problem(), *m_solver))
+            throw std::runtime_error("could not initialize native in-memory post-processor");
+    }
     std::unique_ptr<femm::AnalysisSession> m_session;
     std::shared_ptr<femm::FSolverAnalysisBackend> m_solver;
     std::unique_ptr<femm::TrialSolution> m_trial;
     std::shared_ptr<const femm::AcceptedState> m_accepted;
     FPProc_interface m_postProcessor;
-    std::string m_filename, m_backendName = "triangle";
+    bool m_nativePostPending = false;
+    bool m_externalPost = false;
 };
 
 bool dispatchPostProcessor(const std::string &command, FPProc_interface &post,
                            int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
 {
-    if (command == "opendocument") post.opendocument(nlhs, plhs, nrhs, prhs);
-    else if (command == "getpointvals") post.getpointvals(nlhs, plhs, nrhs, prhs);
+    if (command == "getpointvals") post.getpointvals(nlhs, plhs, nrhs, prhs);
     else if (command == "clearcontour") post.clearcontour();
     else if (command == "addcontour") post.addcontour(nlhs, plhs, nrhs, prhs);
     else if (command == "selectblock") post.selectblock(nlhs, plhs, nrhs, prhs);
@@ -261,8 +252,13 @@ bool dispatchPostProcessor(const std::string &command, FPProc_interface &post,
     return true;
 }
 
-mxArray *trialStruct(const femm::TrialSolution &trial)
+mxArray *trialStruct(SessionGateway &gateway)
 {
+    const auto &trial = gateway.trial();
+    std::unique_ptr<FPProc> temporary;
+    FPProc *post = nullptr;
+    if (gateway.solver().hasNativeSessionResult() && !trial.circuits.empty())
+        post = &gateway.resultPost(temporary);
     const char *fields[] = {"id", "time", "current", "fluxLinkage",
                             "terminalVoltage", "A", "x", "y"};
     mxArray *out = mxCreateStructMatrix(1, 1, 8, fields);
@@ -274,7 +270,9 @@ mxArray *trialStruct(const femm::TrialSolution &trial)
     mxArray *voltage = mxCreateDoubleMatrix(count, 1, mxCOMPLEX);
     for (mwSize i = 0; i < count; ++i) {
         mxGetPr(current)[i] = trial.circuits[i].current.re; mxGetPi(current)[i] = trial.circuits[i].current.im;
-        mxGetPr(flux)[i] = trial.circuits[i].fluxLinkage.re; mxGetPi(flux)[i] = trial.circuits[i].fluxLinkage.im;
+        const auto linkage = post ? post->GetFluxLinkage(trial.circuits[i].id.value)
+                                  : trial.circuits[i].fluxLinkage;
+        mxGetPr(flux)[i] = linkage.re; mxGetPi(flux)[i] = linkage.im;
         if (trial.circuits[i].terminalVoltage) {
             mxGetPr(voltage)[i] = trial.circuits[i].terminalVoltage->re;
             mxGetPi(voltage)[i] = trial.circuits[i].terminalVoltage->im;
@@ -306,19 +304,24 @@ mxArray *solveStatusStruct(const SessionGateway &gateway)
     const auto &solver = gateway.solver();
     const char *fields[] = {"success", "id", "time", "nodeCount", "elementCount",
                             "meshGenerationCount", "solveCount", "operatorAssemblyCount",
-                            "rightHandSideAssemblyCount"};
-    mxArray *out = mxCreateStructMatrix(1, 1, 9, fields);
+                            "rightHandSideAssemblyCount", "nativeInstanced", "warmStartUsed"};
+    mxArray *out = mxCreateStructMatrix(1, 1, 11, fields);
     mxSetField(out, 0, "success", mxCreateLogicalScalar(true));
     mxSetField(out, 0, "id", mxCreateDoubleScalar(static_cast<double>(trial.id)));
     mxSetField(out, 0, "time", mxCreateDoubleScalar(trial.time));
-    const auto mesh = session.mesh();
-    mxSetField(out, 0, "nodeCount", mxCreateDoubleScalar(mesh ? mesh->nodes.size() : 0));
-    mxSetField(out, 0, "elementCount", mxCreateDoubleScalar(mesh ? mesh->elements.size() : 0));
+    const auto &mesh = solver.solvedSolver();
+    mxSetField(out, 0, "nodeCount", mxCreateDoubleScalar(mesh.NumNodes));
+    mxSetField(out, 0, "elementCount", mxCreateDoubleScalar(mesh.NumEls));
     mxSetField(out, 0, "meshGenerationCount", mxCreateDoubleScalar(session.meshGenerationCount()));
     mxSetField(out, 0, "solveCount", mxCreateDoubleScalar(solver.solveCount()));
     mxSetField(out, 0, "operatorAssemblyCount", mxCreateDoubleScalar(solver.operatorAssemblyCount()));
     mxSetField(out, 0, "rightHandSideAssemblyCount",
                mxCreateDoubleScalar(solver.rightHandSideAssemblyCount()));
+    mxSetField(out, 0, "nativeInstanced", mxCreateLogicalScalar(solver.hasNativeSessionResult()));
+    const auto &first = solver.nativeSolveReport().first;
+    mxSetField(out, 0, "warmStartUsed",
+               mxCreateLogicalScalar(first.seedUsed &&
+                                     first.status == femm::NativeStaticSolveReport::Status::Converged));
     return out;
 }
 
@@ -343,7 +346,15 @@ try {
     SessionGateway *gateway = convertMat2Ptr<SessionGateway>(prhs[1]);
     auto &session = gateway->session();
     if (command == "backend") gateway->backend(stringValue(prhs[2], "backend"));
-    else if (command == "mesh") { gateway->mesh(); if (nlhs) plhs[0] = mxCreateDoubleScalar(session.mesh()->elements.size()); }
+    else if (command == "mesh") {
+        const auto count = session.prepareMesh();
+        if (nlhs) plhs[0] = mxCreateDoubleScalar(count);
+    } else if (command == "nativeinstanced" || command == "nativewarmstart") {
+        if (nrhs != 3) throw std::invalid_argument(command + " requires one boolean");
+        const bool enabled = booleanValue(prhs[2]);
+        if (command == "nativeinstanced") session.setNativeInstanced(enabled);
+        else session.setNativeWarmStart(enabled);
+    }
     else if (command == "frequency") session.setFrequency(scalarValue(prhs[2], "frequency"));
     else if (command == "time") session.setTime(scalarValue(prhs[2], "time"));
     else if (command == "circuit") {
@@ -364,8 +375,9 @@ try {
         scalarValue(prhs[4], "circuit"), scalarValue(prhs[5], "magRotation"),
         scalarValue(prhs[6], "currentScale"));
     else if (command == "solve") { gateway->solve(); if (nlhs) plhs[0] = solveStatusStruct(*gateway); }
-    else if (command == "result") plhs[0] = trialStruct(gateway->trial());
+    else if (command == "result") plhs[0] = trialStruct(*gateway);
     else if (command == "export") gateway->writeSolution(stringValue(prhs[2], "solution path"));
+    else if (command == "opendocument") gateway->openDocument(nlhs, plhs, nrhs, prhs);
     else if (command == "accept") gateway->accept();
     else if (command == "reject") gateway->reject();
     else if (command == "state") {

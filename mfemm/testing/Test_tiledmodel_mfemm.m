@@ -31,8 +31,9 @@ end
 function trial = solve_ring (filename)
     session = xfemm.femmsession (filename);
     cleanup = onCleanup (@() delete (session)); %#ok<NASGU>
+    session.setNativeInstanced (true);
     session.setCircuit ('phase', 'current', 1);
     status = session.solve ();
-    assert (status.success);
+    assert (status.success && status.nativeInstanced);
     trial = session.result ();
 end

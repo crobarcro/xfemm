@@ -85,6 +85,12 @@ function settings = problem_settings (p)
     settings = struct ('type', 'planar', 'coords', 'cartesian', 'units', 'meters', ...
                        'depth', info.Depth, 'frequency', 0, 'precision', info.Precision, ...
                        'minAngle', info.MinAngle);
+    if isfield (info, 'NativeInstanced') && info.NativeInstanced
+        settings.nativeInstanced = true;
+    end
+    if isfield (info, 'NativeWarmStart') && info.NativeWarmStart
+        settings.nativeWarmStart = true;
+    end
 end
 
 function merged = merge_props (merged, props, convert)
