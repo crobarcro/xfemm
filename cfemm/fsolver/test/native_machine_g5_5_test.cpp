@@ -1594,6 +1594,22 @@ void runMachine(const std::string &path, const std::string &originalPath,
         }
         check(replaced == 2, "asymmetric slot is missing its two winding sides");
     }
+    if (nativeOptions.electrical) {
+        // The pinned fixture deliberately puts both sides of the same
+        // phase in each slot, nearly cancelling the open-circuit signal.
+        // Use a full-pitch test winding on the same six-pole-pair geometry.
+        // The return side is three slots away, with the opposite sign.
+        unsigned layers = 0;
+        for (auto &slot : model.overrides) {
+            if (slot.tile != "stator" || (slot.label != "coil1" && slot.label != "coil2"))
+                continue;
+            check(slot.turnScale.size() == 36, "expected 36 stator slots");
+            for (std::size_t i = 0; i < 36; ++i)
+                slot.turnScale[i] = (i % 2 ? -1. : 1.) * (slot.label == "coil1" ? 1. : -1.);
+            ++layers;
+        }
+        check(layers == 2, "missing full-pitch winding layer");
+    }
     auto conventional = (qualification || (excited && !independentFull)) ?
         nullptr : readConventional(originalPath);
     if (independentFull) {
@@ -2197,13 +2213,16 @@ void runMachine(const std::string &path, const std::string &originalPath,
     }
     if (electrical) {
         check(openFlux.size() == 4, "missing open-circuit waveform samples");
-        double peakEmf = 0.;
+        double peakEmf = 0., peakFlux = 0.;
+        for (const auto &sample : openFlux)
+            for (const double linkage : sample) peakFlux = std::max(peakFlux, std::abs(linkage));
+        check(peakFlux > 1e-3, "open-circuit linkage is too small to resolve phase symmetry");
         for (std::size_t k = 0; k < 3; ++k) {
-            // Advancing one stator pitch cycles the 1, 3, 2 winding pattern.
-            check(std::abs(openFlux[2][k] - openFlux[0][(k+1)%3]) < 1e-8 + 1e-4 * maximumFlux,
+            // Advancing one stator pitch cycles phases and reverses winding sign.
+            check(std::abs(openFlux[2][k] + openFlux[0][(k + 1) % 3]) < 1e-8 + 1e-4 * peakFlux,
                   "open-circuit phases do not follow stator pitch");
             // The six repeated rotor tiles make 60 mechanical degrees a period.
-            check(std::abs(openFlux[0][k] - openFlux[3][k]) < 1e-8 + 1e-4 * maximumFlux,
+            check(std::abs(openFlux[0][k] - openFlux[3][k]) < 1e-8 + 1e-4 * peakFlux,
                   "phase linkage is not periodic");
             const double radians = 10. * std::acos(-1.) / 180.;
             const double emf = (openFlux[0][k] - openFlux[2][k]) / radians;

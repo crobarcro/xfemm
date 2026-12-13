@@ -20,7 +20,13 @@ and linkage, and agree on voltage. The independent comparison uses the
 existing G5.8 mesh controls and tolerances, including coil integrals and
 circuit linkage. Its CTest fixture prepares the reference automatically.
 
-The electrical case checks cyclic phase symmetry after one stator pitch and the 60° mechanical period of the six rotor tiles.
+The original winding places opposite sides of each phase in the same slot.
+Its open-circuit linkage is dominated by cancellation. Only the electrical
+case applies a full-pitch test winding in memory. Both layers share the
+same sign, alternating every slot, and the return is three slots away.
+The balanced and independent cases retain the original winding.
+
+The electrical case checks sign-reversed cyclic phase symmetry after one stator pitch and the 60° mechanical period of the six rotor tiles.
 The reported open-circuit EMF per rad/s is a centred estimate of
 −dλ/dθ at 5° mechanical, using the 0° and 10° samples. This is a regression
 diagnostic. A harmonic spectrum requires finer sampling.
