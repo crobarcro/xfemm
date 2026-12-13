@@ -4916,6 +4916,7 @@ CComplex FPProc::GetStrandedVoltageDrop(int lbl) const
             else dVolts+=AxiInt(a,V,U,r);
         }
     }
+    if (atot == 0.) return 0.;
     dVolts*=( ((double) blocklist[lbl].Turns) / atot);
 
     return dVolts;
@@ -5099,6 +5100,7 @@ CComplex FPProc::GetStrandedLinkage(int lbl) const
             else FluxLinkage+=AxiInt(a,A,U,r);
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage*=( ((double) blocklist[lbl].Turns) / atot);
 
     return FluxLinkage;
@@ -5142,6 +5144,7 @@ CComplex FPProc::GetSolidAxisymmetricLinkage(int lbl) const
             FluxLinkage+=2.*PI*R*a*(Aa/R);
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage*=( ((double) blocklist[lbl].Turns) / atot);
 
     return FluxLinkage;
@@ -5170,6 +5173,9 @@ CComplex FPProc::GetParallelLinkage(int numcirc) const
     {
         if(blocklist[meshelem[i].lbl].InCircuit==numcirc)
         {
+            // Wound regions have no bulk conduction, as in GetJA and
+            // the solver's parallel conductance integral.
+            if (blocklist[meshelem[i].lbl].FillFactor > 0) continue;
             c=blockproplist[meshelem[i].blk].Cduct;
             GetJA(i,J,A);
             a=ElmArea(i)*LengthConv[LengthUnits]*LengthConv[LengthUnits];
@@ -5189,11 +5195,12 @@ CComplex FPProc::GetParallelLinkage(int numcirc) const
             }
             else
             {
-                FluxLinkage+=2.*PI*R*c*(Aa/R);
+                FluxLinkage+=2.*PI*a*c*Aa;
                 atot+=(a*c/R);
             }
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage/=atot;
 
     return FluxLinkage;
@@ -5240,6 +5247,7 @@ CComplex FPProc::GetParallelLinkageAlt(int numcirc) const
             else FluxLinkage+=AxiInt(a,A,U,r);
         }
     }
+    if (atot == 0.) return 0.;
     FluxLinkage/=atot;
 
     return FluxLinkage;
@@ -5274,7 +5282,7 @@ CComplex FPProc::GetVoltageDrop(int circnum) const
             }
         }
     }
-    else if(circproplist[circnum].CircType==0)
+    else // Parallel current drive or prescribed voltage gradient (CircType > 1)
     {
         // root through the block labels until
         // we find one that gives us the voltage drop.
@@ -5326,7 +5334,9 @@ CComplex FPProc::GetVoltageDrop(int circnum) const
                     else FluxLinkage+=AxiInt(a,A,U,r);
                 }
             }
+            if (atot == 0.) return 0.;
             Volts=(2.*PI*Frequency/atot)*FluxLinkage;
+            Volts *= I; // V = j*omega*lambda
         }
     }
 
@@ -5385,9 +5395,9 @@ CComplex FPProc::GetFluxLinkage(int circnum) const
 
         // For a non-zero frequency, things aren't too bad.  Any
         // voltage that we have must be solely due to flux linkage.
-        // To get the flux linkage, just divide the voltage by the frequency.
+        // To get the flux linkage, just divide the voltage by j*omega.
         if (Frequency!=0)
-            FluxLinkage=GetVoltageDrop(circnum)/(2.*PI*Frequency);
+            FluxLinkage=GetVoltageDrop(circnum)/(2.*PI*I*Frequency);
 
         // The zero frequency case is the interesting one, because
         // there are lots of annoying special cases.
@@ -5423,11 +5433,11 @@ CComplex FPProc::GetFluxLinkage(int circnum) const
                 // if there is at least one nonzero conductivity block, we can use
                 // the GetParallelLinkage routine, which is more or less driving
                 // all the blocks with a ficticious voltage gradient.
-                if (flag) FluxLinkage=GetParallelLinkage(i);
+                if (flag) FluxLinkage=GetParallelLinkage(circnum);
                 // otherwise, treat the "punt" case, where every part of the
                 // parallel "circuit" is just assumed to have the same applied
                 // current density;
-                else FluxLinkage=GetParallelLinkageAlt(i);
+                else FluxLinkage=GetParallelLinkageAlt(circnum);
             }
         }
     }

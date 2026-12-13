@@ -112,10 +112,11 @@ InstancedMesh makeRing(std::size_t count)
 
 // G3/G5: the independent native and materialized session pipelines must
 // reproduce the same physical field, regardless of their solver node ordering.
-bool testRingEquivalence()
+bool compareRingOrdering(bool templateOrder)
 {
     auto referenceSolver = std::make_shared<FSolverAnalysisBackend>();
     auto nativeSolver = std::make_shared<FSolverAnalysisBackend>();
+    nativeSolver->setTemplateOrdering(templateOrder);
     AnalysisSession reference(ModelDefinition(makeProblem()), referenceSolver);
     AnalysisSession native(ModelDefinition(makeProblem()), nativeSolver);
     auto instanced = makeRing(6);
@@ -138,6 +139,8 @@ bool testRingEquivalence()
     REQUIRE(referenceSolver->topologyImportCount() == 1);
     return true;
 }
+
+bool testRingEquivalence() { return compareRingOrdering(false); }
 
 std::unique_ptr<FemmProblem> makeNonlinearProblem()
 {
@@ -533,6 +536,7 @@ int main()
         {"nonlinear-equivalence", testNonlinearEquivalence},
         {"periodic-matrix-equivalence", testPeriodicEquivalence},
         {"antiperiodic-matrix-equivalence", testAntiperiodicEquivalence},
+        {"template-ordering", [] { return compareRingOrdering(true); }},
         {"session-native-mode", testSessionNativeMode},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},

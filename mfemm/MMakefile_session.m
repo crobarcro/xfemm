@@ -6,6 +6,7 @@ function [rules,vars] = MMakefile_session (varargin)
     options.Debug = false;
     options.DebugSymbols = false;
     options.ExtraMEXFLAGS = '';
+    options.PetscConfig = [];
 
     options = mmake.parse_pv_pairs (options, varargin);
 
@@ -90,8 +91,6 @@ function [rules,vars] = MMakefile_session (varargin)
 
     [libluacomplex_sources, libluacomplex_headers] = getlibluasources ();
 
-    libfemm_sources = getlibfemmsources ();
-
     fsolver_sources = { ...
         'AnalysisSession.cpp', ...
         'FSolverAnalysisBackend.cpp', ...
@@ -107,9 +106,8 @@ function [rules,vars] = MMakefile_session (varargin)
          mmake.sources2rules ( libluacomplex_sources, ...
                                'SourceDir', libluacomplexpath );
 
-    [ libfemm_objs, libfemm_rules ] = ...
-         mmake.sources2rules ( libfemm_sources, ...
-                               'SourceDir', libfemmpath );
+    [ libfemm_objs, libfemm_rules, vars ] = ...
+         getlibfemmrules (libfemmpath, vars, options.PetscConfig );
 
     fmesherpath = fullfile (cfemmpath, 'fmesher');
     fmesher_sources = {'BoundaryMatchValidator.cpp', 'fmesher.cpp', 'nosebl.cpp', ...

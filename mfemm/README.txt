@@ -80,3 +80,11 @@ improvements to the author for inclusion in the package.
 
 
 
+
+Authoring tiled magnetic models
+------------------------------
+Use tiledmodel_mfemm to combine planar mfemm problems into a tiled-magnetic
+v1 model. Run tiled_ring_example for a complete 36-slot example. Encode
+the returned structure with jsonencode, save it as a .json file and pass
+the filename to xfemm.femmsession. The radial machine fixture generator
+shows how to add rotor/stator air-gap coupling and winding overrides.

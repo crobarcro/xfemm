@@ -27,7 +27,6 @@ void mexFunction( int nlhs, mxArray *plhs[],
 int nrhs, const mxArray *prhs[])
 {
     HSolver SolveObj;
-    std::string FilePath;
     char *inputbuf;
     mwSize buflen;
     int status;
@@ -66,6 +65,12 @@ int nrhs, const mxArray *prhs[])
 
     /* Copy the string data into buf. */
     status = mxGetString(prhs[0], inputbuf, buflen);
+    SolveObj.PathName = inputbuf;
+    mxFree(inputbuf);
+    if (status != 0)
+    {
+        mexErrMsgIdAndTxt("MFEMM:hsolver:filename", "Could not read the problem filename.");
+    }
     
     if ((!mxIsNumeric(prhs[1])) || (mxGetM(prhs[1]) != 1) || (mxGetN(prhs[1]) != 1))
     {
@@ -85,16 +90,9 @@ int nrhs, const mxArray *prhs[])
     /* get the flag deermiing if mesh files are deleted after loading */
     bool deleteMeshFiles = (bool)mxGetScalar (prhs[2]);
 
-    // Tell hsolver the location of the mesh and fem files this should be
-    // an extension free base name
-    SolveObj.PathName = inputbuf;
-
-    // free the input buffer
-    mxFree(inputbuf);
-
     if (verbose != 0.0)
     {
-        mexPrintf("Solving file: %s\n",inputbuf);
+        mexPrintf("Solving file: %s\n", SolveObj.PathName.c_str());
         // if verbose make the warning message function point to mexPrintf
         SolveObj.WarnMessage = &voidmexPrintF;
     }
@@ -107,8 +105,8 @@ int nrhs, const mxArray *prhs[])
 
     status = SolveObj.LoadProblemFile ();
     
-    if (status != false){
-      mexPrintf("problem loading .fem file\n");
+    if (!status) {
+      mexPrintf("problem loading .feh file\n");
       plhs[0] = mxCreateDoubleScalar (1.0);
           return;
     }
@@ -166,7 +164,7 @@ int nrhs, const mxArray *prhs[])
 
     // renumber using Cuthill-McKee
     mexPrintf("renumbering nodes");
-    if (SolveObj.Cuthill() != false){
+    if (!SolveObj.Cuthill()) {
         mexPrintf("problem renumbering node points\n");
         plhs[0] = mxCreateDoubleScalar(3.0);
         return;
@@ -178,8 +176,19 @@ int nrhs, const mxArray *prhs[])
               SolveObj.NumNodes,SolveObj.NumEls,
               SolveObj.Precision);
 
-    std::unique_ptr<femm::LinearSystemBackend<double>> L =
-        femm::create_backend<double>(femm::default_backend_kind());
+    std::unique_ptr<femm::LinearSystemBackend<double>> L;
+    try
+    {
+        L = femm::create_backend<double>(femm::default_backend_kind());
+    }
+    catch (const std::exception &error)
+    {
+        mexErrMsgIdAndTxt("MFEMM:hsolver:backend", "%s", error.what());
+    }
+    if (!L)
+    {
+        mexErrMsgIdAndTxt("MFEMM:hsolver:backend", "Could not create the linear system backend.");
+    }
 
     L->set_precision(SolveObj.Precision);
 

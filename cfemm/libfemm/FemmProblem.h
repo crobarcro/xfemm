@@ -515,6 +515,8 @@ public: // data members
 
     bool    DoForceMaxMeshArea; ///< \brief Property introduced by xfemm.
     bool    DoSmartMesh; ///< \brief Property introduced by xfemm.
+    bool    NativeInstanced = false; ///< Default to compressed solving for instanced sessions.
+    bool    NativeWarmStart = false; ///< Default to warm starts for eligible native solves.
 
     // lists of nodes, segments, and block labels
     std::vector< std::unique_ptr<CNode>> nodelist;
