@@ -5274,7 +5274,7 @@ CComplex FPProc::GetVoltageDrop(int circnum) const
             }
         }
     }
-    else if(circproplist[circnum].CircType==0)
+    else // Parallel current drive or prescribed voltage gradient (CircType > 1)
     {
         // root through the block labels until
         // we find one that gives us the voltage drop.
