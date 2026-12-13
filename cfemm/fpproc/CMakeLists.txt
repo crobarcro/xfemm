@@ -64,6 +64,12 @@ add_test(NAME fpproc_inmemory_circuit COMMAND inmemory_circuit_test)
 set_tests_properties(fpproc_inmemory_circuit PROPERTIES
     LABELS "magnetics;postprocessor;unit")
 
+add_executable(parallel_linkage_test test/parallel_linkage_test.cpp)
+target_link_libraries(parallel_linkage_test PRIVATE fpproc)
+add_test(NAME fpproc_parallel_linkage COMMAND parallel_linkage_test)
+set_tests_properties(fpproc_parallel_linkage PROPERTIES
+    LABELS "magnetics;postprocessor;unit;regression")
+
 add_executable(d_instanced_ring_test test/d_instanced_ring_test.cpp)
 target_link_libraries(d_instanced_ring_test PRIVATE fpproc Tangle::tangle)
 add_test(NAME d_instanced_ring
