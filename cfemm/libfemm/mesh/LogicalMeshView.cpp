@@ -326,25 +326,29 @@ std::size_t LogicalMeshView::edgeCount() const
     return edges.size();
 }
 
-LogicalMeshView::Adjacency LogicalMeshView::buildAdjacency() const
+namespace {
+using Adjacency = LogicalMeshView::Adjacency;
+
+template<class Corners>
+Adjacency makeAdjacency(std::size_t nodesCount, std::size_t elementsCount, Corners elementNodes)
 {
     // Two-pass compressed sparse row construction. Counting degrees first and
     // filling once avoids one heap allocation per node.
     Adjacency result;
-    result.offsets.assign(m_nodeCount + 1, 0);
-    for (MeshIndex element = 0; element < m_elementCount; ++element) {
+    result.offsets.assign(nodesCount + 1, 0);
+    for (MeshIndex element = 0; element < elementsCount; ++element) {
         const auto nodes = elementNodes(element);
         for (std::size_t k = 0; k < 3; ++k) {
             ++result.offsets[nodes[k] + 1];
             ++result.offsets[nodes[(k + 1) % 3] + 1];
         }
     }
-    for (std::size_t node = 0; node < m_nodeCount; ++node)
+    for (std::size_t node = 0; node < nodesCount; ++node)
         result.offsets[node + 1] += result.offsets[node];
-    result.neighbors.resize(result.offsets[m_nodeCount]);
+    result.neighbors.resize(result.offsets[nodesCount]);
 
     std::vector<std::size_t> cursor(result.offsets.begin(), result.offsets.end() - 1);
-    for (MeshIndex element = 0; element < m_elementCount; ++element) {
+    for (MeshIndex element = 0; element < elementsCount; ++element) {
         const auto nodes = elementNodes(element);
         for (std::size_t k = 0; k < 3; ++k) {
             const MeshIndex first = nodes[k];
@@ -355,9 +359,9 @@ LogicalMeshView::Adjacency LogicalMeshView::buildAdjacency() const
     }
 
     // Sort and deduplicate each row, then compact the rows in place.
-    std::vector<std::size_t> compacted(m_nodeCount + 1, 0);
+    std::vector<std::size_t> compacted(nodesCount + 1, 0);
     std::size_t write = 0;
-    for (std::size_t node = 0; node < m_nodeCount; ++node) {
+    for (std::size_t node = 0; node < nodesCount; ++node) {
         const std::size_t begin = result.offsets[node];
         const std::size_t end = result.offsets[node + 1];
         std::sort(result.neighbors.begin() + begin, result.neighbors.begin() + end);
@@ -374,28 +378,24 @@ LogicalMeshView::Adjacency LogicalMeshView::buildAdjacency() const
     return result;
 }
 
-std::vector<MeshIndex> LogicalMeshView::cuthillMcKeeOrdering() const
+std::vector<MeshIndex> cuthillOrder(const Adjacency &adjacency)
 {
-    return cuthillMcKeeOrdering(buildAdjacency());
-}
-
-std::vector<MeshIndex> LogicalMeshView::cuthillMcKeeOrdering(const Adjacency &adjacency) const
-{
+    const auto count = adjacency.offsets.size() - 1;
     std::vector<MeshIndex> order;
-    order.reserve(m_nodeCount);
-    std::vector<char> visited(m_nodeCount, 0);
+    order.reserve(count);
+    std::vector<char> visited(count, 0);
     std::vector<MeshIndex> frontier;
 
-    while (order.size() < m_nodeCount) {
+    while (order.size() < count) {
         // Start each component at the minimum-degree unvisited node, breaking
         // ties by the smallest global index for determinism.
-        std::size_t start = m_nodeCount;
+        std::size_t start = count;
         std::size_t startDegree = 0;
-        for (std::size_t node = 0; node < m_nodeCount; ++node) {
+        for (std::size_t node = 0; node < count; ++node) {
             if (visited[node])
                 continue;
             const std::size_t degree = adjacency.degree(node);
-            if (start == m_nodeCount || degree < startDegree) {
+            if (start == count || degree < startDegree) {
                 start = node;
                 startDegree = degree;
             }
@@ -432,10 +432,63 @@ std::vector<MeshIndex> LogicalMeshView::cuthillMcKeeOrdering(const Adjacency &ad
         }
     }
 
-    std::vector<MeshIndex> oldToNew(m_nodeCount, InvalidMeshIndex);
+    std::vector<MeshIndex> oldToNew(count, InvalidMeshIndex);
     for (std::size_t position = 0; position < order.size(); ++position)
         oldToNew[order[position]] = static_cast<MeshIndex>(position);
     return oldToNew;
+}
+
+} // namespace
+
+LogicalMeshView::Adjacency LogicalMeshView::buildAdjacency() const
+{
+    return makeAdjacency(m_nodeCount, m_elementCount,
+                         [this](MeshIndex e) { return elementNodes(e); });
+}
+
+std::vector<MeshIndex> LogicalMeshView::cuthillMcKeeOrdering() const
+{
+    return cuthillMcKeeOrdering(buildAdjacency());
+}
+
+std::vector<MeshIndex> LogicalMeshView::cuthillMcKeeOrdering(const Adjacency &adjacency) const
+{
+    return cuthillOrder(adjacency);
+}
+
+std::vector<MeshIndex> LogicalMeshView::templateOrdering(std::size_t &band) const
+{
+    std::vector<std::vector<MeshIndex>> traversals(m_templates.size());
+    std::vector<MeshIndex> order(m_nodeCount, InvalidMeshIndex);
+    std::vector<MeshIndex> local;
+    MeshIndex next = 0;
+    band = 1;
+    for (std::size_t i = 0; i < m_instances.size(); ++i) {
+        const auto t = m_instances[i].templateIndex;
+        const auto &mesh = m_templates[t].localMesh;
+        auto &visit = traversals[t];
+        if (visit.empty()) {
+            const auto rank = cuthillOrder(makeAdjacency(mesh.nodes.size(), mesh.elements.size(),
+                [&mesh](MeshIndex e) { return mesh.elements[e].nodes; }));
+            visit.resize(rank.size());
+            for (MeshIndex n = 0; n < rank.size(); ++n)
+                visit[rank.size() - 1 - rank[n]] = n;
+        }
+
+        local.resize(visit.size());
+        for (auto n : visit) {
+            auto &position = order[nodeFor(i, n)];
+            if (position == InvalidMeshIndex)
+                position = next++;
+            local[n] = position;
+        }
+        for (const auto &element : mesh.elements) {
+            const auto &v = element.nodes;
+            const auto ends = std::minmax({local[v[0]], local[v[1]], local[v[2]]});
+            band = std::max(band, ends.second - ends.first + 1);
+        }
+    }
+    return order;
 }
 
 std::size_t LogicalMeshView::bandwidth(const Adjacency &adjacency,
