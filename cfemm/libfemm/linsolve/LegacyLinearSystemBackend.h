@@ -94,7 +94,7 @@ public:
         SolveReport report;
         report.solver = "legacy-pcg";
         report.converged = m_system.PCGSolve(options.warm_start ? 1 : 0,
-                                            options.max_iterations);
+                                            options.max_iterations, &report.iterations);
         return report;
     }
 

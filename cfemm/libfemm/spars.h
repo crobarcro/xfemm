@@ -68,10 +68,11 @@ public:
     /** Preconditioned conjugate gradients.
      *  @param flag non-zero if a starting guess for V is present.
      *  @param maxIterations iteration ceiling; 0 selects the default.
+     *  @param iterations optional count of completed CG steps.
      *  @return false if the iteration broke down, or ran out of
      *          iterations without reaching Precision.
      */
-    bool PCGSolve(int flag, int maxIterations = 0);
+    bool PCGSolve(int flag, int maxIterations = 0, int *iterations = nullptr);
     void MultPC(const double *X, double *Y);
     void AddTo(double v, int p, int q);
     void MultA(double *X, double *Y);

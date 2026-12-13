@@ -128,9 +128,8 @@ public:
     virtual Scalar get(int row, int col, int matrix = 0) = 0;
 
     /** Enumerate stored upper-triangle entries of the assembled symmetric
-     * matrix. Intended for opt-in diagnostic capture only, never used by
-     * the normal solve. The fallback is quadratic; sparse backends override
-     * it to traverse their own storage in O(nnz).
+     * matrix for diagnostics and opt-in residual verification. The fallback
+     * is quadratic. Sparse backends traverse their own storage in O(nnz).
      */
     virtual void for_each_matrix_entry(
         const std::function<void(int row, int col, Scalar)> &visitor)

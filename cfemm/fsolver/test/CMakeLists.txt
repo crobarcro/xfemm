@@ -117,6 +117,12 @@ set_tests_properties(native_machine_g5_7_balanced PROPERTIES
     TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;G5.7")
 
+add_test(NAME native_machine_warm_start
+    COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --warm-start)
+set_tests_properties(native_machine_warm_start PROPERTIES
+    TIMEOUT 480
+    LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;regression")
+
 option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
     "Register the opt-in full-ring RNFoundry machine validation" OFF)
 option(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY
@@ -249,6 +255,11 @@ target_link_libraries(native_circuit_energy_equivalence_test PRIVATE native_equi
 add_test(NAME native_circuit_energy_equivalence COMMAND native_circuit_energy_equivalence_test)
 set_tests_properties(native_circuit_energy_equivalence PROPERTIES
     LABELS "magnetics;solver;postprocessor;instanced;native;unit")
+
+add_test(NAME native_circuit_rejected_step
+    COMMAND native_circuit_energy_equivalence_test --rejected-step)
+set_tests_properties(native_circuit_rejected_step PROPERTIES
+    LABELS "magnetics;solver;postprocessor;instanced;native;regression")
 
 add_executable(native_matrix_field_equivalence_test native_matrix_field_equivalence_test.cpp)
 target_link_libraries(native_matrix_field_equivalence_test PRIVATE native_equivalence)

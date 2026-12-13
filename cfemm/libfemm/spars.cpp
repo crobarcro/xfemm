@@ -236,11 +236,14 @@ void CBigLinProb::MultPC(const double *X, double *Y)
     }
 }
 
-bool CBigLinProb::PCGSolve(int flag, int maxIterations)
+bool CBigLinProb::PCGSolve(int flag, int maxIterations, int *iterations)
 {
     int i;
     double res,res_o,res_new;
     double er,del,rho,pAp;
+
+    if (iterations)
+        *iterations = 0;
 
     // quick check for most obvious sign of singularity;
     for(i=0; i<n; i++) if(M[i]->x==0)
@@ -257,10 +260,18 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations)
     // residual with V=0
     MultPC(b,Z);
     res_o=Dot(Z,b);
-    if(res_o==0) return true;
-
-    // if flag is false, initialize V with zeros;
-    if (flag==0) for(i=0; i<n; i++) V[i]=0;
+    // A homogeneous system has the zero solution regardless of the seed.
+    if (res_o == 0 && std::all_of(b, b + n, [](double value) { return value == 0.; }))
+    {
+        std::fill(V, V + n, 0.);
+        return true;
+    }
+    // Some callers assemble a negative-definite system. The preconditioned
+    // residual ratio remains valid when both products have the same sign.
+    if (!std::isfinite(res_o) || res_o == 0)
+        return false;
+    if (flag == 0)
+        std::fill(V, V + n, 0.);
 
     // form residual;
     MultA(V,R);
@@ -270,6 +281,11 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations)
     MultPC(R,Z);
     for(i=0; i<n; i++) P[i]=Z[i];
     res=Dot(Z,R);
+    er = std::sqrt(res / res_o);
+    if (!std::isfinite(er))
+        return false;
+    if (er <= Precision)
+        return true;
 
     // Conjugate gradients converge in at most n steps in exact arithmetic,
     // so n is a ceiling that never rejects a solve the theory says should
@@ -284,6 +300,8 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations)
         // step i)
         MultA(P,U);
         pAp=Dot(P,U);
+        if (!std::isfinite(pAp) || pAp == 0)
+            return false;
         del=res/pAp;
 
         for(i=0; i<n; i++)
@@ -294,6 +312,9 @@ bool CBigLinProb::PCGSolve(int flag, int maxIterations)
             // step iii)
             R[i]-=(del*U[i]);
         }
+
+        if (iterations)
+            ++*iterations;
 
         // step iv)
         MultPC(R,Z);

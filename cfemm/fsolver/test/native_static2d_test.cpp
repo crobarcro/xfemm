@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -138,25 +139,25 @@ bool testRingEquivalence()
     return true;
 }
 
+std::unique_ptr<FemmProblem> makeNonlinearProblem()
+{
+    auto problem = makeProblem();
+    auto *material = dynamic_cast<CMMaterialProp *>(problem->blockproplist[0].get());
+    material->Bdata = {0.0, 0.5, 1.0, 1.5, 2.0};
+    material->Hdata = {0.0, 100.0, 500.0, 2000.0, 10000.0};
+    material->BHpoints = 5;
+    auto *circuit = dynamic_cast<CMCircuit *>(problem->circproplist[0].get());
+    circuit->Amps = 50;
+    return problem;
+}
+
 // G3/G5: the native Newton iteration reproduces the materialized solution.
 bool testNonlinearEquivalence()
 {
-    auto nonlinearProblem = [] {
-        auto problem = makeProblem();
-        auto *material = dynamic_cast<CMMaterialProp *>(problem->blockproplist[0].get());
-        material->mu_x = material->mu_y = 1000;
-        material->Bdata = {0.0, 0.5, 1.0, 1.5, 2.0};
-        material->Hdata = {0.0, 100.0, 500.0, 2000.0, 10000.0};
-        material->BHpoints = 5;
-        auto *circuit = dynamic_cast<CMCircuit *>(problem->circproplist[0].get());
-        circuit->Amps = 50;
-        return problem;
-    };
-
     auto referenceSolver = std::make_shared<FSolverAnalysisBackend>();
     auto nativeSolver = std::make_shared<FSolverAnalysisBackend>();
-    AnalysisSession reference(ModelDefinition(nonlinearProblem()), referenceSolver);
-    AnalysisSession native(ModelDefinition(nonlinearProblem()), nativeSolver);
+    AnalysisSession reference(ModelDefinition(makeNonlinearProblem()), referenceSolver);
+    AnalysisSession native(ModelDefinition(makeNonlinearProblem()), nativeSolver);
     auto instanced = makeRing(6);
     reference.setInstancedMesh(instanced);
     native.setInstancedMesh(std::move(instanced));
@@ -275,6 +276,155 @@ bool testSessionNativeMode()
     return true;
 }
 
+bool testWarmStartInvalidation()
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(makeNonlinearProblem()), backend);
+    session.setInstancedMesh(makePeriodicSquare(false));
+    session.setNativeInstanced(true);
+
+    const auto &report = backend->nativeSolveReport();
+    using Status = NativeStaticSolveReport::Status;
+    session.solve();
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    REQUIRE(report.first.finalNonlinearResidual < 0.);
+
+    session.setNativeWarmStart(true);
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    REQUIRE(report.first.finalNonlinearResidual >= 0.);
+    auto trial = session.solve();
+    REQUIRE(report.first.seedUsed);
+    REQUIRE(report.first.assemblies == 1);
+
+    const auto accepted = session.acceptSolution(trial);
+    REQUIRE(accepted && accepted->backendState.empty());
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    session.setInitialState(nullptr);
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    session.solve();
+    REQUIRE(report.first.seedUsed);
+    // Explicitly clearing an already empty initial state invalidates the seed too.
+    session.setInitialState(nullptr);
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+
+    session.setMaterialProperty(MaterialId{0}, MaterialProperty::AppliedCurrentDensity, CComplex(1e-6));
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    REQUIRE(backend->nativeOrderingBuildCount() == 1);
+    session.solve();
+    REQUIRE(report.first.seedUsed);
+
+    auto transform = session.instancedMesh()->instances[0].transform;
+    transform.translationXMetres += 0.01;
+    session.setInstanceTransform(0, transform);
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    REQUIRE(backend->nativeOrderingBuildCount() == 2);
+    session.solve();
+    REQUIRE(report.first.seedUsed);
+
+    session.setNativeInstanced(false);
+    session.solve();
+    REQUIRE(report.first.status == Status::NotRun);
+    session.setNativeInstanced(true);
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    session.solve();
+    REQUIRE(report.first.seedUsed);
+
+    session.setNativeWarmStart(false);
+    session.setNativeWarmStart(true);
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+
+#ifndef _WIN32
+    // The PETSc CI pass also verifies that changing the linear backend with
+    // an otherwise identical native session discards the previous seed.
+    const auto *kind = std::getenv("XFEMM_SOLVER_BACKEND");
+    if (kind && std::string(kind) == "petsc") {
+        REQUIRE(setenv("XFEMM_SOLVER_BACKEND", "legacy", 1) == 0);
+        session.solve();
+        const bool legacySeeded = report.first.seedUsed;
+        REQUIRE(setenv("XFEMM_SOLVER_BACKEND", "petsc", 1) == 0);
+        session.solve();
+        REQUIRE(!legacySeeded && !report.first.seedUsed);
+    }
+#endif
+
+    session.setMaterialProperty(MaterialId{0}, MaterialProperty::LaminationType, 1);
+    session.solve();
+    session.solve();
+    REQUIRE(!report.first.seedUsed);
+    REQUIRE(report.first.finalNonlinearResidual < 0.);
+    return true;
+}
+
+bool testWarmStartColdRetry()
+{
+    const auto makeFunctional = [] {
+        auto problem = makeNonlinearProblem();
+        static_cast<CMMaterialProp &>(*problem->blockproplist[0]).H_c = 10.;
+        // The two-element fixture evaluates the angle twice per attempt.
+        // Fault the first warm attempt, then both attempts in the next solve.
+        static_cast<CMBlockLabel &>(*problem->labellist[0]).MagDirFctn =
+            "dostring([[calls = (calls or 0) + 1 "
+            "if calls == 3 or (calls >= 7 and calls <= 10) then return 1e308 end "
+            "return 0]])";
+        return problem;
+    };
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(makeFunctional()), backend);
+    const auto mesh = makePeriodicSquare(false);
+    session.setInstancedMesh(mesh);
+    session.setNativeInstanced(true);
+    session.setNativeWarmStart(true);
+    session.solve();
+
+    const auto phase = session.model().circuit("phase");
+    session.setCircuitCurrent(phase, 55.);
+    const auto retriedTrial = session.solve();
+    const auto &report = backend->nativeSolveReport();
+    using Status = NativeStaticSolveReport::Status;
+    REQUIRE(report.first.seedUsed);
+    REQUIRE(report.first.status == Status::NonFinite);
+    REQUIRE(report.coldRetry.status == Status::Converged);
+    REQUIRE(!report.coldRetry.seedUsed);
+
+    auto coldBackend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession cold(ModelDefinition(makeFunctional()), coldBackend);
+    cold.setInstancedMesh(mesh);
+    cold.setNativeInstanced(true);
+    cold.setNativeWarmStart(true);
+    cold.setCircuitCurrent(phase, 55.);
+    const auto coldTrial = cold.solve();
+    REQUIRE(report.coldRetry.assemblies == coldBackend->nativeSolveReport().first.assemblies);
+    REQUIRE(report.coldRetry.linearIterations == coldBackend->nativeSolveReport().first.linearIterations);
+    REQUIRE(xfemm_test::compareNodalSolutions(coldTrial, retriedTrial).passed);
+    REQUIRE(session.materializationCount() == 0);
+    REQUIRE(backend->nativeOrderingBuildCount() == 1);
+
+    // A persistent fault fails both attempts. Restoring the operating point
+    // must recover the last good field, with no failed iterate cached.
+    bool failed = false;
+    try {
+        session.solve();
+    } catch (const std::runtime_error &) {
+        failed = true;
+    }
+    REQUIRE(failed);
+    REQUIRE(report.first.seedUsed && report.first.status == Status::NonFinite);
+    REQUIRE(report.coldRetry.status != Status::Converged && report.coldRetry.status != Status::NotRun);
+    session.solve();
+    REQUIRE(report.first.seedUsed);
+    REQUIRE(report.first.assemblies == 1 && report.first.linearIterations == 0);
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -285,13 +435,19 @@ int main()
         {"periodic-matrix-equivalence", testPeriodicEquivalence},
         {"antiperiodic-matrix-equivalence", testAntiperiodicEquivalence},
         {"session-native-mode", testSessionNativeMode},
+        {"warm-start-invalidation", testWarmStartInvalidation},
+        {"warm-start-cold-retry", testWarmStartColdRetry},
     };
     bool success = true;
     for (const auto &test : tests) {
-        if (!test.second()) {
+        try {
+            if (test.second())
+                continue;
             std::cerr << "FAILED: " << test.first << '\n';
-            success = false;
+        } catch (const std::exception &error) {
+            std::cerr << "FAILED: " << test.first << ": " << error.what() << '\n';
         }
+        success = false;
     }
     if (success)
         std::cout << "native static2d tests passed\n";

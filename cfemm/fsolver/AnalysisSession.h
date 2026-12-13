@@ -79,6 +79,7 @@ struct SolveParameters {
     std::map<CircuitId, CircuitConstraint> circuitConstraints;
     std::map<AirGapId, AirGapPosition> airGapPositions;
     std::shared_ptr<const AcceptedState> initialState;
+    bool nativeWarmStart = false;
 };
 
 enum class MaterialProperty {
@@ -111,7 +112,8 @@ enum class Dirty : std::uint32_t {
     RightHandSide = 1u << 6,
     InitialState = 1u << 7,
     SolveState = 1u << 8,
-    All = (1u << 9) - 1
+    NativeWarmStart = 1u << 9,
+    All = (1u << 10) - 1
 };
 
 Dirty operator|(Dirty lhs, Dirty rhs);
@@ -301,6 +303,8 @@ public:
     void setAirGapAngle(AirGapId id, double innerAngle, double outerAngle);
     void setFrequency(double frequency);
     void setTime(double time);
+    /** Opt into reuse of the last converged field for native planar nonlinear solves. */
+    void setNativeWarmStart(bool enabled);
     void setInitialState(std::shared_ptr<const AcceptedState> state);
     void setMaterialProperty(MaterialId id, MaterialProperty property,
                              const MaterialPropertyValue &value);

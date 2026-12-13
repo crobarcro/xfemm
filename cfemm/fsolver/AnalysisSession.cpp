@@ -613,6 +613,15 @@ void AnalysisSession::setTime(double time)
     invalidate(Dirty::SolveState);
 }
 
+void AnalysisSession::setNativeWarmStart(bool enabled)
+{
+    if (m_parameters.nativeWarmStart == enabled)
+        return;
+    m_parameters.nativeWarmStart = enabled;
+    ++m_parameterRevision;
+    invalidate(Dirty::NativeWarmStart);
+}
+
 void AnalysisSession::setInitialState(std::shared_ptr<const AcceptedState> state)
 {
     if (state && state->modelRevision != m_modelRevision)
@@ -678,6 +687,8 @@ void AnalysisSession::updateSolveParameters(const std::function<void(SolveParame
         changed = changed | Dirty::RightHandSide | Dirty::Operator;
     if (!sameAirGaps(candidate.airGapPositions, m_parameters.airGapPositions))
         changed = changed | Dirty::AirGapCoupling | Dirty::Operator;
+    if (candidate.nativeWarmStart != m_parameters.nativeWarmStart)
+        changed = changed | Dirty::NativeWarmStart;
     if (candidate.initialState != m_parameters.initialState)
         changed = changed | Dirty::InitialState;
 
