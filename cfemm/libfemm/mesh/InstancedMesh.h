@@ -166,7 +166,8 @@ enum class MaterializationDiagnosticCategory {
     InvalidAirGapStructure,
     InvalidAirGapCoupling,
     InvalidPeriodicClosure,
-    IndexOverflow
+    IndexOverflow,
+    PointMarkerConflict
 };
 
 /** One deterministic, machine-readable reason a materialisation was rejected. */
