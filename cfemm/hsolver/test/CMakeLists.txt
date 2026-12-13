@@ -16,13 +16,14 @@ function(test_hsolver name)
         COMMAND fmesher-bin "${name}.feh"
         )
     set_tests_properties(hsolver_${name}.mesh PROPERTIES
+        FIXTURES_SETUP hsolver_${name}_mesh
         LABELS "heatflow;mesher"
         )
     add_test(NAME hsolver_${name}.solve
         COMMAND hsolver-bin "${name}"
         )
     set_tests_properties(hsolver_${name}.solve PROPERTIES
-        DEPENDS hsolver_${name}.mesh
+        FIXTURES_REQUIRED hsolver_${name}_mesh
         LABELS "heatflow;solver"
         )
 
@@ -43,4 +44,9 @@ endfunction()
 
 test_hsolver(Temp0)
 test_hsolver(Temp1)
+
+# Temp1.feh reads Temp0.anh as its previous solution. Pull in the full
+# setup chain even when only the second solve is selected with ctest -R.
+set_tests_properties(hsolver_Temp0.solve PROPERTIES FIXTURES_SETUP hsolver_Temp0_solution)
+set_property(TEST hsolver_Temp1.solve APPEND PROPERTY FIXTURES_REQUIRED hsolver_Temp0_solution)
 # vi:expandtab:tabstop=4 shiftwidth=4:
