@@ -5189,7 +5189,7 @@ CComplex FPProc::GetParallelLinkage(int numcirc) const
             }
             else
             {
-                FluxLinkage+=2.*PI*R*c*(Aa/R);
+                FluxLinkage+=2.*PI*a*c*Aa;
                 atot+=(a*c/R);
             }
         }
