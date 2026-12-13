@@ -35,13 +35,14 @@ function Test_femmsession_tiled
         '"muY": 1000, "bh": [[0,0], [0.5,400], [1,900], [1.5,2500]]');
     text = strrep(text, '"count": 36, "closure": "closed"', ...
         '"count": 6, "closure": "periodic"');
+    text = strrep(text, '"minAngle": 20', ...
+        '"minAngle": 20, "nativeInstanced": true, "nativeWarmStart": true');
     fprintf(fid, '%s', text);
     fclose(fid);
+    savedText = fileread(nonlinearFile);
 
     native = xfemm.femmsession(nonlinearFile);
     nativeCleanup = onCleanup(@() delete(native)); %#ok<NASGU>
-    native.setNativeInstanced(true);
-    native.setNativeWarmStart(true);
     native.setInstanceOverride(1, 1, 0, NaN, 2);
     native.setCircuit('phase', 'current', 10);
     count = native.mesh();
@@ -64,6 +65,9 @@ function Test_femmsession_tiled
     assert(abs(trial.fluxLinkage - linkage) < 1e-12);
     info = native.instancedInfo();
     assert(info.postProcessorReady && info.materializationCount == 0);
+    native.setNativeWarmStart(false);
+    coldAgain = native.solve();
+    assert(coldAgain.nativeInstanced && ~coldAgain.warmStartUsed);
     native.reject();
 
     native.setNativeInstanced(false);
@@ -76,6 +80,7 @@ function Test_femmsession_tiled
     info = native.instancedInfo();
     assert(info.materializationCount == 1);
     native.accept();
+    assert(strcmp(fileread(nonlinearFile), savedText));
 
     fprintf('femmsession tiled model smoke test passed.\n');
 end

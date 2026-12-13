@@ -13,10 +13,15 @@ classdef femmsession < fpproc
 %       status = s.solve();
 %       s.accept();                 % or s.reject()
 %
-%   To use compressed planar magnetostatics on a tiled model:
+%   A tiled JSON file can set nativeInstanced and nativeWarmStart in its
+%   problem object. A magnetic .fem file can set [NativeInstanced] = 1 and
+%   [NativeWarmStart] = 1. Both defaults are false when omitted. For .fem
+%   files, use SETROTATIONALINSTANCES to construct the instanced mesh.
+%
+%   To solve a tiled model using its saved defaults and disable warm starts
+%   for this session:
 %       s = xfemm.femmsession('motor.json');
-%       s.setNativeInstanced(true);
-%       s.setNativeWarmStart(true);
+%       s.setNativeWarmStart(false);
 %       s.setAGEPosition('airgap', rotorAngle, 0);
 %       status = s.solve();
 %       torque = s.gapintegral('airgap', 0);
@@ -135,14 +140,16 @@ classdef femmsession < fpproc
             %SETNATIVEINSTANCED Use the compressed solver for planar instanced meshes.
             %   Call before MESH or SOLVE to avoid expanding the solver mesh.
             %   Post-processing and circuit linkage from RESULT open an
-            %   expanded in-memory view on demand. The default is false.
+            %   expanded in-memory view on demand. This overrides the file
+            %   default for the current session.
             session_interface_mex('nativeinstanced', this.sessionHandle, enabled);
         end
 
         function setNativeWarmStart(this, enabled)
             %SETNATIVEWARMSTART Reuse the last converged field for native nonlinear solves.
             %   Applies to eligible planar problems without an accepted initial
-            %   state. SOLVE reports whether a warm start succeeded.
+            %   state. This overrides the file default for the current session.
+            %   SOLVE reports whether a warm start succeeded.
             session_interface_mex('nativewarmstart', this.sessionHandle, enabled);
         end
 

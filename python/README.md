@@ -13,20 +13,32 @@ with FemmSession("model.fem") as session:
     nodal_solution = session.result()["A"]
 ```
 
-The same object supports compressed planar magnetostatics. Enable it before
-calling `mesh()` or `solve()`.
+Set the defaults for compressed planar magnetostatics in the tiled JSON file's
+`problem` object:
+
+```json
+{
+  "nativeInstanced": true,
+  "nativeWarmStart": true
+}
+```
+
+For a magnetic `.fem` file the corresponding settings are
+`[NativeInstanced] = 1` and `[NativeWarmStart] = 1`. Use
+`setRotationalInstances` to repeat the sector in that file. Both options
+default to false when omitted. Call `setNativeInstanced` or
+`setNativeWarmStart` before `mesh()` or `solve()` to override either
+default for the current session.
 
 ```python
 with FemmSession("motor.json") as session:
-    session.setNativeInstanced(True)
-    session.setNativeWarmStart(True)
+    session.setNativeWarmStart(False)
     for angle in (0.0, 0.5, 1.0):
         session.setAGEPosition("airgap", angle, 0)
         status = session.solve()
         torque = session.gapintegral("airgap", 0)
 ```
 
-Use `setRotationalInstances` to repeat a sector from a `.fem` problem.
 `setInstanceOverride` uses one-based instance and label indices, as in MATLAB.
 `solve()` reports whether the compressed path and a warm start were used.
 Warm starts reuse converged fields for eligible nonlinear problems without an

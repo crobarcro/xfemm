@@ -194,6 +194,23 @@ function [FemmProblem, Solution] = loadfemmsolution(filename, problemonly)
             continue;
         end
         
+        % xfemm analysis session defaults
+        if strncmpi(q, '[NativeInstanced]', 17) || strncmpi(q, '[NativeWarmStart]', 17)
+            if strncmpi(q, '[NativeInstanced]', 17)
+                option = 'NativeInstanced';
+            else
+                option = 'NativeWarmStart';
+            end
+            value = strtrim(StripKey(q));
+            if ~strcmp(value, '0') && ~strcmp(value, '1')
+                error('MFEMM:loadfemmsolution:invalidAnalysisOption', ...
+                      'Expected 0 or 1 for [%s].', option);
+            end
+            FemmProblem.ProbInfo.(option) = strcmp(value, '1');
+            q = fgetl(fid);
+            continue;
+        end
+
         % Units of length used by the problem
         if strncmpi(q,'[lengthunits]',13)
 

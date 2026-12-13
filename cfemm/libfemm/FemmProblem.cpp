@@ -111,6 +111,10 @@ void femm::FemmProblem::writeProblemDescription(std::ostream &output) const
     {
         output.width(12);
         output << "[ACSolver]" << "  =  " << ACSolver <<"\n";
+        if (NativeInstanced)
+            output << "[NativeInstanced] = 1\n";
+        if (NativeWarmStart)
+            output << "[NativeWarmStart] = 1\n";
     }
 
 

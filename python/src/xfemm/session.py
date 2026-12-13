@@ -85,11 +85,11 @@ class FemmSession:
         return self._require_open().instanced_info()
 
     def setNativeInstanced(self, enabled: bool) -> None:
-        """Opt into compressed planar solving for instanced meshes."""
+        """Override the file's compressed planar solve default for this session."""
         self._require_open().set_native_instanced(enabled)
 
     def setNativeWarmStart(self, enabled: bool) -> None:
-        """Reuse the converged field for eligible native solves without an accepted initial state."""
+        """Override the file's warm-start default for eligible native solves."""
         self._require_open().set_native_warm_start(enabled)
 
     def setCircuit(self, name: str, constraint: str, value: complex = 0) -> None:

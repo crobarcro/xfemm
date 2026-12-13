@@ -134,6 +134,8 @@ AnalysisSession::AnalysisSession(ModelDefinition model, std::shared_ptr<Analysis
     if (!m_backend)
         throw std::invalid_argument("AnalysisSession requires a solver backend");
     m_parameters.frequency = m_model.problem().Frequency;
+    m_nativeInstanced = m_model.problem().NativeInstanced;
+    m_parameters.nativeWarmStart = m_model.problem().NativeWarmStart;
 
     for (std::size_t i = 0; i < m_model.problem().circproplist.size(); ++i) {
         const auto *circuit = dynamic_cast<const CMCircuit *>(m_model.problem().circproplist[i].get());

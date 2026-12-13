@@ -79,12 +79,12 @@ def test_compressed_tiled_session_uses_same_object_for_solve_and_postprocessing(
     model = json.loads(TILED_MODEL.read_text())
     model["materials"][0]["bh"] = [[0, 0], [0.5, 400], [1, 900], [1.5, 2500]]
     model["tiles"][0]["repeat"].update(count=6, closure="periodic")
+    model["problem"].update(nativeInstanced=True, nativeWarmStart=True)
     filename = tmp_path / "tiled.JSON"
-    filename.write_text(json.dumps(model))
+    original = json.dumps(model)
+    filename.write_text(original)
 
     with FemmSession(filename) as session:
-        session.setNativeInstanced(True)
-        session.setNativeWarmStart(True)
         session.setInstanceOverride(1, 1, currentScale=2)
         session.setCircuit("phase", "current", 10)
         count = session.mesh()
@@ -107,6 +107,10 @@ def test_compressed_tiled_session_uses_same_object_for_solve_and_postprocessing(
         np.testing.assert_allclose(session.result()["fluxLinkage"], [linkage])
         assert session.instancedInfo()["postProcessorReady"]
         assert session.totalfieldenergy().real > 0
+
+        session.setNativeWarmStart(False)
+        cold_again = session.solve()
+        assert cold_again["nativeInstanced"] and not cold_again["warmStartUsed"]
         session.reject()
         with pytest.raises(SessionStateError, match="solve first"):
             session.result()
@@ -121,6 +125,8 @@ def test_compressed_tiled_session_uses_same_object_for_solve_and_postprocessing(
         assert session.instancedInfo()["materializationCount"] == 1
         session.accept()
 
+    assert filename.read_text() == original
+
 
 def test_rotational_fem_can_use_the_compressed_solver():
     tile = MODEL.parents[2] / "fpproc" / "test" / "fixtures" / "d_ring_tile.fem"
@@ -130,3 +136,14 @@ def test_rotational_fem_can_use_the_compressed_solver():
         assert session.solve()["nativeInstanced"]
         assert session.instancedInfo()["instanceCount"] == 8
         assert session.instancedInfo()["materializationCount"] == 0
+
+
+def test_rotational_fem_uses_saved_defaults_with_session_override(tmp_path):
+    tile = MODEL.parents[2] / "fpproc" / "test" / "fixtures" / "d_ring_tile.fem"
+    filename = tmp_path / "tile.fem"
+    filename.write_text("[NativeInstanced] = 1\n[NativeWarmStart] = 0\n" + tile.read_text())
+    with FemmSession(filename) as session:
+        session.setRotationalInstances(0, 0, 8)
+        assert session.solve()["nativeInstanced"]
+        session.setNativeInstanced(False)
+        assert not session.solve()["nativeInstanced"]
