@@ -10,6 +10,7 @@
 #include "TiledModelMesher.h"
 #include "TriangleMesherBackend.h"
 
+#include <algorithm>
 #include <cmath>
 #include <atomic>
 #include <fstream>
@@ -173,6 +174,7 @@ void AnalysisSession::setMesher(std::shared_ptr<fmesher::MesherBackend> mesher)
     m_mesher = std::move(mesher);
     m_mesh.reset();
     m_meshDiagnostics.clear();
+    ++m_parameterRevision;
     invalidate(Dirty::Mesh | Dirty::Operator | Dirty::RightHandSide);
 }
 
@@ -184,11 +186,13 @@ void AnalysisSession::setMeshingOptions(const mesh::MeshingOptions &options)
     m_meshingOptions = options;
     m_mesh.reset();
     m_meshDiagnostics.clear();
+    ++m_parameterRevision;
     invalidate(Dirty::Mesh | Dirty::Operator | Dirty::RightHandSide);
 }
 
 std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureMesh()
 {
+    commitTransforms();
     if (m_instanced)
         return ensureInstancedMesh();
     if (m_mesh && !has(m_dirty, Dirty::Mesh))
@@ -210,7 +214,10 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureMesh()
         throw std::runtime_error("meshing failed");
 
     m_mesh = std::make_shared<const mesh::SolverMesh>(std::move(result.mesh));
-    ++m_meshTopologyIdentity;
+    // Instanced mode can replace or reset the old topology token.
+    m_meshTopologyIdentity = m_meshGenerations;
+    m_materializedKeys = {};
+    m_materializedKeys.reference = m_materializedKeys.geometry = m_meshTopologyIdentity;
     m_dirty = static_cast<Dirty>(bits(m_dirty) & ~bits(Dirty::Mesh));
     return m_mesh;
 }
@@ -257,6 +264,7 @@ std::unique_ptr<AnalysisSession> AnalysisSession::fromTiledModelFile(
 
 std::size_t AnalysisSession::prepareMesh()
 {
+    commitTransforms();
     if (m_instanced && m_nativeInstanced)
         return ensureInstancedView()->elementCount();
     return ensureMesh()->elements.size();
@@ -281,9 +289,29 @@ void AnalysisSession::setRotationalInstances(double centerX, double centerY,
     setInstancedMesh(std::move(*result.instancedTemplates));
 }
 
-void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
+static std::shared_ptr<const mesh::LogicalMeshView> validatePlacement(const mesh::InstancedMesh &mesh)
 {
-    m_instanced = std::move(instanced);
+    std::vector<mesh::MaterializationDiagnostic> errors;
+    auto view = std::make_shared<mesh::LogicalMeshView>(mesh::LogicalMeshView::build(mesh, errors));
+    if (!view->valid())
+        throw std::runtime_error("invalid instance placement: " +
+                                 (errors.empty() ? std::string("invalid mesh") : errors.front().message));
+    // A finite transform can still overflow or collapse a triangle, including
+    // at the canonical coordinate of a weld. Match the materializer's test.
+    for (std::size_t i = 0; i < view->elementCount(); ++i) {
+        double x[3], y[3];
+        view->elementCoordinates(i, x, y);
+        const double area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+        if (!(area > 0.) || !std::isfinite(area))
+            throw std::runtime_error("invalid placed triangle " + std::to_string(i));
+    }
+    return view;
+}
+
+void AnalysisSession::meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated)
+{
+    m_pendingTransforms.clear();
+    m_backend->setGeometryPending(false);
     m_logicalView.reset();
     m_canonicalMesh.reset();
     m_instancingProvenance = {};
@@ -291,7 +319,25 @@ void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
     m_instanceLayoutIdentity = 0;
     m_mesh.reset();
     m_meshDiagnostics.clear();
-    invalidate(Dirty::Mesh | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
+    m_parameters.initialState.reset();
+    ++m_modelRevision;
+    invalidate(extra | Dirty::Mesh | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
+    if (validated && m_nativeInstanced) {
+        m_logicalView = std::move(validated);
+        ++m_viewGenerations;
+        m_templateTopologyIdentity = mesh::templateTopologyIdentity(*m_instanced);
+        m_instanceLayoutIdentity = mesh::instanceLayoutIdentity(*m_instanced);
+        m_dirty = static_cast<Dirty>(bits(m_dirty) & ~bits(Dirty::Mesh));
+    }
+}
+
+void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
+{
+    // Initial installation stays lazy. Check replacements before discarding
+    // the active mesh, accepted revision or postprocessing geometry.
+    auto validated = m_instanced || m_mesh ? validatePlacement(instanced) : nullptr;
+    m_instanced = std::move(instanced);
+    meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames, std::move(validated));
 }
 
 void AnalysisSession::clearInstancedMesh()
@@ -299,14 +345,7 @@ void AnalysisSession::clearInstancedMesh()
     if (!m_instanced)
         return;
     m_instanced.reset();
-    m_logicalView.reset();
-    m_canonicalMesh.reset();
-    m_instancingProvenance = {};
-    m_templateTopologyIdentity = 0;
-    m_instanceLayoutIdentity = 0;
-    m_mesh.reset();
-    m_meshDiagnostics.clear();
-    invalidate(Dirty::Mesh | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
+    meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames);
 }
 
 void AnalysisSession::setInstanceTransform(std::size_t instance,
@@ -316,12 +355,34 @@ void AnalysisSession::setInstanceTransform(std::size_t instance,
         throw std::out_of_range("invalid instance index");
     if (!transform.isFinite())
         throw std::invalid_argument("instance transform must be finite");
-    m_instanced->instances[instance].transform = transform;
-    m_mesh.reset();
-    // The transform rotates constant magnetisation, so prepared labels must be
-    // rebuilt as well as the mesh and operator.
-    invalidate(Dirty::Mesh | Dirty::PreparedCircuits | Dirty::Operator |
-               Dirty::RightHandSide);
+    const auto &old = m_instanced->instances[instance].transform;
+    if (old.rotationDegrees == transform.rotationDegrees && old.reflectY == transform.reflectY &&
+        old.translationXMetres == transform.translationXMetres &&
+        old.translationYMetres == transform.translationYMetres)
+        m_pendingTransforms.erase(instance);
+    else
+        m_pendingTransforms[instance] = transform;
+    m_backend->setGeometryPending(!m_pendingTransforms.empty());
+}
+
+void AnalysisSession::commitTransforms()
+{
+    if (m_pendingTransforms.empty())
+        return;
+    // Keep only edited transforms until validation. No expanded geometry.
+    for (auto &entry : m_pendingTransforms)
+        std::swap(m_instanced->instances[entry.first].transform, entry.second);
+    std::shared_ptr<const mesh::LogicalMeshView> view;
+    try {
+        view = validatePlacement(*m_instanced);
+    } catch (...) {
+        for (const auto &entry : m_pendingTransforms)
+            m_instanced->instances[entry.first].transform = entry.second;
+        m_pendingTransforms.clear();
+        m_backend->setGeometryPending(false);
+        throw;
+    }
+    meshEdited(Dirty::None, std::move(view));
 }
 
 void AnalysisSession::setInstanceRegionOverrides(
@@ -340,7 +401,8 @@ void AnalysisSession::setInstanceRegionOverrides(
     }
     m_instanced->instances[instance].regionOverrides = std::move(overrides);
     // Overrides are physics only: the topology and solver mesh are unchanged.
-    invalidate(Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
+    ++m_parameterRevision;
+    invalidate(Dirty::MaterialFrames | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
 }
 
 void AnalysisSession::addInstanceRegionOverride(
@@ -356,13 +418,15 @@ void AnalysisSession::addInstanceRegionOverride(
     if (override.circuit)
         requireCircuit(CircuitId{*override.circuit});
     m_instanced->instances[instance].regionOverrides.push_back(override);
-    invalidate(Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
+    ++m_parameterRevision;
+    invalidate(Dirty::MaterialFrames | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
 }
 
 void AnalysisSession::setNativeInstanced(bool enabled)
 {
     if (m_nativeInstanced == enabled)
         return;
+    ++m_parameterRevision;
     m_nativeInstanced = enabled;
     m_logicalView.reset();
     if (enabled && m_instanced) {
@@ -534,6 +598,7 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureInstancedMesh()
     }
     m_mesh = std::make_shared<const mesh::SolverMesh>(remapInstancedRegions(*m_canonicalMesh));
     m_meshTopologyIdentity = mesh::materializedTopologyIdentity(*m_mesh);
+    m_materializedKeys = mesh::meshIdentities(*m_instanced, m_mesh->periodicConstraints, m_mesh->airGaps);
     m_dirty = static_cast<Dirty>(bits(m_dirty) & ~bits(Dirty::Mesh));
     return m_mesh;
 }
@@ -664,15 +729,19 @@ void AnalysisSession::requireAirGap(AirGapId id) const
 
 void AnalysisSession::invalidate(Dirty dirty)
 {
+    if (has(dirty, Dirty::Mesh | Dirty::Operator | Dirty::RightHandSide))
+        m_backend->invalidateResult();
     m_dirty = m_dirty | dirty | Dirty::SolveState;
 }
 
 void AnalysisSession::setCircuitCurrent(CircuitId id, CComplex value)
 {
     requireCircuit(id);
+    const bool wasCurrent = m_parameters.circuitConstraints.at(id).kind ==
+                            CircuitConstraintKind::PrescribedCurrent;
     m_parameters.circuitConstraints[id] = {CircuitConstraintKind::PrescribedCurrent, value};
     ++m_parameterRevision;
-    invalidate(Dirty::RightHandSide);
+    invalidate(wasCurrent ? Dirty::RightHandSide : Dirty::RightHandSide | Dirty::Operator);
 }
 
 void AnalysisSession::setCircuitVoltage(CircuitId id, CComplex value)
@@ -774,8 +843,9 @@ void AnalysisSession::setMaterialProperty(MaterialId id, MaterialProperty proper
         break;
     }
     }
+    m_parameters.initialState.reset();
     ++m_modelRevision;
-    invalidate(Dirty::PreparedMaterials | Dirty::Operator);
+    invalidate(Dirty::PreparedMaterials | Dirty::Operator | Dirty::RightHandSide);
 }
 
 void AnalysisSession::updateSolveParameters(const std::function<void(SolveParameters &)> &update)
@@ -797,8 +867,17 @@ void AnalysisSession::updateSolveParameters(const std::function<void(SolveParame
     Dirty changed = Dirty::SolveState;
     if (candidate.frequency != m_parameters.frequency)
         changed = changed | Dirty::PreparedMaterials | Dirty::Operator | Dirty::RightHandSide;
-    if (!sameConstraints(candidate.circuitConstraints, m_parameters.circuitConstraints))
-        changed = changed | Dirty::RightHandSide | Dirty::Operator;
+    if (!sameConstraints(candidate.circuitConstraints, m_parameters.circuitConstraints)) {
+        changed = changed | Dirty::RightHandSide;
+        if (candidate.circuitConstraints.size() != m_parameters.circuitConstraints.size())
+            throw std::invalid_argument("missing circuit constraint");
+        for (const auto &entry : candidate.circuitConstraints)
+            if (entry.second.kind != CircuitConstraintKind::PrescribedCurrent ||
+                m_parameters.circuitConstraints.at(entry.first).kind != entry.second.kind)
+                changed = changed | Dirty::Operator;
+    }
+    if (candidate.airGapPositions.size() != m_parameters.airGapPositions.size())
+        throw std::invalid_argument("missing air-gap position");
     if (!sameAirGaps(candidate.airGapPositions, m_parameters.airGapPositions))
         changed = changed | Dirty::AirGapCoupling | Dirty::Operator;
     if (candidate.nativeWarmStart != m_parameters.nativeWarmStart)
@@ -842,8 +921,34 @@ void AnalysisSession::rebuildCircuits(PreparedAnalysis &candidate) const
     }
 }
 
+void AnalysisSession::prepareIdentities(PreparedAnalysis &candidate,
+                                        const mesh::MeshIdentities &keys, Dirty edits) const
+{
+    auto &state = candidate.identities;
+    const bool moved = state.geometry != keys.geometry;
+    const bool interfaceChanged = state.interfaceData != keys.interfaceData;
+    if (state.orientation != keys.orientation || has(edits, Dirty::PreparedMaterials | Dirty::MaterialFrames))
+        ++state.frames;
+    if (interfaceChanged || has(edits, Dirty::AirGapCoupling))
+        ++state.coupling;
+    if (has(edits, Dirty::PreparedMaterials | Dirty::RegionAssignment))
+        ++state.coefficients;
+    // A drive edit can alter a nonlinear tangent, even with identical
+    // geometry and B-H tables. A revision is never a numeric factor key.
+    const bool nonlinearDrive = has(edits, Dirty::RightHandSide) &&
+        std::any_of(candidate.materials.begin(), candidate.materials.end(),
+                    [](const CMMaterialProp &material) { return material.BHpoints > 0; });
+    if (has(edits, Dirty::Operator) || moved || interfaceChanged || nonlinearDrive)
+        ++state.system;
+    // Includes prescribed-value shifts and circuit-wide area normalization.
+    if (has(edits, Dirty::RightHandSide | Dirty::Operator) || moved || interfaceChanged)
+        ++state.load;
+    static_cast<mesh::MeshIdentities &>(state) = keys;
+}
+
 void AnalysisSession::synchronize()
 {
+    commitTransforms();
     if (m_dirty == Dirty::None || m_dirty == Dirty::SolveState)
         return;
 
@@ -858,6 +963,7 @@ void AnalysisSession::synchronize()
         if (has(m_dirty, Dirty::AirGapCoupling))
             candidate.airGapPositions = m_parameters.airGapPositions;
         const Dirty rebuilt = static_cast<Dirty>(bits(requested) & ~bits(Dirty::SolveState));
+        prepareIdentities(candidate, view->identities(), requested);
         m_backend->synchronizeNative(m_model, m_parameters, candidate, view,
                                      instanceLabelBases(), airGapPositioning(), rebuilt);
         m_prepared = std::move(candidate);
@@ -878,6 +984,7 @@ void AnalysisSession::synchronize()
         candidate.airGapPositions = m_parameters.airGapPositions;
 
     const Dirty rebuilt = static_cast<Dirty>(bits(requested) & ~bits(Dirty::SolveState));
+    prepareIdentities(candidate, m_materializedKeys, requested);
     m_backend->synchronize(m_model, m_parameters, candidate, immutableMesh,
                            m_meshTopologyIdentity, rebuilt);
     m_prepared = std::move(candidate);
@@ -899,8 +1006,9 @@ TrialSolution AnalysisSession::solve()
 
 std::shared_ptr<const AcceptedState> AnalysisSession::acceptSolution(const TrialSolution &solution)
 {
-    if (solution.sessionId != m_sessionId || solution.modelRevision != m_modelRevision ||
-        solution.parameterRevision != m_parameterRevision || solution.id == 0)
+    if (!m_pendingTransforms.empty() || solution.sessionId != m_sessionId ||
+        solution.modelRevision != m_modelRevision || solution.parameterRevision != m_parameterRevision ||
+        solution.id == 0)
         throw std::invalid_argument("trial solution is stale or does not belong to this session");
     auto accepted = std::make_shared<AcceptedState>(AcceptedState{solution.modelRevision,
                                                                   solution.parameterRevision,

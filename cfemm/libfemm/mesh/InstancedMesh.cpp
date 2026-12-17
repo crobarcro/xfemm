@@ -131,12 +131,14 @@ private:
     std::uint64_t m_value = 1469598103934665603ull;
 };
 
-void hashSolverMesh(StableHash &hash, const SolverMesh &mesh)
+void hashVolume(StableHash &hash, const SolverMesh &mesh, bool coordinates)
 {
     hash.addSize(mesh.nodes.size());
     for (const auto &node : mesh.nodes) {
-        hash.addDouble(node.x);
-        hash.addDouble(node.y);
+        if (coordinates) {
+            hash.addDouble(node.x);
+            hash.addDouble(node.y);
+        }
         hash.addUint64(static_cast<std::uint64_t>(node.boundaryMarker));
     }
     hash.addSize(mesh.elements.size());
@@ -151,32 +153,40 @@ void hashSolverMesh(StableHash &hash, const SolverMesh &mesh)
         hash.addSize(edge.second);
         hash.addUint64(static_cast<std::uint64_t>(edge.boundaryMarker));
     }
-    hash.addSize(mesh.periodicConstraints.size());
-    for (const auto &constraint : mesh.periodicConstraints) {
+}
+
+void hashInterface(StableHash &hash, const std::vector<SolverMesh::PeriodicConstraint> &constraints,
+                   const std::vector<SolverMesh::AirGap> &gaps, bool numeric)
+{
+    hash.addSize(constraints.size());
+    for (const auto &constraint : constraints) {
         hash.addSize(constraint.first);
         hash.addSize(constraint.second);
         hash.addPeriodicity(constraint.periodicity);
     }
-    hash.addSize(mesh.airGaps.size());
-    for (const auto &gap : mesh.airGaps) {
+    hash.addSize(gaps.size());
+    for (const auto &gap : gaps) {
         hash.addString(gap.boundaryName);
         hash.addPeriodicity(gap.periodicity);
         hash.addSize(gap.totalArcElements);
-        hash.addDouble(gap.totalArcLengthDegrees);
-        hash.addDouble(gap.innerRadius);
-        hash.addDouble(gap.outerRadius);
-        hash.addDouble(gap.innerAngleDegrees);
-        hash.addDouble(gap.outerAngleDegrees);
-        hash.addDouble(gap.innerShift);
-        hash.addDouble(gap.outerShift);
-        hash.addDouble(gap.centerX);
-        hash.addDouble(gap.centerY);
+        if (numeric) {
+            hash.addDouble(gap.totalArcLengthDegrees);
+            hash.addDouble(gap.innerRadius);
+            hash.addDouble(gap.outerRadius);
+            hash.addDouble(gap.innerAngleDegrees);
+            hash.addDouble(gap.outerAngleDegrees);
+            hash.addDouble(gap.innerShift);
+            hash.addDouble(gap.outerShift);
+            hash.addDouble(gap.centerX);
+            hash.addDouble(gap.centerY);
+        }
         hash.addSize(gap.quadraturePoints.size());
         for (const auto &point : gap.quadraturePoints) {
             for (MeshIndex node : point.nodes)
                 hash.addSize(node);
-            for (double weight : point.weights)
-                hash.addDouble(weight);
+            if (numeric)
+                for (double weight : point.weights)
+                    hash.addDouble(weight);
         }
         const std::vector<SolverMesh::AirGapRingPoint> *rings[] = {
             &gap.innerRing, &gap.outerRing};
@@ -184,14 +194,22 @@ void hashSolverMesh(StableHash &hash, const SolverMesh &mesh)
             hash.addSize(ring->size());
             for (const auto &point : *ring) {
                 hash.addSize(point.node);
-                hash.addDouble(point.elementPosition);
-                hash.addDouble(point.weight);
+                if (numeric) {
+                    hash.addDouble(point.elementPosition);
+                    hash.addDouble(point.weight);
+                }
             }
         }
         hash.addSize(gap.nodeIndices.size());
         for (MeshIndex node : gap.nodeIndices)
             hash.addSize(node);
     }
+}
+
+void hashSolverMesh(StableHash &hash, const SolverMesh &mesh)
+{
+    hashVolume(hash, mesh, true);
+    hashInterface(hash, mesh.periodicConstraints, mesh.airGaps, true);
 }
 
 } // namespace
@@ -951,12 +969,15 @@ MaterializationResult InstancedMesh::materialize() const
     return result;
 }
 
-std::uint64_t templateTopologyIdentity(const InstancedMesh &instanced)
+static std::uint64_t templateHash(const InstancedMesh &instanced, bool complete)
 {
     StableHash hash;
     hash.addSize(instanced.templates.size());
     for (const auto &meshTemplate : instanced.templates) {
-        hashSolverMesh(hash, meshTemplate.localMesh);
+        if (complete)
+            hashSolverMesh(hash, meshTemplate.localMesh);
+        else
+            hashVolume(hash, meshTemplate.localMesh, false);
         hash.addSize(meshTemplate.seams.size());
         for (const auto &seam : meshTemplate.seams) {
             hash.addString(seam.name);
@@ -968,17 +989,21 @@ std::uint64_t templateTopologyIdentity(const InstancedMesh &instanced)
     return hash.value();
 }
 
-std::uint64_t instanceLayoutIdentity(const InstancedMesh &instanced)
+static std::uint64_t layoutHash(const InstancedMesh &instanced, bool complete)
 {
     StableHash hash;
     hash.addSize(instanced.instances.size());
     for (const auto &instance : instanced.instances) {
         hash.addSize(instance.templateIndex);
-        hash.addDouble(instance.transform.rotationDegrees);
-        hash.addDouble(instance.transform.translationXMetres);
-        hash.addDouble(instance.transform.translationYMetres);
-        if (instance.transform.reflectY)
-            hash.addByte(1); // preserve existing layout identities for proper rotations
+        if (complete) {
+            hash.addDouble(instance.transform.rotationDegrees);
+            hash.addDouble(instance.transform.translationXMetres);
+            hash.addDouble(instance.transform.translationYMetres);
+            if (instance.transform.reflectY)
+                hash.addByte(1);
+        } else {
+            hash.addByte(instance.transform.reflectY);
+        }
         hash.addSize(instance.seamConnections.size());
         for (const auto &connection : instance.seamConnections) {
             hash.addSize(connection.seam);
@@ -987,6 +1012,7 @@ std::uint64_t instanceLayoutIdentity(const InstancedMesh &instanced)
             hash.addByte(connection.orientation == SeamOrientation::Reverse ? 1u : 0u);
         }
     }
+    if (!complete) return hash.value();
     hash.addSize(instanced.periodicClosures.size());
     for (const auto &closure : instanced.periodicClosures) {
         hash.addSize(closure.firstInstance);
@@ -997,6 +1023,54 @@ std::uint64_t instanceLayoutIdentity(const InstancedMesh &instanced)
         hash.addByte(closure.periodicity == SolverMesh::Periodicity::Antiperiodic ? 1u : 0u);
     }
     return hash.value();
+}
+
+std::uint64_t templateTopologyIdentity(const InstancedMesh &mesh)
+{
+    return templateHash(mesh, true);
+}
+
+std::uint64_t instanceLayoutIdentity(const InstancedMesh &mesh)
+{
+    return layoutHash(mesh, true);
+}
+
+MeshIdentities meshIdentities(const InstancedMesh &mesh,
+                              const std::vector<SolverMesh::PeriodicConstraint> &constraints,
+                              const std::vector<SolverMesh::AirGap> &gaps)
+{
+    MeshIdentities keys;
+    keys.reference = templateHash(mesh, false);
+    keys.layout = layoutHash(mesh, false);
+    StableHash geometry, orientation, support, data;
+    geometry.addUint64(keys.layout);
+    for (const auto &tile : mesh.templates) {
+        geometry.addSize(tile.localMesh.nodes.size());
+        for (const auto &node : tile.localMesh.nodes) {
+            geometry.addDouble(node.x);
+            geometry.addDouble(node.y);
+        }
+        for (const auto &seam : tile.seams) {
+            geometry.addSize(seam.orderedNodes.size());
+            for (auto node : seam.orderedNodes)
+                geometry.addSize(node);
+        }
+    }
+    for (const auto &instance : mesh.instances) {
+        const auto &t = instance.transform;
+        geometry.addDouble(t.translationXMetres);
+        geometry.addDouble(t.translationYMetres);
+        orientation.addDouble(t.rotationDegrees);
+        orientation.addByte(t.reflectY);
+    }
+    keys.orientation = orientation.value();
+    geometry.addUint64(keys.orientation);
+    keys.geometry = geometry.value();
+    hashInterface(support, constraints, gaps, false);
+    hashInterface(data, constraints, gaps, true);
+    keys.interfaceTopology = support.value();
+    keys.interfaceData = data.value();
+    return keys;
 }
 
 std::uint64_t materializedTopologyIdentity(const SolverMesh &mesh)

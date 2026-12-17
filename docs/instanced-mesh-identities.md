@@ -1,0 +1,94 @@
+# I2 | State dependencies for instanced solves
+
+Read `AnalysisSession::prepared().identities` after successful synchronization.
+The first six fields are value fingerprints of the committed mesh, shared by
+both adapters. The last five count input changes **within one session**.
+Check dirty flags before consuming prepared data. A counter may advance
+conservatively, and two unrelated sessions can have the same counters.
+
+| Key | Inputs | Consumers |
+|---|---|---|
+| reference | Ordered template connectivity, markers, regions and seam declarations | Volume graph and template traversal |
+| layout | Occurrence order and template choice, corner parity, oriented welds | Logical indexing, volume graph, both orderings together with reference |
+| geometry | Template metres, placement, weld indexing and ordered seam nodes | Canonical coordinates, areas, gradients, position functions, output |
+| orientation | Rotation and reflection | Material frame preparation |
+| interfaceTopology | Remapped pairs and signs, AGE identifiers, ring and quadrature connectivity | Coupled graph, in combination with volume and constraint support |
+| interfaceData | Interface topology plus base angles, lengths, radii, centres, shifts, weights and positions | Imported boundary and AGE data |
+| frames | Orientation, material or override edits | Rotated tensors, constant magnet directions |
+| coupling | Base interface changes or a session AGE angle edit | Positioned stencils and weights |
+| coefficients | Material preparation or replacement of region assignments | Constitutive inputs |
+| system | Operator, placement, interface or potentially nonlinear drive edits | Numerical assembly |
+| load | Sources, geometry, prescribed shifts and operator edits | RHS assembly |
+
+## What changed on master
+
+* The historical template hash includes coordinates. The layout hash includes
+  rigid placement and ordinary closures, and cannot alone see a cross-tile
+  AGE. The materialised hash also mixes coordinates and connectivity.
+  Keep those diagnostic contracts intact. The new view keys use **resolved**
+  constraints because even the circular order of a ring can change.
+  Original placement bits are deliberately significant. Hashes carry a
+  collision risk and are inappropriate as proof of numerical equality.
+* Both Cuthill–McKee and template traversal order volume adjacency. Neither
+  needs view pointer equality or an unchanged closure sign. A new validated
+  compressed view may reuse the permutation and bandwidth. Reflections
+  currently change corner order and conservatively lose this reuse. A future
+  symbolic solver must additionally key on constraints, partition and
+  potential interface fill. For moving AGE use the union of stencil support
+  or check the positioned graph each time.
+* The expanded oracle retains the old-to-new permutation for an instanced
+  import only. Refresh coordinates in that order in centimetres. Changes to
+  imported constraints or label mapping reload the mesh and replay the
+  permutation. Conventional meshing retains the original generation token.
+  Neither the compressed mesh nor its elements acquire an array of keys.
+* TiledModel authoring still resolves repeats, closure, welds and overrides
+  after template meshing. H3 owns the mesher inputs and reference data
+  only. A template cache hit conveys no permission to reuse a placed graph
+  or operator. H1 isotropic stiffness and H2 volume batches in
+  `native_static2d.cpp` remain local to a solve attempt. Explicit options
+  and existing eligibility tests still apply. No cross-step cache was added.
+
+## Edits, results and limits
+
+A prescribed current change preserves linear operator inputs. A B-H table
+anywhere in the prepared materials makes that change potentially nonlinear.
+The AGE angle changes coupling and can also change the RHS after prescribed
+values. Both edits remain eligible for the existing opt-in verified field
+seed. Material, placement, mesh, override, mode and seed policy changes
+discard it. Rebuilding the system and checking the nonlinear residual,
+including the existing cold retry, remain necessary.
+
+A placement setter stages just the changed transforms. Mesh getters show
+the committed geometry until preparation, synchronization or solve. During
+staging, trial acceptance and backend access to the solved field are blocked.
+Setting the original transform cancels that edit. An invalid weld or
+collapsed triangle rejects the staged placement and restores access to the
+previous revision. Successful commitment expires the trial and backend
+field, including native FPProc expansion. Independently copied results
+remain snapshots. A replacement mesh also undergoes placement validation
+before displacing an existing mesh. Initial installation remains lazy.
+These checks cover geometry, not every subsequent physics or solver failure.
+There is no new group or deformation API.
+
+Translation preserves the frame but changes the sampling point of a Lua
+magnet direction. Key such functions on geometry **and** frame/source
+inputs. Re-evaluate them at physical centroids. Recompute circuit areas and
+current densities on each solve across all participating regions. Even an
+unchanged neighbouring tile may need a new load. A complete mesh replacement
+is conservative about physics because it can replace labels and overrides.
+Only equality of actual local constrained coefficients (including the
+current Newton tangent) can justify numeric factor reuse. A Schur block
+additionally depends on interior-to-boundary and boundary blocks, and
+condensed loads depend on both the operator and sources.
+
+## Next checks
+
+I3 should centralize canonical welded coordinates and compare indexed,
+batched, materialised and FPProc values after movement and reset. I4 should
+extend staging to a declared group with full rollback and quality checks.
+I5 needs explicit ownership independent of templates. Use the
+[partition survey](benchmarks/l1.md) as test data. I6 should separate local
+contributions from insertion and compare constrained scatters with H1/H2
+in all combinations. I7 should report misses by dependency, including
+area normalization and moving interface support. Keep these checks alongside
+`analysis_session_instanced`, `analysis_session_machine` and `native_static2d`.

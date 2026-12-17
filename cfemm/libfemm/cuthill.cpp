@@ -133,7 +133,8 @@ template< class PointPropT
           , class MeshElementT
           >
 int FEASolver<PointPropT,BoundaryPropT,BlockPropT,CircuitPropT,BlockLabelT,MeshElementT>
-::Cuthill(const std::vector<std::pair<std::size_t, std::size_t>> &edges)
+::Cuthill(const std::vector<std::pair<std::size_t, std::size_t>> &edges,
+          std::vector<int> *oldToNew)
 {
     int i, n0, n1, n, newwide;
     long int j;
@@ -250,6 +251,30 @@ int FEASolver<PointPropT,BoundaryPropT,BlockPropT,CircuitPropT,BlockLabelT,MeshE
         for(j=0; j<numcon[i]; j++)
             ocon[i][j]=newnum[ocon[i][j]];
 
+    // Bandwidth covers volume adjacency. Periodic constraints are applied later.
+    for(n0=0,newwide=0; n0<NumNodes; n0++)
+    {
+        for(i=0; i<numcon[n0]; i++)
+            if(abs(newnum[n0]-ocon[n0][i])>newwide)
+            {
+                newwide=abs(newnum[n0]-ocon[n0][i]);
+            }
+    }
+
+    BandWidth=newwide+1;
+
+    applyNodeOrdering(newnum);
+    if (oldToNew)
+        *oldToNew = std::move(newnum);
+    return true;
+}
+
+template<class PointPropT, class BoundaryPropT, class BlockPropT,
+         class CircuitPropT, class BlockLabelT, class MeshElementT>
+void FEASolver<PointPropT,BoundaryPropT,BlockPropT,CircuitPropT,BlockLabelT,MeshElementT>
+::applyNodeOrdering(const std::vector<int> &newnum)
+{
+    int i;
     // remap (anti)periodic boundary points
     for(i=0; i<NumPBCs; i++)
     {
@@ -272,63 +297,9 @@ int FEASolver<PointPropT,BoundaryPropT,BlockPropT,CircuitPropT,BlockLabelT,MeshE
 		}
 	}
 
-    // find new bandwidth;
-
-    // PBCs fuck up the banding, som could have to do
-    // something like:
-    // if(NumPBCs!=0) BandWidth=0;
-    // else{
-    // but if we apply the PCBs the last thing before the
-    // solver is called, we can take advantage of banding
-    // speed optimizations without messing things up.
-    for(n0=0,newwide=0; n0<NumNodes; n0++)
-    {
-        for(i=0; i<numcon[n0]; i++)
-            if(abs(newnum[n0]-ocon[n0][i])>newwide)
-            {
-                newwide=abs(newnum[n0]-ocon[n0][i]);
-            }
-    }
-
-    BandWidth=newwide+1;
-    // }
-
-    // free up the variables that we needed during the routine....
-    //free(numcon);
-    //free(nxtnum);
-    //free(ocon[0]);
-    //free(ocon);
-
-    // new mapping remains in newnum;
-    // apply this mapping to elements first.
-    for(i=0; i<NumEls; i++)
-        for(j=0; j<3; j++)
-            meshele[i].p[j]=newnum[meshele[i].p[j]];
-
-//    // now, sort nodes based on newnum;
-//    for(i=0; i<NumNodes; i++)
-//    {
-//        while(newnum[i]!=i)
-//        {
-//            CNode swap;
-//
-//            j=newnum[i];
-//            n=newnum[j];
-//            newnum[j]=newnum[i];
-//            newnum[i]=n;
-//            swap=meshnode[j];
-//            meshnode[j]=meshnode[i];
-//            meshnode[i]=swap;
-//        }
-//    }
-
-    // virtual method that must be overridden by child classes
-    // as the mesh nodes class type varies
-    SortNodes (newnum);
-
-    //free(newnum);
-
+    for (i = 0; i < NumEls; ++i)
+        for (int j = 0; j < 3; ++j)
+            meshele[i].p[j] = newnum[meshele[i].p[j]];
+    SortNodes(newnum);
     SortElements();
-
-    return true;
 }

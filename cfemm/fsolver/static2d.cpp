@@ -24,6 +24,7 @@
 #include "CElement.h"
 #include "linsolve/LinearSystemBackend.h"
 #include "fsolver.h"
+#include <chrono>
 #include "lua.h"
 #include "LuaInstance.h"
 
@@ -174,6 +175,8 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
 
     // build element matrices using the matrices derived in Allaire's book.
 
+    using Timer = std::chrono::steady_clock;
+    const auto nonlinearStart = Timer::now();
     do
     {
 
@@ -183,6 +186,7 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
 
 //        pctr = 0;
 
+        const auto assemblyStart = Timer::now();
         if(Iter > 0)
         {
             L.wipe();
@@ -951,12 +955,21 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
             V_old[j]=L.solution()[j];
         }
 
+        planarStatistics.assemblySeconds +=
+            std::chrono::duration<double>(Timer::now() - assemblyStart).count();
+        ++planarStatistics.assemblies;
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
 
         femm::SolveOptions opts;
         opts.warm_start = (Iter > 0);
-        if (L.solve(opts).converged==false)
+        const auto linearStart = Timer::now();
+        const auto linear = L.solve(opts);
+        planarStatistics.linearSeconds +=
+            std::chrono::duration<double>(Timer::now() - linearStart).count();
+        ++planarStatistics.linearSolves;
+        planarStatistics.iterations += linear.iterations;
+        if (!linear.converged)
         {
             return false;
         }
@@ -1025,6 +1038,8 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
 
     }
     while(LinearFlag==false);
+    planarStatistics.nonlinearSeconds +=
+        std::chrono::duration<double>(Timer::now() - nonlinearStart).count();
 
     for(i = 0; i<NumNodes; i++)
     {

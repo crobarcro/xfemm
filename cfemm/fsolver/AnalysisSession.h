@@ -113,7 +113,9 @@ enum class Dirty : std::uint32_t {
     InitialState = 1u << 7,
     SolveState = 1u << 8,
     NativeWarmStart = 1u << 9,
-    All = (1u << 10) - 1
+    MaterialFrames = 1u << 10,
+    RegionAssignment = 1u << 11,
+    All = (1u << 12) - 1
 };
 
 Dirty operator|(Dirty lhs, Dirty rhs);
@@ -124,6 +126,16 @@ struct PreparedCircuit {
     std::size_t labelIndex;
     int signedTurns;
     CircuitConstraint constraint;
+};
+
+/** Mesh keys are value-based. The remaining revisions are scoped to this
+ * session and describe inputs, never equality of assembled Newton tangents. */
+struct AnalysisIdentities : mesh::MeshIdentities {
+    std::uint64_t frames = 0;
+    std::uint64_t coupling = 0;
+    std::uint64_t coefficients = 0;
+    std::uint64_t system = 0;
+    std::uint64_t load = 0;
 };
 
 /** Disposable solver input. It is recreated from authoritative user data. */
@@ -138,6 +150,7 @@ struct PreparedAnalysis {
      * labelIndex values index this list.
      */
     std::vector<CMBlockLabel> labels;
+    AnalysisIdentities identities;
 };
 
 struct CircuitPortResult {
@@ -183,6 +196,10 @@ struct TrialSolution {
 class AnalysisSolverBackend {
 public:
     virtual ~AnalysisSolverBackend() = default;
+    // A pending placement temporarily hides a solved result. Failed validation
+    // restores access. Committed edits permanently invalidate the old field.
+    virtual void setGeometryPending(bool) {}
+    virtual void invalidateResult() {}
     virtual void synchronize(const ModelDefinition &model,
                              const SolveParameters &parameters,
                              const PreparedAnalysis &prepared,
@@ -227,7 +244,10 @@ public:
     const ModelDefinition &model() const { return m_model; }
     const SolveParameters &solveParameters() const { return m_parameters; }
     const PreparedAnalysis &prepared() const { return m_prepared; }
-    Dirty dirty() const { return m_dirty; }
+    Dirty dirty() const {
+        return m_pendingTransforms.empty() ? m_dirty : m_dirty | Dirty::Mesh | Dirty::Operator |
+            Dirty::RightHandSide | Dirty::PreparedCircuits | Dirty::SolveState;
+    }
     const mesh::MeshingOptions &meshingOptions() const { return m_meshingOptions; }
     const std::vector<mesh::MeshDiagnostic> &meshDiagnostics() const { return m_meshDiagnostics; }
     std::shared_ptr<const mesh::SolverMesh> mesh() const { return m_mesh; }
@@ -262,7 +282,8 @@ public:
     {
         return m_logicalView;
     }
-    /** Replace one instance's transform; re-materialises but never re-meshes. */
+    /** Stage one placement. Validate all staged welds together at the next
+     * mesh preparation or synchronization, so a welded body can move as one. */
     void setInstanceTransform(std::size_t instance, const mesh::RigidTransform2D &transform);
     /** Replace one instance's physics overrides; never changes topology. */
     void setInstanceRegionOverrides(std::size_t instance,
@@ -329,6 +350,9 @@ private:
     void requireCircuit(CircuitId id) const;
     void requireAirGap(AirGapId id) const;
     void invalidate(Dirty dirty);
+    void commitTransforms();
+    void meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated = {});
+    void prepareIdentities(PreparedAnalysis &, const mesh::MeshIdentities &, Dirty) const;
     void rebuildMaterials(PreparedAnalysis &candidate) const;
     void rebuildCircuits(PreparedAnalysis &candidate) const;
     std::shared_ptr<const mesh::SolverMesh> ensureInstancedMesh();
@@ -354,6 +378,8 @@ private:
     std::uint64_t m_meshTopologyIdentity = 0;
     std::size_t m_meshGenerations = 0;
     std::optional<mesh::InstancedMesh> m_instanced;
+    std::map<std::size_t, mesh::RigidTransform2D> m_pendingTransforms;
+    mesh::MeshIdentities m_materializedKeys;
     bool m_nativeInstanced = false;
     std::shared_ptr<const mesh::LogicalMeshView> m_logicalView;
     std::size_t m_viewGenerations = 0;

@@ -151,6 +151,7 @@ LogicalMeshView LogicalMeshView::build(const InstancedMesh &instanced,
     }
     view.m_periodicConstraints = std::move(topology.periodicConstraints);
     view.m_airGaps = std::move(topology.airGaps);
+    view.m_identities = meshIdentities(instanced, view.m_periodicConstraints, view.m_airGaps);
     view.m_valid = true;
     return view;
 }

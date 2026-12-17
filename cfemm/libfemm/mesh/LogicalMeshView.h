@@ -42,6 +42,7 @@ public:
     static LogicalMeshView build(const InstancedMesh &instanced,
                                  std::vector<MaterializationDiagnostic> &diagnostics);
 
+    const MeshIdentities &identities() const { return m_identities; }
     bool valid() const { return m_valid; }
     const std::vector<MaterializationDiagnostic> &diagnostics() const { return m_diagnostics; }
 
@@ -122,6 +123,7 @@ public:
 
 private:
     std::array<std::int32_t, 3> localEdgeMarkers(MeshIndex element) const;
+    MeshIdentities m_identities;
     bool m_hasReflections = false;
     std::vector<MeshTemplate> m_templates;
     std::vector<MeshInstance> m_instances;

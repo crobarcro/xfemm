@@ -16,13 +16,15 @@ enum class BackendKind;
 /** AnalysisSession adapter for the legacy magnetic FSolver engine.
  *
  * The imported mesh and its Cuthill--McKee numbering are owned by this
- * backend and replaced only when meshTopologyIdentity changes.  Linear-system
+ * backend. Coordinate and interface changes can reuse numbering. Linear-system
  * factorization is deliberately not cached yet.
  */
 class FSolverAnalysisBackend final : public AnalysisSolverBackend {
 public:
     FSolverAnalysisBackend();
     ~FSolverAnalysisBackend() override;
+    void setGeometryPending(bool pending) override { m_geometryPending = pending; }
+    void invalidateResult() override;
 
     void synchronize(const ModelDefinition &, const SolveParameters &,
                      const PreparedAnalysis &, std::shared_ptr<const mesh::SolverMesh>,
@@ -71,7 +73,7 @@ public:
                      const std::vector<std::size_t> &nodePermutation = {},
                      int bandwidth = -1);
     const femm::LinearSystemBackend<double> &nativeSystem() const;
-    bool hasNativeSessionResult() const { return m_hasNativeSessionResult; }
+    bool hasNativeSessionResult() const { return !m_geometryPending && m_hasNativeSessionResult; }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
     /** Opt into PETSc GAMG for native solves. Explicit PETSc options win. */
     void setNativeMultigrid(bool enabled) { m_nativeMultigrid = enabled; }
@@ -106,7 +108,9 @@ public:
     const FSolver &solvedSolver() const;
     const femm::LinearSystemBackend<double> &solvedSystem() const;
 
+    std::size_t coordinateRefreshCount() const { return m_coordinateRefreshes; }
     std::size_t topologyImportCount() const { return m_topologyImports; }
+    double orderingSeconds() const { return m_orderingSeconds; }
     std::size_t orderingCount() const { return m_orderings; }
     std::size_t couplingRegenerationCount() const { return m_couplingRegenerations; }
     std::size_t operatorAssemblyCount() const { return m_operatorAssemblies; }
@@ -129,6 +133,7 @@ private:
     std::vector<double> m_nativeSeed;
     std::optional<BackendKind> m_nativeSeedBackend;
     bool m_captureStaticAssembly = false;
+    bool m_geometryPending = false;
     bool m_hasNativeSessionResult = false;
     StaticAssemblySnapshot m_assemblySnapshot;
     std::unique_ptr<FSolver> m_solver;
@@ -148,8 +153,12 @@ private:
     std::size_t m_nativeOrderingBuilds = 0;
     /** new -> old global node map of the last native assembly. */
     std::vector<std::size_t> m_nativeNewToOld;
-    std::uint64_t m_topologyIdentity = 0;
+    // Only the expanded adapter needs a second permutation for coordinate updates.
+    std::vector<int> m_materializedOrdering;
+    mesh::MeshIdentities m_materializedKeys;
+    std::size_t m_coordinateRefreshes = 0;
     std::size_t m_topologyImports = 0;
+    double m_orderingSeconds = 0.;
     std::size_t m_orderings = 0;
     std::size_t m_couplingRegenerations = 0;
     std::size_t m_operatorAssemblies = 0;

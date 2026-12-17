@@ -591,7 +591,159 @@ bool testSessionNativeMode()
     }
     native.solve();
     REQUIRE(native.viewGenerationCount() == 2);
-    REQUIRE(nativeSolver->nativeOrderingBuildCount() == 2);
+    REQUIRE(nativeSolver->nativeOrderingBuildCount() == 1);
+    return true;
+}
+
+// I2: a moved magnet samples its direction in world coordinates. Both
+// adapters must agree with a fresh solve, even after preparing before solve.
+bool testGeometryRefresh(bool native)
+{
+    const auto problem = [] {
+        auto p = makeProblem();
+        static_cast<CMMaterialProp &>(*p->blockproplist[0]).H_c = 10.;
+        static_cast<CMBlockLabel &>(*p->labellist[0]).MagDirFctn = "theta";
+        return p;
+    };
+    auto mesh = makePeriodicSquare(false);
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    backend->setNativeStiffnessCache(true);
+    backend->setNativeVolumeBatching(true);
+    AnalysisSession session(ModelDefinition(problem()), backend);
+    session.setInstancedMesh(mesh);
+    session.setNativeInstanced(native);
+    const auto trial = session.solve();
+    const auto base = session.prepared().identities;
+    auto moved = mesh.instances[0].transform;
+    moved.translationXMetres = 2.;
+    session.setInstanceTransform(0, moved);
+    try {
+        session.acceptSolution(trial);
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    try {
+        backend->solvedSystem();
+        REQUIRE(false);
+    } catch (const std::logic_error &) {}
+
+    session.prepareMesh();
+    const auto result = session.solve();
+    const auto translated = session.prepared().identities;
+    REQUIRE(translated.geometry != base.geometry);
+    REQUIRE(translated.reference == base.reference);
+    REQUIRE(translated.frames == base.frames);
+    REQUIRE(translated.coefficients == base.coefficients);
+    REQUIRE(translated.system != base.system);
+    REQUIRE(translated.load != base.load);
+    try {
+        session.acceptSolution(trial);
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    mesh.instances[0].transform = moved;
+    auto freshBackend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession fresh(ModelDefinition(problem()), freshBackend);
+    fresh.setInstancedMesh(mesh);
+    const auto expected = fresh.solve();
+    REQUIRE(xfemm_test::compareNodalSolutions(expected, result).passed);
+    REQUIRE(result.real->nodal.magneticVectorPotential != trial.real->nodal.magneticVectorPotential);
+    REQUIRE(backend->orderingCount() + backend->nativeOrderingBuildCount() == 1);
+    if (native) {
+        const auto expanded = backend->expandNativePostprocessingGeometry();
+        for (std::size_t i = 0; i < expanded->meshnode.size(); ++i)
+            REQUIRE(expanded->meshnode[i].x == result.real->nodal.x[i] * 100.);
+        REQUIRE(session.materializationCount() == 0);
+    } else {
+        REQUIRE(backend->topologyImportCount() == 1);
+    }
+
+    // Change area at fixed connectivity. A fresh import must see the same
+    // circuit normalization and centroid-dependent source as the reused path.
+    mesh.templates[0].localMesh.nodes[2].y = 1.5;
+    session.setInstancedMesh(mesh);
+    AnalysisSession resized(ModelDefinition(problem()), std::make_shared<FSolverAnalysisBackend>());
+    resized.setInstancedMesh(mesh);
+    REQUIRE(xfemm_test::compareNodalSolutions(resized.solve(), session.solve()).passed);
+    REQUIRE(backend->orderingCount() + backend->nativeOrderingBuildCount() == 1);
+    return true;
+}
+
+bool testWeldAndClosure(bool native)
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    backend->setTemplateOrdering(true);
+    AnalysisSession session(ModelDefinition(makeProblem()), backend);
+    session.setNativeInstanced(native);
+    auto ring = makeRing(6);
+    session.setInstancedMesh(ring);
+    session.synchronize();
+    const auto welded = session.prepared().identities;
+    ring.instances.back().seamConnections.clear();
+    session.setInstancedMesh(ring);
+    session.synchronize();
+    const auto open = session.prepared().identities;
+    REQUIRE(open.reference == welded.reference);
+    REQUIRE(open.layout != welded.layout);
+    REQUIRE(backend->orderingCount() + backend->nativeOrderingBuildCount() == 2);
+    ring.periodicClosures.push_back({5, 1, 0, 0});
+    session.setInstancedMesh(ring);
+    session.synchronize();
+    const auto closed = session.prepared().identities;
+    REQUIRE(closed.layout == open.layout);
+    REQUIRE(closed.interfaceTopology != open.interfaceTopology);
+    ring.periodicClosures[0].periodicity = SolverMesh::Periodicity::Antiperiodic;
+    session.setInstancedMesh(ring);
+    session.synchronize();
+    const auto signedClosure = session.prepared().identities;
+    REQUIRE(signedClosure.layout == closed.layout);
+    REQUIRE(signedClosure.geometry == closed.geometry);
+    REQUIRE(signedClosure.interfaceTopology != closed.interfaceTopology);
+    REQUIRE(signedClosure.system != closed.system);
+    REQUIRE(backend->orderingCount() + backend->nativeOrderingBuildCount() == 2);
+    const auto &links = native ? session.logicalView()->periodicConstraints()
+                               : session.mesh()->periodicConstraints;
+    REQUIRE(links.size() == 2);
+    REQUIRE(links.front().periodicity == SolverMesh::Periodicity::Antiperiodic);
+    // Both sides of this 360-degree cut have coincident coordinates.
+    // Compare in the same deterministic solver order to distinguish them.
+    auto coldBackend = std::make_shared<FSolverAnalysisBackend>();
+    coldBackend->setTemplateOrdering(true);
+    AnalysisSession fresh(ModelDefinition(makeProblem()), coldBackend);
+    fresh.setNativeInstanced(native);
+    fresh.setInstancedMesh(ring);
+    const auto expected = fresh.solve().real.value().nodal;
+    const auto actual = session.solve().real.value().nodal;
+    REQUIRE(actual.x == expected.x && actual.y == expected.y);
+    REQUIRE(actual.magneticVectorPotential == expected.magneticVectorPotential);
+    return true;
+}
+
+bool testRejectedMove()
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(makeProblem()), backend);
+    session.setNativeInstanced(true);
+    session.setInstancedMesh(makeRing(6));
+    const auto trial = session.solve();
+    const auto view = session.logicalView();
+    auto bad = session.instancedMesh()->instances.front().transform;
+    bad.translationYMetres += .01; // tears a welded seam
+    session.setInstanceTransform(0, bad);
+    REQUIRE(!backend->hasNativeSessionResult());
+    try {
+        session.synchronize();
+        REQUIRE(false);
+    } catch (const std::runtime_error &) {}
+    REQUIRE(session.logicalView() == view);
+    auto broken = *session.instancedMesh();
+    broken.instances[0].seamConnections.front().otherInstance = 99;
+    try {
+        session.setInstancedMesh(std::move(broken));
+        REQUIRE(false);
+    } catch (const std::runtime_error &) {}
+    REQUIRE(session.logicalView() == view);
+    REQUIRE(session.instancedMesh()->instances.front().transform.translationYMetres == 0.);
+    REQUIRE(backend->hasNativeSessionResult());
+    REQUIRE(session.acceptSolution(trial));
     return true;
 }
 
@@ -643,7 +795,7 @@ bool testWarmStartInvalidation()
     session.setInstanceTransform(0, transform);
     session.solve();
     REQUIRE(!report.first.seedUsed);
-    REQUIRE(backend->nativeOrderingBuildCount() == 2);
+    REQUIRE(backend->nativeOrderingBuildCount() == 1);
     session.solve();
     REQUIRE(report.first.seedUsed);
 
@@ -705,8 +857,13 @@ bool testWarmStartColdRetry()
     session.solve();
 
     const auto phase = session.model().circuit("phase");
+    const auto previous = session.prepared().identities;
     session.setCircuitCurrent(phase, 55.);
     const auto retriedTrial = session.solve();
+    const auto changed = session.prepared().identities;
+    REQUIRE(changed.coefficients == previous.coefficients);
+    REQUIRE(changed.system != previous.system);
+    REQUIRE(changed.load != previous.load);
     const auto &report = backend->nativeSolveReport();
     using Status = NativeStaticSolveReport::Status;
     REQUIRE(report.first.seedUsed);
@@ -761,6 +918,11 @@ int main()
         {"antiperiodic-matrix-equivalence", testAntiperiodicEquivalence},
         {"template-ordering", [] { return compareRingOrdering(true); }},
         {"session-native-mode", testSessionNativeMode},
+        {"I2-materialized-refresh", [] { return testGeometryRefresh(false); }},
+        {"I2-native-refresh", [] { return testGeometryRefresh(true); }},
+        {"I2-native-weld-closure", [] { return testWeldAndClosure(true); }},
+        {"I2-materialized-weld-closure", [] { return testWeldAndClosure(false); }},
+        {"I2-rejected-move", testRejectedMove},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},
     };

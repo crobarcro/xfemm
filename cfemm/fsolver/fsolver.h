@@ -49,6 +49,7 @@
 #include "mesh/SolverMesh.h"
 
 namespace femm {
+class FSolverAnalysisBackend;
 class LuaInstance;
 
 struct NativeStaticSolveReport {
@@ -119,6 +120,15 @@ public:
      * The observer must not modify the assembled system.
      */
     std::function<void(femm::LinearSystemBackend<double> &)> staticAssemblyObserver;
+    // Accumulate over all attempts of a planar session solve, including retries.
+    struct PlanarStatistics {
+        double nonlinearSeconds = 0.;
+        double assemblySeconds = 0.;
+        double linearSeconds = 0.;
+        std::size_t assemblies = 0;
+        std::size_t linearSolves = 0;
+        std::size_t iterations = 0;
+    } planarStatistics;
     int Static2D(femm::LinearSystemBackend<double> &L);
     /**
      * Solve planar magnetostatics with supported linear or nonlinear isotropic
@@ -161,6 +171,7 @@ public:
 
 private:
 
+    friend class femm::FSolverAnalysisBackend; // replay the protected import permutation
     virtual void CleanUp() override;
 
     /**

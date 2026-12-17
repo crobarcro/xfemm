@@ -341,4 +341,11 @@ add_test(NAME periodic_pbc_without_age
     COMMAND periodic_pbc_without_age_test "${CMAKE_CURRENT_LIST_DIR}/Temp")
 set_tests_properties(periodic_pbc_without_age PROPERTIES
     LABELS "magnetics;solver;unit;periodic")
+
+add_test(NAME instanced_partition_export
+    COMMAND instanced_solver_benchmark --method native --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}"
+        --partition-input "${CMAKE_CURRENT_BINARY_DIR}/partition-sector.txt")
+set_tests_properties(instanced_partition_export PROPERTIES
+    LABELS "magnetics;solver;instanced;benchmark" TIMEOUT 60)
 # vi:expandtab:tabstop=4 shiftwidth=4:
