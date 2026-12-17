@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -51,6 +52,9 @@ struct Options {
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
+    bool details = false;
+    bool warmStep = false;
+    double nextAngle = 0.;
     bool multigrid = false;
     bool templateOrdering = false;
     int instanceDivisor = 1;
@@ -146,19 +150,45 @@ std::string airGapBoundaryName(const femm::tiled::TiledModel &model)
 }
 
 void runRepeats(AnalysisSession &session, const Options &options, Report &report,
-                const FSolverAnalysisBackend *native = nullptr)
+                const FSolverAnalysisBackend &solver, const std::string &gap = {})
 {
     std::vector<double> times, volumeTimes;
     for (int repeat = 0; repeat < options.repeats; ++repeat) {
+        if (repeat && options.warmStep)
+            session.setAirGapAngle(session.model().airGap(gap), options.nextAngle, options.outerAngle);
         const auto start = Clock::now();
         const TrialSolution trial = session.solve();
         times.push_back(elapsed(start));
         report.sumA2 = fieldChecksum(trial);
-        if (native)
-            volumeTimes.push_back(native->nativeSolveReport().first.volumeAssemblySeconds);
+        const auto &attempt = solver.nativeSolveReport();
+        volumeTimes.push_back(attempt.first.volumeAssemblySeconds + attempt.coldRetry.volumeAssemblySeconds);
+        if (options.details) {
+            const auto &stats = solver.solvedSolver().planarStatistics;
+            // Session counters and peak RSS are cumulative. Phase timers are per solve.
+            std::cout << std::setprecision(17)
+                      << "step=" << repeat << " solve_s=" << times.back()
+                      << " nonlinear_s=" << stats.nonlinearSeconds
+                      << " assembly_s=" << stats.assemblySeconds
+                      << " linear_s=" << stats.linearSeconds
+                      << " assemblies=" << stats.assemblies << " linear_solves=" << stats.linearSolves
+                      << " iterations=" << stats.iterations << " volume_s=" << volumeTimes.back()
+                      << " h1_reuses=" << attempt.first.stiffnessReuses
+                      << " batches=" << attempt.first.volumeBatches
+                      << " seeded=" << attempt.first.seedUsed
+                      << " retry=" << (attempt.coldRetry.status != femm::NativeStaticSolveReport::Status::NotRun)
+                      << " residual=" << (attempt.coldRetry.assemblies ?
+                          attempt.coldRetry.finalNonlinearResidual : attempt.first.finalNonlinearResidual)
+                      << " order_s=" << solver.orderingSeconds()
+                      << " orders=" << solver.orderingCount() + solver.nativeOrderingBuildCount()
+                      << " imports=" << solver.topologyImportCount()
+                      << " views=" << session.viewGenerationCount()
+                      << " materializations=" << session.materializationCount()
+                      << " generations=" << session.meshGenerationCount()
+                      << " peak_KiB=" << peakRssKb() << " sumA2=" << report.sumA2 << '\n';
+        }
     }
-    if (native) {
-        const auto &stats = native->nativeSolveReport().first;
+    if (!options.stiffnessCache.empty()) {
+        const auto &stats = solver.nativeSolveReport().first;
         std::cerr << "cache=" << options.stiffnessCache << " median_volume_s=" << median(volumeTimes)
                   << " assemblies=" << stats.assemblies << " entries=" << stats.stiffnessEntries
                   << " reuses=" << stats.stiffnessReuses << " batches=" << stats.volumeBatches << '\n';
@@ -246,6 +276,11 @@ Report runTiled(const Options &options, const std::string &method)
         session.setNativeInstanced(true);
 
     const std::string gapName = airGapBoundaryName(model);
+    if (options.warmStep) {
+        if (gapName.empty())
+            throw std::runtime_error("warm step requires an AGE");
+        session.setNativeWarmStart(true);
+    }
     if (options.setAngle && !gapName.empty())
         session.setAirGapAngle(session.model().airGap(gapName), options.innerAngle,
                                options.outerAngle);
@@ -257,7 +292,7 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
-    runRepeats(session, options, report, options.stiffnessCache.empty() ? nullptr : solver.get());
+    runRepeats(session, options, report, *solver, gapName);
 
     if (method == "native") {
         const auto view = session.logicalView();
@@ -278,6 +313,10 @@ Report runTiled(const Options &options, const std::string &method)
         report.expandedBytes = report.storedBytes;
         report.bandwidth = static_cast<std::size_t>(solver->solvedSolver().BandWidth);
     }
+    if (options.details)
+        std::cout << "mesh_s=" << report.meshSeconds << " setup_s=" << report.setupSeconds
+                  << " stored_bytes=" << report.storedBytes << " expanded_bytes=" << report.expandedBytes
+                  << '\n';
     report.rssKb = peakRssKb();
     return report;
 }
@@ -312,8 +351,12 @@ Report runConventional(const Options &options)
     const auto setupStart = Clock::now();
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
-    runRepeats(session, options, report);
+    runRepeats(session, options, report, *solver);
     report.bandwidth = static_cast<std::size_t>(solver->solvedSolver().BandWidth);
+    if (options.details)
+        std::cout << "mesh_s=" << report.meshSeconds << " setup_s=" << report.setupSeconds
+                  << " stored_bytes=" << report.storedBytes << " expanded_bytes=" << report.expandedBytes
+                  << '\n';
     report.rssKb = peakRssKb();
     return report;
 }
@@ -339,7 +382,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -361,7 +404,12 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
-        else if (argument == "--batch-volume")
+        else if (argument == "--details")
+            options.details = true;
+        else if (argument == "--warm-step") {
+            options.warmStep = true;
+            options.nextAngle = std::stod(next("--warm-step"));
+        } else if (argument == "--batch-volume")
             options.batchVolume = true;
         else if (argument == "--stiffness-cache")
             options.stiffnessCache = next("--stiffness-cache");
@@ -399,6 +447,13 @@ int main(int argc, char **argv)
          (options.stiffnessCache != "on" && options.stiffnessCache != "off"))) {
         std::cerr << "--stiffness-cache requires on or off and --method native\n";
         return 2;
+    }
+    if (options.warmStep) {
+        if (options.method != "native" || options.repeats != 1 || !options.setAngle) {
+            std::cerr << "--warm-step requires --method native, --position and one initial solve\n";
+            return 2;
+        }
+        options.repeats = 2;
     }
     if (options.repeats < 1)
         options.repeats = 1;

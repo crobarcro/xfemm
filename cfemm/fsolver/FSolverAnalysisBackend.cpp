@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <stdexcept>
 
 namespace femm {
 namespace {
+using Clock = std::chrono::steady_clock;
 
 template<class Target, class Source>
 Target magneticCopy(const std::unique_ptr<Source> &source, const char *description)
@@ -190,6 +192,7 @@ void FSolverAnalysisBackend::synchronizeNative(
     m_nativeLabelBases = labelBases;
     m_nativeAirGapPositions = airGapPositions;
     if (topologyChanged) {
+        const auto start = Clock::now();
         std::size_t band;
         std::vector<std::size_t> ordering;
         if (m_templateOrdering) {
@@ -205,6 +208,7 @@ void FSolverAnalysisBackend::synchronizeNative(
         m_nativeBandwidth = static_cast<int>(band);
         m_nativeOrdering = std::move(ordering);
         m_nativeNewToOld = std::move(newToOld);
+        m_orderingSeconds += std::chrono::duration<double>(Clock::now() - start).count();
         ++m_nativeOrderingBuilds;
     }
     m_nativeView = std::move(view);
@@ -228,6 +232,7 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
         if (meshError != NOERROR)
             throw std::runtime_error("FSolver could not import the session mesh (error " +
                                      std::to_string(meshError) + ")");
+        const auto start = Clock::now();
         std::vector<std::pair<std::size_t, std::size_t>> connectivity;
         connectivity.reserve(mesh->edges.size());
         for (const auto &edge : mesh->edges)
@@ -237,6 +242,7 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
         m_topologyIdentity = topologyIdentity;
         m_mesh = std::move(mesh);
         ++m_topologyImports;
+        m_orderingSeconds += std::chrono::duration<double>(Clock::now() - start).count();
         ++m_orderings;
     }
     positionAirGaps(prepared);
@@ -248,6 +254,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
 {
     m_hasNativeSessionResult = false;
     m_nativeSolveReport = {};
+    m_solver->planarStatistics = {};
     // Static2D/StaticAxisymmetric currently assemble both parts of a fresh
     // linear system on every evaluation.  Keep the two counters separate so
     // future dirty-flag based reuse can be introduced without changing the API.

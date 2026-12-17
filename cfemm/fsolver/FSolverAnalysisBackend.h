@@ -107,6 +107,7 @@ public:
     const femm::LinearSystemBackend<double> &solvedSystem() const;
 
     std::size_t topologyImportCount() const { return m_topologyImports; }
+    double orderingSeconds() const { return m_orderingSeconds; }
     std::size_t orderingCount() const { return m_orderings; }
     std::size_t couplingRegenerationCount() const { return m_couplingRegenerations; }
     std::size_t operatorAssemblyCount() const { return m_operatorAssemblies; }
@@ -150,6 +151,7 @@ private:
     std::vector<std::size_t> m_nativeNewToOld;
     std::uint64_t m_topologyIdentity = 0;
     std::size_t m_topologyImports = 0;
+    double m_orderingSeconds = 0.;
     std::size_t m_orderings = 0;
     std::size_t m_couplingRegenerations = 0;
     std::size_t m_operatorAssemblies = 0;

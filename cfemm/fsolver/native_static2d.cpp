@@ -454,11 +454,14 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     bool lastStepWasCorrection = false;
     std::vector<double> correctionRhs;
 
+    using Timer = std::chrono::steady_clock;
+    const auto nonlinearStart = Timer::now();
     do {
         if (verifyResidual && iteration == assemblyLimit) {
             report.status = NativeStatus::IterationLimit;
             return 0;
         }
+        const auto assemblyStart = Timer::now();
         if (iteration > 0)
             L.wipe();
 
@@ -1047,6 +1050,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
 
         ++report.assemblies;
+        planarStatistics.assemblySeconds +=
+            std::chrono::duration<double>(Timer::now() - assemblyStart).count();
+        ++planarStatistics.assemblies;
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
 
@@ -1076,7 +1082,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             // J(u) du = -F(u) uses the same relative linear tolerance.
             std::copy(correctionRhs.begin(), correctionRhs.end(), L.rhs().begin());
         }
+        const auto linearStart = Timer::now();
         const auto linear = L.solve(options);
+        planarStatistics.linearSeconds +=
+            std::chrono::duration<double>(Timer::now() - linearStart).count();
+        ++planarStatistics.linearSolves;
+        planarStatistics.iterations += linear.iterations;
         report.linearIterations += linear.iterations;
         if (!linear.converged) {
             report.status = NativeStatus::LinearFailure;
@@ -1125,6 +1136,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         ++iteration;
     } while (linearFlag == false);
+    planarStatistics.nonlinearSeconds +=
+        std::chrono::duration<double>(Timer::now() - nonlinearStart).count();
 
     for (std::size_t i = 0; i < nodeCount; ++i)
         L.rhs()[i] = L.solution()[i] * c;
