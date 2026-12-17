@@ -20,7 +20,9 @@ validation. H1–H6 below list the supported scope. Warm starts, template
 ordering and multigrid are separate options. See also the
 [full-ring electrical checks](circuit-verification.md).
 
-**Proposed work starts at [I and L1](#next-work).** Tasks I–O are open.
+**Stage 7 has started.** See the [I1 controls](benchmarks/i1.md),
+[I2 dependency audit](instanced-mesh-identities.md) and [L1 results](benchmarks/l1.md).
+The rest of I and L and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -562,10 +564,9 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start with [I1](#milestone-i--shared-geometry-and-solver-state). Run the
-   existing controls and record their inputs. Start
-   [L1](#milestone-l--linear-subdomain-condensation) on that baseline while
-   I2 defines cache dependencies. L1 only needs to read the existing view.
+1. Continue with [I3 and I5](#milestone-i--shared-geometry-and-solver-state).
+   Use the measured tile counts to check ownership. Keep I4, I6 and I7
+   as separate acceptance gates before L2.
 2. After I, take J and L as independent work streams. Demonstrate J7
    without condensation and L6 without geometric distortion.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -581,10 +582,10 @@ for the performance decisions.
 
 ## Milestone I — Shared geometry and solver state
 
-- [ ] **I1** Record the baseline. Depends on H1–H6. Pin build and fixture
+- [x] **I1** Record the baseline. Depends on H1–H6. Pin build and fixture
   identities, run untouched G5, circuit and ordering controls and archive
   phase timings, memory, physical errors and rebuild counts.
-- [ ] **I2** Separate identities for topology, geometry, frames, interface,
+- [x] **I2** Separate identities for topology, geometry, frames, interface,
   operator and load. Depends on I1. Test current, angle, transform, material,
   weld and closure edits individually, including stale trial rejection.
 - [ ] **I3** Share an immutable coordinate snapshot. Depends on I2. Compare
@@ -657,7 +658,7 @@ A mapped AGE is outside this exit check.
 
 ## Milestone L — Linear subdomain condensation
 
-- [ ] **L1** Measure feasibility. Depends on I1. Report interior and retained
+- [x] **L1** Measure feasibility. Depends on I1. Report interior and retained
   counts, estimated fill and explicit storage for rotor and stator tiles,
   groups and splits. Document which partitions to prototype and why.
 - [ ] **L2** Classify interior and retained unknowns. Depends on L1 and I7.

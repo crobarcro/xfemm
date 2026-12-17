@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Status at [442a78f](https://github.com/crobarcro/xfemm/commit/442a78f18e946c01af8960fb27f0db28a28dad05).**
+**Stage 7 in progress following #128.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -562,11 +562,25 @@ layer of air remains in the global solve.
 | Research | K5, M8 and O | Investigate alternatives only where measurements or geometry justify them. These do not block Stage 10. |
 
 Stages 8 and 9 can proceed independently after their shared prerequisites.
-Start L1 alongside I2. A poor partition can stop a performance experiment
+A poor partition can stop a performance experiment
 without delaying the geometry work. Likewise, linear condensation can be
 qualified on the existing concentric fixtures before eccentric motion works.
 
 ### Stage 7 shared contracts
+
+The [I1 sector and ring measurements](benchmarks/i1.md) supersede historical
+timings for this starting point. The [I2 audit](instanced-mesh-identities.md)
+separates volume ordering from placement and interface constraints and
+documents the conservative physics revisions. The [L1 survey](benchmarks/l1.md)
+retained 6,120 of 240,906 field rows for existing tiles. Test those first
+and compare groups of three stator slots. Exact numerical equality across
+rotations failed even for unit-coefficient interiors. Budget for independent
+factors and sparse recovery until L7 demonstrates safe sharing.
+
+Next steps are I3 and I5. The placement checks already stage individual
+transform edits. I4 still needs explicit assembly groups and complete
+transaction semantics. The L1 ownership script is an offline experiment.
+Keep the independent classifier and scatter checks in L2 and L3.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Introduce an immutable geometry snapshot, consumed by both

@@ -49,6 +49,7 @@ using femm::TrialSolution;
 struct Options {
     std::string method = "all";
     std::string tiled;
+    std::string partitionInput;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -197,6 +198,82 @@ void runRepeats(AnalysisSession &session, const Options &options, Report &report
     report.solveSeconds = median(times);
 }
 
+// Export the welded machine incidence and constraint support for the offline
+// L1 survey. This is a benchmark intermediate, not a mesh interchange format.
+void writePartitionInput(const std::string &path, const AnalysisSession &session,
+                         const femm::tiled::TiledModel &model)
+{
+    const auto &view = *session.logicalView();
+    if (model.tiles.size() != 2 || model.tiles[0].name != "rotor" ||
+        model.tiles[1].name != "stator" || view.airGaps().size() != 1)
+        throw std::runtime_error("partition survey expects rotor, stator and one AGE");
+    const auto &gap = view.airGaps().front();
+    if (gap.innerRing.empty() || gap.outerRing.empty() || !gap.totalArcElements ||
+        gap.quadraturePoints.size() != gap.totalArcElements + 1)
+        throw std::runtime_error("partition survey requires complete moving AGE support");
+
+    std::vector<int> flags(view.nodeCount(), 0);
+    for (const auto &point : gap.innerRing)
+        flags.at(point.node) |= 1;
+    for (const auto &point : gap.outerRing)
+        flags.at(point.node) |= 2;
+    for (const auto node : gap.nodeIndices)
+        flags.at(node) |= 4;
+    for (const auto &point : gap.quadraturePoints)
+        for (auto node : point.nodes)
+            flags.at(node) |= 4;
+
+    // Mirror native_static2d point and fixed-line marker decoding. Keep
+    // both prescribed and source points in the retained system.
+    for (std::size_t i = 0; i < view.nodeCount(); ++i) {
+        const auto marker = view.nodeBoundaryMarker(i);
+        if (marker > 1) {
+            const auto &point = *model.pointProps.at(marker - 2);
+            flags[i] |= (point.J.re == 0 && point.J.im == 0) ? 8 : 16;
+        }
+    }
+    std::ofstream out;
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out.open(path);
+    out << std::setprecision(17) << view.nodeCount() << ' ' << view.elementCount() << ' '
+        << view.periodicConstraints().size() << ' ' << gap.quadraturePoints.size() << '\n';
+    const auto bases = session.instanceLabelBases();
+    const auto &prepared = session.prepared();
+    for (std::size_t e = 0; e < view.elementCount(); ++e) {
+        const auto nodes = view.elementNodes(e);
+        const auto markers = view.elementEdgeMarkers(e);
+        for (int j = 0; j < 3; ++j) {
+            const int side = markers[j] < 0 ? -(markers[j] + 2) : -1;
+            if (side >= 0 && model.boundaryProps.at(side)->BdryFormat == 0) {
+                flags.at(nodes[j]) |= 8;
+                flags.at(nodes[(j + 1) % 3]) |= 8;
+            }
+            out << nodes[j] << ' ';
+        }
+        const auto p = view.elementProvenance(e);
+        const auto attr = view.elementRegionAttribute(e);
+        if (attr <= 0)
+            throw std::runtime_error("partition survey expects explicit regions");
+        const int block = prepared.labels.at(bases.at(p.instanceIndex) + attr - 1).BlockType;
+        const auto &material = prepared.materials.at(block);
+        const int kind = material.BHpoints > 0 ? 2 : (material.BlockName == "Air" ? 1 : 0);
+        out << p.instanceIndex << ' ' << p.templateIndex << ' ' << p.localElement << ' '
+            << kind << ' ' << block << '\n';
+    }
+    std::vector<double> x, y;
+    view.allNodeCoordinates(x, y);
+    for (std::size_t i = 0; i < view.nodeCount(); ++i)
+        out << x[i] << ' ' << y[i] << ' ' << flags[i] << '\n';
+    for (const auto &pair : view.periodicConstraints()) {
+        const bool anti = pair.periodicity == femm::mesh::SolverMesh::Periodicity::Antiperiodic;
+        out << pair.first << ' ' << pair.second << ' ' << (anti ? -1 : 1) << '\n';
+    }
+    for (const auto &point : gap.quadraturePoints)
+        out << point.nodes[0] << ' ' << point.nodes[1] << ' '
+            << point.nodes[2] << ' ' << point.nodes[3] << '\n';
+    out.close();
+}
+
 Report runTiled(const Options &options, const std::string &method)
 {
     std::ifstream input(options.tiled);
@@ -292,6 +369,12 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
+    if (!options.partitionInput.empty()) {
+        if (session.materializationCount() || solver->topologyImportCount() || solver->nativeSolveCount())
+            throw std::runtime_error("partition export must use an unsolved logical view");
+        writePartitionInput(options.partitionInput, session, model);
+        return report;
+    }
     runRepeats(session, options, report, *solver, gapName);
 
     if (method == "native") {
@@ -382,7 +465,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -404,6 +487,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--partition-input")
+            options.partitionInput = next("--partition-input");
         else if (argument == "--details")
             options.details = true;
         else if (argument == "--warm-step") {
@@ -464,6 +549,12 @@ int main(int argc, char **argv)
     }
 
     try {
+        if (!options.partitionInput.empty()) {
+            if (options.method != "native" || options.setAngle || options.repeats != 1)
+                throw std::runtime_error("--partition-input requires --method native and base position");
+            runTiled(options, options.method);
+            return 0;
+        }
         printHeader();
         if (options.method == "conventional") {
             printReport(runConventional(options));

@@ -302,7 +302,9 @@ including mixed materials, alternating signed turns and magnet directions.
 
 ## Extension benchmarks
 
-**Proposed measurements for [I1, L1, L9, M7 and N6](instanced-mesh-task-breakdown.md#next-work).**
+[I1 measurements](benchmarks/i1.md) and [L1 feasibility](benchmarks/l1.md)
+include commands, measured data, estimates and limitations. Continue with
+[L9, M7 and N6](instanced-mesh-task-breakdown.md#next-work).
 No distorted or condensed timings have been collected here. Use the
 [serial machine study](benchmarks/serial-machine.md), [PETSc convergence
 check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
