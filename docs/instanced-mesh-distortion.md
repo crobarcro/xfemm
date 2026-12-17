@@ -1,0 +1,206 @@
+# Distortion of instanced planar meshes
+
+**Proposed design for [I, J, K and N](instanced-mesh-task-breakdown.md#next-work).**
+The existing [rigid placement API](../cfemm/libfemm/mesh/InstancedMesh.h)
+can translate an individual occurrence. That alone cannot model an eccentric
+sliding gap. The first target is a full machine at one prescribed position,
+with a rigid rotor and a conforming triangulated air gap. Retain the reference
+triangles whenever their displaced geometry passes validation.
+
+## What changes with the motion
+
+| Case | Geometry update | Candidate for numerical reuse |
+| --- | --- | --- |
+| Concentric rotation with the current air-gap element (AGE) | Change relative ring positions | Unchanged linear volume blocks |
+| Rigid offset with meshed air | Translate all rotor occurrences together and deform the air | Rigid rotor and fixed stator blocks if coefficients and frames agree |
+| Rotor-fixed ovality | Deform the rotor in its own frame once and move it rigidly | Each distorted linear block across positions, even when adjacent tiles differ |
+| Stator-fixed distortion of a moving body | Re-evaluate in stator coordinates at every position | Unaffected blocks and unchanged symbolic structure |
+| General displacement varying with angle and radius | Recompute coordinates and geometry terms on the affected support | Connectivity, ownership and admissible ordering, even if every numeric block changes |
+
+In every case each occurrence has its own field and material state. A
+linear operator can be reusable with a changed load. A rigid displacement
+can still change saturation and invalidate a nonlinear tangent. The
+[condensation design](instanced-mesh-condensation.md#reuse-rules) specifies
+the additional checks for reusing numerical factors.
+
+## Coordinates and frames
+
+Use metres for stored coordinates and displacements. Angles in the equations
+are mechanical radians. Convert explicitly at APIs using degrees. Define
+positive rotation as counterclockwise and test the mapping to each AGE
+angle convention with a marked point and a signed torque.
+
+Let $c$ be the nominal stator centre and $X$ the reference rotor point
+relative to $c$, **after** placing its template at the zero-angle position.
+Let $R_\alpha$ rotate through the mechanical angle. For stator-fixed offset
+$d_s$ and rotor-fixed offset $d_d$, the physical centre displacement is
+
+$$
+d(\alpha)=d_s+R_\alpha d_d.
+$$
+
+For rotor-fixed shape displacement $u_R$ and a stator-frame displacement
+$u_S$, evaluate the physical position in this order.
+
+$$
+y=c+d(\alpha)+R_\alpha[X+u_R(X)],\qquad x=y+u_S(y).
+$$
+
+| Test | Inputs | Geometric assertion with no additional shape change |
+| --- | --- | --- |
+| Static eccentricity | $d_d=0$ | The geometric centre is fixed in the stator frame as the rotor turns. |
+| Dynamic eccentricity | $d_s=0$ | The offset rotates once per mechanical revolution. |
+| Mixed eccentricity | Both nonzero | The centre follows a circle about $c+d_s$. |
+
+Apply each term only to its declared motion group. For the stator use its
+own reference frame and displacement. Keep the frame origin and the point
+about which torque is reported explicit. A rigid eccentric circular rotor
+and a centred noncircular rotor have different gap profiles.
+
+Start with a deterministic Cartesian map. An affine stretch is a useful
+analytic control. For a polar description about a declared origin use
+
+$$
+u(r,\theta)=u_r(r,\theta)e_r+u_t(r,\theta)e_\theta,\qquad
+u_r=a(r)\cos(2(\theta-\phi)).
+$$
+
+Here $u_t$ is a tangential length. An angular twist instead rotates a point
+by the specified angle. The two are only equivalent to first order when
+$u_t=r\,\Delta\theta$. Extend the example to sine and cosine modes with
+radial envelopes. Evaluate the angular phase across the **assembled** body,
+so a two-lobed oval spans the full ring. Specify a continuous Cartesian
+limit at the origin and agreement at the angular wrap. Reject undefined maps.
+
+## Geometry update contract
+
+1. Start each update from the reference templates and a complete parameter
+   set. Compose placement, shape and pose in an immutable candidate snapshot.
+   Never accumulate floating-point increments on the last deformed mesh.
+2. Preserve declared seam connectivity. Check all proposed positions in
+   each weld class before selecting one canonical coordinate. Resolve
+   point conditions as in [#120](https://github.com/crobarcro/xfemm/pull/120).
+   Reject contradictory markers or displacements. Never weld by proximity.
+3. Apply compatible boundary displacements to the air layer. In a circular
+   reference collar $a\le r\le b$, a first trial for moving the inner face
+   by $d$ and holding the outer face fixed is $u=(b-r)d/(b-a)$.
+   For irregular boundaries interpolate compatible traces or solve a mesh
+   smoothing problem with those boundary values. Validate the resulting
+   triangles in either case.
+4. Check the complete candidate before publishing any changes. A successful
+   change advances the revision checked by `acceptSolution`, invalidates
+   affected operators, loads and expanded result views, and preserves a
+   compatible topology. Exercise `setInstanceTransform` as well as the
+   new group operation in [session tests](../cfemm/fsolver/test/analysis_session_instanced_test.cpp).
+   A rejected change leaves the last good snapshot
+   and trial status intact.
+5. Use the same evaluator for `nodeCoordinates` and `allNodeCoordinates`
+   in [LogicalMeshView](../cfemm/libfemm/mesh/LogicalMeshView.cpp), the
+   [materialiser](../cfemm/libfemm/mesh/InstancedMesh.cpp) and result access.
+   Refresh `LoadMesh` coordinates on the materialised side even when the
+   graph is unchanged. In [backend synchronisation](../cfemm/fsolver/FSolverAnalysisBackend.cpp)
+   separate ordering validity from view pointer equality. Count any dense
+   displacement or coordinate buffers separately from compressed topology.
+
+Keep the [reference template cache](meshed-template-cache.md) unchanged.
+Scope a procedural map by immutable parameters and a versioned identity.
+If a callback cannot promise repeatable coordinates, sample it once into a
+validated snapshot or disable its reuse. Do not persist executable callbacks.
+
+## Clearance and mesh acceptance
+
+For circular solids of rotor radius $R_r$ and bore radius $R_s$, the exact
+minimum clearance for rigid eccentricity is $g_{\min}=R_s-R_r-\|d\|$.
+For arbitrary shapes check separation and intersections of actual surfaces
+and mesh boundaries, including across seams. Check containment as well.
+Bound sampling error for curved geometry. Positive clearance at sampled
+nodes alone can miss contact between nodes.
+
+Report absolute and relative minimum signed triangle area, a shape metric
+such as minimum angle, worst element and displacement relative to local
+air thickness. Check the discrete Jacobian after the existing H5 orientation
+permutation. Reject nonfinite coordinates, inverted or degenerate elements,
+overlap and breached fixture quality or clearance limits. A small displacement
+relative to machine radius can consume most of a collar. Short-wavelength
+modes can also invalidate triangles at small amplitudes.
+
+Use a complete annulus unless the geometry, material frames, winding,
+sources and explicit periodic or antiperiodic conditions all respect the
+cut. Include a deliberately incompatible sector test. Report a need for
+new meshing or a different interface when a map fails validation. Never
+silently clamp the displacement, change symmetry or remesh.
+
+## Two ways to model the gap
+
+### J7 stationary reference
+
+Triangulate the entire physical air gap with compatible boundary nodes and
+no AGE contribution. Match the solid traces and assign air elements once.
+Compare the zero-offset and displaced meshes with separate redraws. This
+path can test several fixed positions. Large rotations may require a fresh
+air mesh and are outside the fixed-connectivity guarantee.
+
+### K1–K4 rotating machine
+
+The [ring builder](../cfemm/libfemm/mesh/InstancedMesh.cpp) orders nodes
+about a common centre. The [native assembly](../cfemm/fsolver/native_static2d.cpp)
+uses a single coefficient $2(r_o-r_i)/[\Delta\theta(r_o+r_i)]$ for the
+annulus. Moving only one ring off centre violates this model even when the
+two rings still have equal node counts.
+
+Keep the AGE in a concentric, source-free circular band. Fill the space
+between the moving solid and the inner AGE ring with ordinary deformable
+air triangles. Use an outer collar where needed. The band and the meshed
+air must cover the gap exactly once. For concentric band radii $r_i,r_o$
+and circular solids, a sufficient geometric check for this layout is
+
+$$
+R_r+\|d\| < r_i < r_o < R_s.
+$$
+
+Allow additional margin for polygonal boundaries, required resolution and
+element quality. For example, with all lengths in mm, $R_r=50$, $R_s=51$,
+$r_i=50.3$ and $r_o=50.8$, an offset of 0.4 leaves 0.6 physical clearance
+but crosses the inner ring by 0.1. Reject this band layout even though
+the machine itself still has clearance.
+
+Keep rotor coordinates in their drawn frame when the AGE supplies rotation.
+For a stator-centred band with fixed outer angle, express the physical
+offset on the rotor side as $R_{-\alpha}d_s+d_d$. Rotate the physical
+field samples and forces into a common reporting frame for comparison.
+Do not rotate the stored rotor through $\alpha$ and apply that same rotation
+again at the AGE. A pure dynamic offset is constant in the drawn rotor
+frame. Static eccentricity can therefore cost more collar updates than
+dynamic eccentricity.
+
+Validate both radii about the declared centre, angular ordering and spacing,
+periodic endpoints, arc length, ring cardinalities and all quadrature
+references. Keep the two traces algebraically distinct. Exercise fractional
+steps, negative angles and wraparound. If no circular band fits, use a
+validated meshed-air case or report the limitation. K5 would need its own
+mapped weak form, integration weights and force recovery. Substituting a
+local gap width into the circular coefficient is insufficient.
+
+## Physics and verification
+
+Preserve the [H4/H5 frame rules](instanced-material-frames.md). Translation
+leaves a constant direction unchanged. For functional `MagDirFctn` preserve
+existing centroid and coordinate semantics by default. To follow a displaced
+radial magnet, explicitly evaluate about the moving magnetic centre in its
+declared frame. For a nonrigid solid specify how axes move, for example by
+the rotation in the local deformation gradient's polar decomposition.
+Reject unsupported frame laws. A mesh deformation in air alone must leave
+solid axes unchanged.
+
+Check H1 eligibility against actual welded triangle geometry. Fall back to
+ordinary element evaluation if its isotropic stiffness check fails. Rebuild
+affected H2 matrix and load entries whenever geometry or physics changes.
+Keep both optional and compare against ordinary assembly.
+
+Recompute areas, boundary lengths, coordinate-dependent conditions and
+circuit normalisation before local assembly. Compare prescribed total
+current and signed turns as well as current density. A changed conductor
+area can change the load on other members of the same circuit. Use the
+[physical checks](circuit-verification.md#eccentric-machine-checks) and
+[benchmark protocol](instanced-mesh-benchmark.md#extension-benchmarks)
+to qualify a range of motion for each fixture.

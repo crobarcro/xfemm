@@ -1,0 +1,203 @@
+# Static condensation of instanced subdomains
+
+**Proposed design for [I, L, M and N](instanced-mesh-task-breakdown.md#next-work).**
+Eliminate private degrees of freedom (DOFs) of a tile or a group of
+elements, solve for the retained field, then recover the full solution.
+This is exact block elimination up to solver error. It works with first-order
+triangles because nodes can be interior to a **subdomain** even when no
+node is interior to a single triangle.
+
+The algebra requires independent, invertible interior blocks. It does
+not require congruent tiles, identical material states or field symmetry.
+[Distortion](instanced-mesh-distortion.md) mainly changes how much of the
+numerical work can be shared. Start with real planar magnetostatics,
+prescribed currents and linear material. Preserve the ordinary native and
+materialised solvers as controls.
+
+## Partition and ownership
+
+Build ownership on the welded global node map in
+[LogicalMeshView](../cfemm/libfemm/mesh/LogicalMeshView.cpp). Numbering for
+a local factorisation is independent of [global or template ordering](template-ordering.md).
+Assign each volume element to exactly one subdomain or to the uncondensed
+region. One occurrence per subdomain is a starting experiment. Also measure
+grouped tiles and separate rigid solids, moving air and nonlinear steel.
+
+| Retain in the first implementation | Reason |
+| --- | --- |
+| Nodes shared by subdomains, including vertices shared by three or more | All owners must see one canonical value. |
+| Every node touched by an uncondensed element | Those element contributions remain global. |
+| Both sides of every AGE, including all possible interpolation support over the sweep | Moving stencils may reach beyond the current sector or neighbouring tile. |
+| Endpoints of periodic and antiperiodic pairs, prescribed nodes and the gauge anchor where applicable | Apply the established constraints once and recover the correct signs and values. |
+| Any additional global unknowns if supported later | Local elimination must never hide a coupling between interior blocks. |
+
+All remaining free nodes whose equations belong exclusively to one
+subdomain are candidates for its interior. Verify the absence of cross-domain
+interior edges after accounting for all coupling terms. A weld internal to
+a grouped subdomain can become private. A point source on a welded node
+still contributes once. Reject invalid ownership and unsupported constraints
+before factorisation. A subdomain with no interior contributes directly.
+
+## Local elimination
+
+For one subdomain omit its index and write $i$ for private and $b$ for
+retained local indices. Local contributions include the complete load,
+including sources, boundary terms and any prescribed-value shifts applied
+locally. Initially keep prescribed nodes in $b$ and impose their values
+globally. Do not apply their shifts twice.
+
+$$
+\begin{bmatrix}K_{ii}&K_{ib}\\K_{bi}&K_{bb}\end{bmatrix}
+\begin{bmatrix}x_i\\x_b\end{bmatrix} =
+\begin{bmatrix}f_i\\f_b\end{bmatrix}.
+$$
+
+Factor $K_{ii}$ once. In the equations below, $\operatorname{solve}(K,v)$
+means a solve with that factor. Never construct an explicit inverse.
+
+$$
+W=\operatorname{solve}(K_{ii},K_{ib}),\qquad
+q=\operatorname{solve}(K_{ii},f_i).
+$$
+
+$$
+S=K_{bb}-K_{bi}W,\qquad g=f_b-K_{bi}q.
+$$
+
+In the explicit path form $S$ with bounded batches of columns. Discard $W$
+unless its storage has been justified. Let $P_s$ gather retained global
+values $z$ into subdomain $s$ in local order. Let $K_G,f_G$ contain the
+remaining contributions, including the AGE. Before imposing global conditions,
+
+$$
+\left(K_G+\sum_s P_s^T S_s P_s\right)z
+=f_G+\sum_s P_s^T g_s.
+$$
+
+Apply fixed values and ordinary periodic or antiperiodic constraints in
+the same order and with the same signs as the ordinary path. Keep the
+existing gauge convention. If signed elimination is later folded into
+$P_s$, remove the corresponding global operation. For nonzero prescribed
+values include the known-value load shift consistently. Recover each
+interior with
+
+$$
+x_b=P_s z,\qquad
+x_i=\operatorname{solve}(K_{ii}, f_i-K_{ib}x_b).
+$$
+
+For the implicit variant use the same condensed load and recovery. Apply
+each local operator to a vector $v$ by computing
+
+$$
+Sv=K_{bb}v-K_{bi}\operatorname{solve}(K_{ii},K_{ib}v).
+$$
+
+This avoids storing dense Schur blocks but requires local solves at every
+operator application. Count them. Use a symmetric positive-definite method
+only when the constrained system and preconditioner justify it. Diagnose a
+singular interior by domain and component, checking disconnected regions,
+constraints and the gauge. Repartition or leave the component global under
+an explicit policy. Never insert an arbitrary diagonal shift.
+
+### Two-domain regression
+
+Use two domains with one private node each and one shared retained node.
+In local order $(i,b)$ both contribute the same matrix, but the first has
+load $(2,0)^T$ and the second $(0,0)^T$.
+
+$$
+K^{(1)}=K^{(2)}=\begin{bmatrix}2&-1\\-1&2\end{bmatrix},\qquad
+K_{\mathrm{full}}=\begin{bmatrix}2&0&-1\\0&2&-1\\-1&-1&4\end{bmatrix}.
+$$
+
+Each local Schur block is $3/2$. The two condensed loads are $1$ and $0$.
+The shared solution is $1/3$, and the two private values are $7/6$ and
+$1/6$. Substitute them into the full system with load $(2,0,0)^T$. Swapping
+which tile is excited swaps only the private values. This catches accidental
+load sharing and missing or duplicated interface contributions. As a second
+control prescribe the shared value as $1$ and check the two private values
+are $3/2$ and $1/2$. With the sign convention $Kx-f$, the reaction is $2$.
+
+## Integration with xfemm
+
+1. In [native_static2d.cpp](../cfemm/fsolver/native_static2d.cpp) resolve
+   welded geometry, per-instance labels, signed turns, circuit integrals
+   and magnetisation before distributing contributions. Use one element
+   calculation for ordinary and partitioned assembly. Include side terms.
+   Apply canonical point sources exactly once at their owning equation.
+2. Preserve the [linear backend](../cfemm/libfemm/linsolve/LinearSystemBackend.h)
+   contract for an explicit retained system. Preallocate from actual retained
+   adjacency, including dense local blocks and AGE couplings. Do not size
+   every row from a global bandwidth. Treat implicit application as a
+   separate capability with an explicit unsupported-backend diagnostic.
+3. Carry maps between logical, subdomain, retained and solver order.
+   Reconstruct into the existing full ordering before publishing results.
+   Today [FSolverAnalysisBackend](../cfemm/fsolver/FSolverAnalysisBackend.cpp)
+   reads internal warm seeds from `solution()` and scaled potentials from
+   `rhs()` after `Static2DNative` converts the field. Preserve both unit
+   conventions. Audit `solvedSystem()`, assembly observers and
+   [FPProc](native-instanced-results.md) before introducing a reduced system.
+   A reduced vector must never be exposed as a full result.
+4. Check the original constrained equations on the recovered vector.
+   Accumulate the full residual by local and global actions with constraint
+   handling. For tests independently capture the ordinary full system at
+   the same iterate. Keep full matrix snapshots and mesh materialisation
+   out of production condensation. Account for full field vectors and any
+   expanded post-processing geometry separately.
+
+## Reuse rules
+
+A shared template is a candidate for comparison. Establish block equality
+in canonical local order after welding, material and boundary evaluation
+and any permutations. For a rigid planar rotation of an isotropic linear
+region, the rotated gradient dot products and areas are invariant before
+weld adjustments. For anisotropic material the tensor must transform
+consistently too. A hash may locate candidates. Verify the match before
+reuse. Start conservatively with exact matches or a proven invariant
+transformation. Treat tolerance-based sharing as a separate approximation
+requiring an error study. Compare with forced rebuilding in every case.
+
+| Reusable object | Required invariant | Example invalidation |
+| --- | --- | --- |
+| Ownership, ordering and symbolic factorisation | Same relevant graph, partition, constraint support and solver layout | A new seam, retained node or structural coupling |
+| Interior numeric factor | Same $K_{ii}$ with the same factorisation policy | A stretched interior triangle or changed local tangent |
+| Local Schur block | Same contributing blocks $K_{ii},K_{ib},K_{bi},K_{bb}$ or proven equivalent result | A changed boundary coefficient even when the interior factor remains valid |
+| Condensed load | Same contributing $K_{ii},K_{bi},f_i,f_b$ after prescribed-value handling | Different current, magnetisation or circuit area |
+| Assembled interface operator | Same local Schur blocks, gather maps, global terms and constraints | An AGE angle change can change only the interface operator. |
+
+A change of load alone can reuse a linear factor and Schur block. Recompute
+the condensed load and recovery. Distortion confined to the air can leave
+all rigid linear solid blocks unchanged. A fixed nonrigid shape may require
+one factor per occurrence and still allow reuse through a sweep. An
+arbitrary time-varying map can require new factors everywhere. In all
+cases compute the actual numerical effect of the canonical welds.
+
+## Nonlinear and hybrid paths
+
+At iterate $u$, the current native full-field step solves
+$J(u)x=J(u)u-F(u)$. The residual correction path solves
+$J(u)\,\delta=-F(u)$ and then sets $x=u+\delta$. Condense the system and
+load actually requested. In the second case recover the **correction**,
+including consistent constrained increments, before adding it to the
+previous field. Apply existing relaxation to the full iterate. Re-evaluate
+the original nonlinear residual and stopping tests. A converged reduced
+linear solve alone cannot certify nonlinear equilibrium.
+
+Store constitutive data by occurrence and element. Rebuild changed
+tangents every Newton step even when geometry is fixed. Compare this
+path with eliminating only linear islands and retaining nonlinear steel,
+changing air and their interfaces in the global solve. Reuse unchanged
+linear blocks in either path. Lagged factors may precondition a solve of
+the current operator. They must never replace its exact action.
+
+Allow a full, compatible converged seed only under the existing warm-start
+rules. Check it against the new equations. On failed warm attempts reset
+trial state and attempt-local numerical caches before a clean cold retry.
+Keep accepted history separate. The current [GAMG interpolation](native-multigrid.md)
+lifetime is one attempt. Any longer reuse requires independent evidence.
+
+Use [L1 and L9 measurements](instanced-mesh-benchmark.md#extension-benchmarks)
+to decide which variants justify further work. Verify combined
+[force and circuit outputs](circuit-verification.md#eccentric-machine-checks)
+even if only the linear solver changed.

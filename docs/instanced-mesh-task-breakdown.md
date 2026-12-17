@@ -14,17 +14,15 @@ logical view, ordering/adjacency, native planar magnetostatic assembly,
 AGE/per-instance source integration, and compressed-memory scaling have their
 respective focused checks.
 
-**G5 validation:** G5.1–G5.4 and the G5.5 sector regression are merged.
-The G5.6 and G5.7 review branches passed the 360° zero-current sweep and
-fresh 5° control, as well as balanced and asymmetric excitation, under
-legacy and default PETSc. Reused sessions restart the nonlinear solve.
-G5.8's independent physical gates and the registered release CTest
-passed under both backends on the size-only reference. G6 memory scaling
-is verified. The validation stack meets the exit criteria and is ready
-for maintainer review. Milestone H has started with an opt-in H1
-implementation and [benchmark](instanced-mesh-benchmark.md#h1-isotropic-stiffness-cache).
-H2 also has opt-in volume batching and mixed-material reuse under review.
-H3–H6 remain open.
+**G5 and H have merged** through [442a78f](https://github.com/crobarcro/xfemm/commit/442a78f18e946c01af8960fb27f0db28a28dad05).
+G5.6–G5.8 cover full-ring same-mesh sweeps and separate independent
+validation. H1–H6 below list the supported scope. Warm starts, template
+ordering and multigrid are separate options. See also the
+[full-ring electrical checks](circuit-verification.md).
+
+**Proposed work starts at [I and L1](#next-work).** Tasks I–O are open.
+The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
+explains how the geometry and solver work can proceed in parallel.
 
 ## Tracker conventions
 
@@ -519,10 +517,9 @@ equivalence, independent full-ring physical agreement, and demonstrated
 compressed stored-mesh memory scaling are separate requirements. All three
 passed under the validated configuration. The registered release run, both
 AGE follow-ups and [combined ordinary CI](https://github.com/crobarcro/xfemm/actions/runs/48651071453)
-are recorded with the draft changes.
+are recorded in the [qualification summary](instanced-mesh-implementation-plan.md#qualification-status-2026-12-10).
 
-**Status: numerical close-out complete on the validation stack.**
-Maintainer review and landing remain separate. The native path
+**Merged scope.** The native path
 covers tested planar magnetostatic cases, including nonlinear materials,
 functional magnetisation, per-instance sources and AGE coupling. Merged G5.1–G5.4 cover nodal A, matrix/residual, element B/H, circuit
 linkage, energy/coenergy and force/torque. G5.5 adds machine-wide integrated
@@ -546,32 +543,229 @@ comparable speed, and uses roughly a quarter of the stored mesh memory; see
 
 ## Milestone H — Optional optimisation and extension backlog
 
-These tasks begin only after Milestone G. Each requires its own benchmark and an
-equivalence test against the unoptimised native path.
+The checks below cover each merged implementation within its stated scope.
+Enabling an optimisation by default requires separate performance evidence.
 
-- [ ] **H1:** cache rigidly rotated isotropic element contributions.
-  - Opt-in native implementation and equivalence tests available. Review
-    the benchmark results before enabling it by default.
-- [ ] **H2:** batch assembly by template and physics-override class.
-- [ ] **H3:** design a versioned persistence format if user workflows require it.
-- [ ] **H4:** transform anisotropic tensors correctly.
-- [ ] **H5:** specify and implement reflection semantics.
-- [ ] **H6:** add higher-level mfemm and RNFoundry authoring helpers.
+- [x] **H1** Cache isotropic geometric stiffness with welded-coordinate checks
+  ([#96](https://github.com/crobarcro/xfemm/pull/96), [measurements](instanced-mesh-benchmark.md#h1-isotropic-stiffness-cache)).
+- [x] **H2** Batch volume assembly and retain linear contributions within a
+  solve attempt ([#97](https://github.com/crobarcro/xfemm/pull/97), [measurements](instanced-mesh-benchmark.md#h2-volume-batches)).
+- [x] **H3** Persist [meshed templates](meshed-template-cache.md) with version
+  and input checks ([#98](https://github.com/crobarcro/xfemm/pull/98)).
+- [x] **H4** Rotate [linear anisotropic tensors](instanced-material-frames.md)
+  ([#100](https://github.com/crobarcro/xfemm/pull/100)).
+- [x] **H5** Support planar reflections, excluding reflected template-local
+  AGE ([#101](https://github.com/crobarcro/xfemm/pull/101), [checks](instanced-material-frames.md#h5-planar-reflections)).
+- [x] **H6** Author tiled models with [tiledmodel_mfemm](../mfemm/preproc/tiledmodel_mfemm.m)
+  and the [radial-machine generator](../mfemm/testing/radial_machine/generate_tiled_machine_fixture.m)
+  ([#102](https://github.com/crobarcro/xfemm/pull/102)).
 
-## Recommended first work sequence
+## Next work
 
-Start with this strictly ordered slice; it establishes the real default backend
-before any instancing types depend on it:
+1. Start with [I1](#milestone-i--shared-geometry-and-solver-state). Run the
+   existing controls and record their inputs. Start
+   [L1](#milestone-l--linear-subdomain-condensation) on that baseline while
+   I2 defines cache dependencies. L1 only needs to read the existing view.
+2. After I, take J and L as independent work streams. Demonstrate J7
+   without condensation and L6 without geometric distortion.
+3. Add K and M independently. Start N as soon as its listed inputs exist.
+   A combined linear demonstration can precede the nonlinear work.
+4. Use N6 to decide where to recommend the new paths. K5, M8 and O are
+   optional. A decision to stop an experiment is worth recording.
 
-1. A1.1 — agree the upstream Tangle library/input contract.
-2. A1.2 and A1.3 — pin/build/package Tangle reproducibly.
-3. A2.1 — implement and unit-test the value converter.
-4. A2.2 and A2.3 — execute real Tangle and map options/diagnostics.
-5. A3.1 — centralize mesh invariant checks.
-6. A3.2 and A3.3 — establish ordinary, PBC, and AGE differential confidence.
-7. A3.4 — make Tangle the default.
-8. B1 — land `MeshingRequest` before developing topology-only seam matching.
+Each task below includes its minimum check. Keep unsupported cases explicit.
+Use the [distortion](instanced-mesh-distortion.md) and
+[condensation](instanced-mesh-condensation.md) designs for implementation
+details and the [benchmark protocol](instanced-mesh-benchmark.md#extension-benchmarks)
+for the performance decisions.
 
-Do not start by changing `AnalysisSession`'s default or writing `InstancedMesh`:
-until A2/A3 prove the real engine and conversion path, those changes would build
-new behavior on the current Triangle-delegating Tangle facade.
+## Milestone I — Shared geometry and solver state
+
+- [ ] **I1** Record the baseline. Depends on H1–H6. Pin build and fixture
+  identities, run untouched G5, circuit and ordering controls and archive
+  phase timings, memory, physical errors and rebuild counts.
+- [ ] **I2** Separate identities for topology, geometry, frames, interface,
+  operator and load. Depends on I1. Test current, angle, transform, material,
+  weld and closure edits individually, including stale trial rejection.
+- [ ] **I3** Share an immutable coordinate snapshot. Depends on I2. Compare
+  single-node, batched, materialised, solver and FPProc coordinates after
+  a geometry-only edit and an identity reset.
+- [ ] **I4** Add atomic assembly-group updates. Depends on I3. Move all six
+  rotor occurrences together. A failed seam check must leave the previous
+  geometry, results and revision usable.
+- [ ] **I5** Describe subdomains by element ownership independently of
+  instances. Depends on I2. Cover whole tiles, groups and splits. Reject
+  duplicates and missing elements, allowing explicit global ownership.
+- [ ] **I6** Separate element contributions from matrix insertion. Depends
+  on I3. Reproduce constrained matrix, load and fields through ordinary
+  assembly with H1 and H2 independently enabled and disabled.
+- [ ] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
+  storage, solve path and timings on no-op, valid and rejected edits.
+
+**Exit check.** Existing results and compression checks still pass. An
+unchanged graph can carry different coordinates without stale imports,
+fields or cache hits.
+
+## Milestone J — Distorted meshes at a fixed position
+
+- [ ] **J1** Apply rigid translation and rotation about a declared centre.
+  Depends on I7. Compare with explicit coordinates and undo the transform.
+- [ ] **J2** Evaluate a Cartesian displacement from reference coordinates in
+  a named frame. Depends on J1. Verify a shared seam, wraparound, origin
+  handling and path independence under repeated parameter changes.
+- [ ] **J3** Add affine and radial/tangential harmonic examples. Depends on
+  J2. Check analytic positions for an oval and a radius-dependent mode.
+- [ ] **J4** Deform a triangulated air layer between prescribed boundaries.
+  Depends on J2. Verify both boundary traces, unchanged solid geometry for
+  a rigid move and agreement across tile seams.
+- [ ] **J5** Validate geometry and symmetry before publishing. Depends on
+  J3 and J4. Reject nonfinite values, inverted or poor elements, overlaps,
+  closed gaps, inconsistent seams and incompatible sector cuts.
+- [ ] **J6** Resolve material axes, magnetisation expressions and source
+  normalisation. Depends on J5. Test a translated radial magnet, an
+  anisotropic tile and unequal conductor areas against explicit references.
+- [ ] **J7** Solve a full-ring static offset with meshed air and no AGE.
+  Depends on J6. Check zero, positive and negative offsets against the same
+  distorted mesh and an independently generated redraw.
+
+**Exit check.** Establish offset accuracy and a measured safe parameter
+range for the fixture. Valid moves retain topology. Invalid ones identify
+the failed element, seam or clearance check.
+
+## Milestone K — Eccentric rotation and force
+
+- [ ] **K1** Validate the circular AGE contract. Depends on J5. Test radii,
+  centre, order, angular spacing, closure and quadrature. Retain the
+  relative-angle tests and verify the force and torque reference point.
+- [ ] **K2** Keep a circular sliding band inside deformable air. Depends on
+  K1 and J7. Show convergence to a meshed-air redraw and reject a collapsed
+  collar even when the physical clearance remains positive.
+- [ ] **K3** Implement static, dynamic and mixed eccentricity. Depends on
+  K2. Sweep fractional and wrapped angles in both directions. Compare
+  fresh, reused and eligible warm solves at the same physical position.
+- [ ] **K4** Add rotor-fixed ovality. Depends on K3. Check phase, clearance
+  extrema and field samples against a rotated redraw.
+- [ ] **K5** Optional mapped interface. Depends on K6 and a documented
+  limitation of K2. Require a separate weak form, post-processing design
+  and circular-limit and independent convergence tests before use.
+- [ ] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
+  Compare force components, moments about specified centres and fixed-current
+  virtual work over refinements, including a zero-offset control.
+
+**Exit check.** K1–K4 and K6 pass the [eccentric-machine checks](circuit-verification.md#eccentric-machine-checks).
+A mapped AGE is outside this exit check.
+
+## Milestone L — Linear subdomain condensation
+
+- [ ] **L1** Measure feasibility. Depends on I1. Report interior and retained
+  counts, estimated fill and explicit storage for rotor and stator tiles,
+  groups and splits. Document which partitions to prototype and why.
+- [ ] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
+  Test shared corners, ordinary signed constraints, point conditions, gauge,
+  uncondensed neighbours and the complete moving AGE stencil support.
+- [ ] **L3** Assemble local blocks and loads. Depends on L2. Scatter them
+  back without elimination and recover the original system, including
+  boundary terms and a source on a welded node.
+- [ ] **L4** Factor the interior and form an explicit Schur complement.
+  Depends on L3. Check the two-domain example, nonzero prescribed values,
+  an empty interior and a singular block with a useful diagnostic.
+- [ ] **L5** Assemble and solve the retained system. Depends on L4. Include
+  global elements, AGE and constraints exactly once. Test periodic and
+  antiperiodic sectors and a closed ring with independent sources.
+- [ ] **L6** Recover the full solution. Depends on L5. Check interior and
+  full residuals, ordering, physical units, FPProc and circuit outputs
+  against the materialised and ordinary native solves.
+- [ ] **L7** Reuse equivalent numeric blocks. Depends on L6. Count hits
+  for identical operators with different loads and misses after a local
+  material, weld, frame or boundary change. Compare with reuse disabled.
+- [ ] **L8** Apply the Schur operator implicitly. Depends on L6. Compare
+  actions on basis and test vectors, reconstructed solutions and memory
+  with L4–L6. Include local solves in the cost.
+- [ ] **L9** Qualify the linear path. Depends on L7 and L8. Publish cold
+  and repeated-load costs, factor fill, peak memory and break-even count
+  for the best partitions against both current backends.
+
+**Exit check.** Full linear equivalence is mandatory. Require a repeatable
+end-to-end benefit on at least one specified repeated linear workload
+before recommending a performance mode. Otherwise retain the reference
+implementation for tests and revisit the partition or solver.
+
+## Milestone M — Nonlinear and hybrid solves
+
+- [ ] **M1** Condense each current Newton system. Depends on L6. Check
+  both full-field and correction right-hand sides, recovery, relaxation
+  and the full nonlinear residual against ordinary assembly.
+- [ ] **M2** Keep constitutive state per occurrence and element. Depends
+  on M1. Drive one repeated tooth into saturation and compare its tangent
+  and neighbours with independent assembly at the same iterate.
+- [ ] **M3** Reuse symbolic work where the graph permits it. Depends on
+  M2 and L7. Count numeric refactorisations under changing permeability
+  and invalidate symbolic data on a partition change.
+- [ ] **M4** Condense selected linear regions with other elements left
+  global. Depends on M3. Compare with full Newton condensation and the
+  ordinary solve for light load, saturation and asymmetric excitation.
+- [ ] **M5** Support checked warm starts. Depends on M4. Recover a full
+  seed, exercise a rejected seed and clean cold retry, and verify that
+  rejected steps never become accepted history.
+- [ ] **M6** Evaluate lagged factors only as a preconditioner. Depends on
+  M5 and L8. Force a poor approximation and verify convergence against
+  the current equations or a reported failure.
+- [ ] **M7** Compare full, hybrid and preconditioned variants. Depends on
+  M6 and L9. Report costs and convergence against packed legacy PCG and
+  global and template-ordered PETSc GAMG on the same loads.
+- [ ] **M8** Optional nonlinear substructuring. Depends on M7. Compare
+  local nonlinear equilibrium solves with M1 at equal full residual and
+  account for all inner iterations.
+
+**Exit check.** M1–M7 preserve the converged full field, circuit and force
+checks. Report where hybrid elimination pays for itself and where the
+ordinary solver wins. Keep approximate solves out of the exact path.
+
+## Milestone N — Combined qualification and delivery
+
+- [ ] **N1** Map changed nodes, coefficients and loads to affected
+  subdomains. Depends on J7 and L7. Trace a rotor shift through the
+  adjoining air and check invalidations against a complete rebuild.
+- [ ] **N2** Reuse unchanged interiors during motion. Depends on N1 and
+  K3. Compare rigid, collar-only and distributed distortions. Verify
+  reuse counters and fields with caching on and off.
+- [ ] **N3** Qualify combined linear solves. Depends on N2 and L9. Compare
+  materialised, ordinary native, explicit and implicit paths on identical
+  geometry, then use an independent distorted full-ring reference.
+- [ ] **N4** Qualify combined nonlinear solves. Depends on N3, K6 and M7.
+  Include asymmetric loading, ovality, saturation, force components,
+  linkage, warm starts, rejected moves and a fresh-session control.
+- [ ] **N5** Expose supported combinations in C++, Python, MATLAB and
+  Octave. Depends on N4. Version any tiled JSON extension, exercise the
+  mfemm/RNFoundry generator, round-trip old inputs unchanged and reject
+  unsupported options. Document units, frames, defaults and diagnostics.
+- [ ] **N6** Publish the support matrix, CI split and cost comparisons.
+  Depends on N5. Run small PR checks and separately bounded full-ring
+  jobs. Archive errors, resource use, input recipes and failed cases.
+
+**Exit check.** State which combinations are qualified and which deliver
+a measured benefit on a combined workload. Leave slower paths opt-in.
+Existing inputs must retain their previous behaviour.
+
+## Milestone O — Optional research
+
+Select work from measurements. Each experiment depends on N6 and needs
+a named workload, comparator and stop condition before implementation.
+
+- [ ] **O1** Compare PETSc MATIS with BDDC or a FETI-DP approach if the
+  retained solve dominates. Measure convergence and coarse problem size.
+- [ ] **O2** Parallelise independent local solves if they dominate. Check
+  deterministic assembly and peak memory against serial execution.
+- [ ] **O3** Try hierarchical condensation for large interfaces. Measure
+  additional fill and recovery cost against one level.
+- [ ] **O4** Differentiate condensed operators with respect to shape.
+  Check sensitivities against converged finite differences.
+- [ ] **O5** Study reduced interface bases. Bound observable and residual
+  errors on held-out distortions and fall back to exact solves when needed.
+- [ ] **O6** Couple mechanical displacement modes to geometry updates.
+  Verify prescribed-mode limits and electromagnetic virtual work.
+- [ ] **O7** Extend reuse across operating points or sessions. Test cache
+  provenance, eviction, memory bounds and equality with a cold rebuild.
+
+**Exit check per experiment.** Record the decision and evidence before
+promoting any result to a supported option.

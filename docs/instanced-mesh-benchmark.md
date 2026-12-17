@@ -299,3 +299,89 @@ median was 0.174 s versus 0.235 s, with peak RSS increasing from 38.6 to
 measurements are indicative. The H2 cases in `native_static2d` compare
 the constrained system and nodal field with ordinary native assembly,
 including mixed materials, alternating signed turns and magnet directions.
+
+## Extension benchmarks
+
+**Proposed measurements for [I1, L1, L9, M7 and N6](instanced-mesh-task-breakdown.md#next-work).**
+No distorted or condensed timings have been collected here. Use the
+[serial machine study](benchmarks/serial-machine.md), [PETSc convergence
+check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
+to choose controls. Time them again in the same build and on the same input
+as each candidate. The historical timing fixture and G5.8 qualification
+meshes differ.
+
+### I1 controls available today
+
+From the repository root, with a Release build including PETSc and the
+benchmark target, run one cold full-ring control per process. These commands
+use the currents in the checked-in JSON. For loaded points follow the
+[phase and angle recipe](benchmarks/serial-machine.md#repeating-the-timings)
+and use identical input bytes for each pair.
+
+```sh
+bench=cfemm/bin/instanced_solver_benchmark
+machine=mfemm/testing/radial_machine/data/radial_machine_tiled.json
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+XFEMM_SOLVER_BACKEND=legacy XFEMM_LEGACY_PCG_STORAGE=packed \
+  "$bench" --method native --tiled "$machine" --position 5 0 --repeats 1
+export XFEMM_SOLVER_BACKEND=petsc
+export PETSC_OPTIONS="-ksp_rtol 1e-12 -ksp_max_it 4000 -ksp_converged_reason"
+"$bench" --method native --tiled "$machine" --position 5 0 --repeats 1 --multigrid
+"$bench" --method native --tiled "$machine" --position 5 0 --repeats 1 --multigrid --template-ordering
+```
+
+Keep the unoptimised native and materialised paths as correctness controls.
+Run the [circuit jobs](circuit-verification.md) separately. Record xfemm,
+Tangle and backend revisions, build flags, fixture hash, winding, angle,
+offset frame, current vector, precision, tolerances, options, CPU and thread
+counts. Keep H1, H2, template persistence and warm starts independently
+selectable. A repeated `solve()` on unchanged inputs measures a different
+workload from a moving rotor or a changing load.
+
+### L1 partition survey
+
+Use the [ownership rules](instanced-mesh-condensation.md#partition-and-ownership)
+on the 12-pole, 36-slot fixture. Start with six rotor and 36 stator
+occurrences. Compare single occurrences, adjacent groups and splits that
+leave moving air or nonlinear steel global. For each candidate report
+
+- private DOFs per domain, retained DOFs per domain and the number of
+  **unique** global retained DOFs after welds, with constraints identified,
+- local nonzeros, estimated factor fill for each ordering, candidate
+  equivalence classes and bounds with and without sharing,
+- bytes for factors, dense blocks, retained sparse matrix, workspace,
+  recovery and any geometry buffers.
+
+For $b_s$ local retained DOFs, storing symmetric dense local blocks in
+double precision takes $8\sum_s b_s(b_s+1)/2$ bytes before sharing.
+A dense recovery matrix adds $8\sum_s i_s b_s$ bytes for $i_s$ interior
+DOFs. Include indices, allocator costs and the assembled interface
+separately. Compare estimates with measured peaks once a prototype exists.
+A small retained dimension alone cannot predict time or memory. If dense
+storage exceeds the case budget, use a small explicit reference and evaluate
+implicit application or a different partition for the full ring.
+
+### Qualification runs
+
+| Workload | Vary | Compare |
+| --- | --- | --- |
+| Linear repeated solves | Independent coil loads, then successive angles | Ordinary native, explicit and implicit Schur, reuse off and on |
+| Nonlinear ring | Zero current, light load, saturation and asymmetric excitation | Ordinary Newton, full condensation, hybrid and preconditioned solves |
+| Moving geometry | Static, dynamic and mixed offsets, rotor ovality, general modes | Full rebuild and selective invalidation at identical coordinates |
+| Combined sweep | Identical ordered points, first cold then eligible warm starts | Best qualified full solver versus each candidate including recovery |
+
+Use a fresh process per variant and repeat paired runs in alternating order.
+Report first solve, median and spread, cumulative sweep time and peak RSS.
+For each step separate meshing, geometry validation, assembly, symbolic
+analysis, numeric factorisation, Schur construction or application,
+interface solve, recovery and residual checks. Avoid double counting nested
+timers. Count cache hits and misses by reason, local solves, Krylov and
+Newton iterations, retries, materialisations and ordering builds. Measure
+FPProc expansion separately and include it in end-to-end user workflows.
+
+Report the first sweep length at which cumulative candidate time including
+setup beats the fastest applicable control and stays ahead over the measured
+range. If there is no crossover, say so. Require numerical and
+[physical acceptance](circuit-verification.md#eccentric-machine-checks)
+before claiming a benefit. Publish failures, memory limits and uncertainty.
+Keep wall-clock comparisons out of routine PR pass criteria.

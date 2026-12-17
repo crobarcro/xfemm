@@ -1,29 +1,32 @@
 # Instanced mesh implementation plan
 
+**Status at [442a78f](https://github.com/crobarcro/xfemm/commit/442a78f18e946c01af8960fb27f0db28a28dad05).**
+Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
+contracts and dated experiments below record how the feature was developed.
+For the next work, start with the [extension roadmap](#extension-roadmap) and
+[task checklist](instanced-mesh-task-breakdown.md#next-work). **Distorted
+instances and subdomain condensation are proposals.** They introduce no new
+solver defaults, file options or supported analysis types in this revision.
+
 ## Purpose
 
-This plan turns the proposed rotary-machine meshing feature into incremental,
-reviewable work.  The central idea is to mesh a small stator or rotor tile once,
-repeat that topology under rigid transforms, and give each occurrence independent
-field degrees of freedom.  Mesh repetition is therefore **not** the same thing as
-periodic or antiperiodic field symmetry.
+Mesh a small stator or rotor tile once, repeat its topology and give
+each occurrence independent field degrees of freedom. Periodicity and
+antiperiodicity are separate, explicit field constraints.
 
 The design discussion that motivated the work is preserved in the
 [shared ChatGPT conversation](https://chatgpt.com/share/6a7f0e14-117c-83eb-b8a4-3318d91d9154).
-The first implementation deliberately materialises an ordinary `SolverMesh` so
-that the magnetic solver remains unchanged.  The default meshing engine for this
-work is [Tangle](https://github.com/dcm3c/tangle), a C++17 constrained Delaunay
-mesher with native FEMM, synchronized periodic-boundary, arc, and AGE support.
-Triangle remains a compatibility and differential-testing backend while Tangle
-becomes the production path.  Compressed storage and solver optimisations come
-only after equivalence has been demonstrated.
+The initial implementation materialised an ordinary `SolverMesh` for the
+existing magnetic solver. The native path now consumes compressed topology.
+New instancing work uses [Tangle](https://github.com/dcm3c/tangle), a C++17
+constrained Delaunay mesher with native FEMM, synchronised periodic-boundary,
+arc and air-gap element (AGE) support. Triangle remains available for
+compatibility and differential testing.
 
-Repository reconnaissance for this plan used
-[crobarcro/rnfoundry at `9585b267`](https://github.com/crobarcro/rnfoundry/commit/9585b26767175dc53a7451acb12c38068d45b256).
-In particular, xfemm's fixture generator calls RNFoundry's
-`slottedfemmprob_radial`, while the checked-in fixtures allow the regression suite
-to run without cloning RNFoundry.  Recheck and deliberately update that pin when
-Stage 4 begins; do not silently generate baselines from a moving default branch.
+The [radial-machine fixture record](../mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md)
+identifies the RNFoundry revision and generator inputs for the checked-in
+tests. RNFoundry is needed only for regeneration. Keep each benchmark's
+recipe with its own results.
 
 ## Outcomes and non-goals
 
@@ -42,7 +45,7 @@ Stage 4 begins; do not silently generate baselines from a moving default branch.
 6. A conventionally meshed machine and a materialised instanced machine agree on
    topology invariants and selected magnetic results within stated tolerances.
 
-### Deferred work
+### Deferred work in the original scope
 
 - Do not remove Triangle while introducing Tangle; retain it as a fallback and
   independent comparison backend through native-instancing validation.
@@ -51,8 +54,8 @@ Stage 4 begins; do not silently generate baselines from a moving default branch.
   Conventional periodic constraints remain an explicit, separate choice.
 - Do not add an instancing extension to the `.fem`, `.node`, `.ele`, `.edge`, or
   `.pbc` formats until the in-memory API and semantics are stable.
-- Do not promise reflection transforms in the first release.  Reflections reverse
-  element orientation and magnetisation handedness and need separate semantics.
+- The initial scope excluded reflections. H5 subsequently defined
+  [planar reflection semantics](instanced-material-frames.md#h5-planar-reflections).
 
 ## Existing seams to preserve and exploit
 
@@ -99,31 +102,18 @@ copying untracked snapshots of `tangle.cpp` into xfemm.  Release and offline bui
 must have a documented way to use a pinned vendored source archive, and installed
 license material must include Tangle's license.
 
-This plan was checked against Tangle revision
-[`a808c624`](https://github.com/dcm3c/tangle/commit/a808c624ec0584569e43593662f54890b602c6af),
-whose public `tangle_mesh_fem` entry point returns an in-memory `Mesh` but currently
-accepts a FEMM input path.  Stage 0 should pin the then-current reviewed revision
-and coordinate any required library/CMake and in-memory-input API changes in the
-Tangle repository.
-
-The present `TangleMesherBackend` is only a compatibility facade: it delegates to
-`TriangleMesherBackend` and relabels diagnostics.  Stage 0 must replace that
-delegation with Tangle's real C++ API and convert Tangle's `Mesh`, PBC pairs, and
-AGE definitions directly into xfemm's value-only `SolverMesh`.  No temporary mesh
-files are allowed on the backend API path.  If the upstream API cannot yet accept
-an in-memory `FemmProblem`/PSLG, make the required reusable input API an upstream
-Tangle change rather than adding file round-tripping to xfemm.
-
-Once differential tests pass, `AnalysisSession` and new instancing entry points
-select `TangleMesherBackend` by default.  `TriangleMesherBackend` stays explicitly
-selectable for compatibility, baseline generation, and fault isolation.  Backend
-diagnostics must report the engine actually executed; a Triangle result must never
-be labelled as Tangle.
+Stage 0 replaced the Triangle delegation with the in-memory Tangle API.
+Use [the build configuration](../cfemm/fmesher/CMakeLists.txt) for the
+actual source pin and provider options. The default
+[analysis session](../cfemm/fsolver/AnalysisSession.cpp) constructs a Tangle
+backend. The CMake mesher selector defaults to Triangle for consumers of
+that selector. Record the engine actually used in each comparison.
 
 ## Proposed contracts
 
-Names below are provisional, but each concept and ownership boundary is part of
-the plan.
+The sketches below describe the original ownership boundaries. See
+[InstancedMesh.h](../cfemm/libfemm/mesh/InstancedMesh.h) and
+[TiledModel.h](../cfemm/libfemm/TiledModel.h) for the current types.
 
 ### Mesh representation (`cfemm/libfemm/mesh`)
 
@@ -225,7 +215,7 @@ Material identity, circuit assignment, turns/current sign, and magnetisation
 direction are resolved while building `PreparedAnalysis`, using element
 provenance.  A rigid transform rotates directional quantities; it must not mutate
 the shared template.  Isotropic material support is the initial acceptance case.
-Anisotropic materials are rejected until their tensor transform is implemented.
+H4 subsequently added [linear anisotropic material frames](instanced-material-frames.md).
 
 ## Staged delivery
 
@@ -410,7 +400,7 @@ Exit criteria:
 
 #### Qualification status (2026-12-10)
 
-**Stage 5 numerical qualification passed on the unmerged validation stack.**
+**Stage 5 passed numerical qualification and the validation PRs have merged.**
 The same-mesh evidence covers full-ring
 zero-current sweeps and fresh-session controls, balanced load including
 nonlinear steel, and asymmetric per-instance excitation under both legacy and
@@ -441,14 +431,12 @@ virtual work. They do not remove G5.8's full-ring force/torque requirement.
 The [C++ result adapter](https://github.com/crobarcro/xfemm/pull/91)
 expands geometry only when explicitly opening FPProc, and the corrected
 [standalone benchmark](https://github.com/crobarcro/xfemm/pull/90) measures
-solves without that adapter or expanded native topology. An
-[unmerged integration build](https://github.com/crobarcro/xfemm/actions/runs/48651071453)
+solves without that adapter or expanded native topology. A
+[pre-merge integration build](https://github.com/crobarcro/xfemm/actions/runs/48651071453)
 of the seven review branches passed all seven ordinary jobs, including
 Triangle, Tangle, PETSc, the original issue #81 regressions, sanitizers,
-Python, GNU Octave and MATLAB. The numerical exit criteria are met in the
-validated stack. The branches remain subject to maintainer review and
-landing before closing Stage 5 on master. Stage 6 and PR #59 are not part
-of this qualification.
+Python, GNU Octave and MATLAB. This run predates the Stage 6 changes.
+The dated runs below document individual steps towards qualification.
 
 #### G5.5 validation evidence (2026-12-08)
 
@@ -519,7 +507,7 @@ This is same-mesh equivalence. The conventional sliding `.fem` input
 converged at both angles, but `--full` does not expand that reference to
 360° or compare its fields and torque with the full ring. The PETSc run did not
 cover 15°, a fresh 5° start, or nonzero currents. A separately generated
-360° reference comparison and nonzero-current qualification remain open.
+360° reference comparison and nonzero-current qualification followed in G5.7–G5.8.
 The historical coarse-sector convergence issue
 [#81](https://github.com/crobarcro/xfemm/issues/81) was closed separately after
 [PR #83](https://github.com/crobarcro/xfemm/pull/83).
@@ -534,27 +522,115 @@ both paths, and checks that the native solver retains no expanded
 node or element arrays. The fresh and reused 5° solutions were identical
 within each path. See [commands, timings, and full diagnostics](instanced-mesh-benchmark.md#g56-full-ring-zero-current-qualification).
 
-This completes the zero-current same-mesh qualification only. Loaded
-and asymmetric validation, independent conventional 360° physics,
-the AGE follow-ups, and production result access are separate
-Stage 5 acceptance work.
+This run covers zero current on the same mesh. See the
+[qualification summary](#qualification-status-2026-12-10) for the other cases.
 
 ### Stage 6 — Repeated-element optimisation and persistence
 
-**Goal:** optimise only after the representation and solver path are proven.
+The [H checklist](instanced-mesh-task-breakdown.md#milestone-h--optional-optimisation-and-extension-backlog)
+records the scope of each merged change. H1 and H2 optionally reuse isotropic
+element geometry and linear contributions. H3 persists meshed templates.
+H4 and H5 cover linear material frames and planar reflections. H6 adds
+mfemm authoring and the RNFoundry example.
 
-Candidates:
+Other changes relevant to the next stages include
+[nonlinear warm starts](https://github.com/crobarcro/xfemm/pull/93),
+[session bindings](https://github.com/crobarcro/xfemm/pull/94),
+[template ordering](template-ordering.md), [GAMG interpolation reuse](native-multigrid.md),
+[welded point conditions](https://github.com/crobarcro/xfemm/pull/120)
+and the [circuit checks](circuit-verification.md). These form the regression
+baseline. The [serial machine comparison](benchmarks/serial-machine.md)
+found that H1 and H2 together reduced volume assembly time but increased
+memory and did not shorten the three solves overall. Keep the options
+independent and measure complete solves.
 
-- cache local element geometry/stiffness contributions for rigidly rotated,
-  isotropic template elements;
-- batch assembly by template and physics-override class;
-- add a versioned in-memory/file representation if real users need persistence;
-- extend to anisotropic tensor rotation, translations, and carefully specified
-  reflections;
-- add authoring helpers to mfemm and RNFoundry.
+## Extension roadmap
 
-Each optimisation needs a benchmark showing a meaningful improvement and an
-equivalence test against the unoptimised native path.
+Start with **planar magnetostatics and prescribed currents**. A repeated
+mesh defines connectivity. A motion group defines which occurrences move
+together. A subdomain defines which unknowns can be eliminated together.
+These three choices can differ. For example, six rotor tiles can move as
+one rotor while each rigid pole pair is condensed separately and a thin
+layer of air remains in the global solve.
+
+| Stage | Milestones | Deliverable and decision |
+| --- | --- | --- |
+| 7 | I and early L1 | Separate topology, geometry, physics and solver state. Measure the actual interface size and factor storage before choosing a partition. |
+| 8 | J then K | Solve a stationary offset with meshed air. Qualify rotation with a circular sliding interface and deformable air, then a rotor-fixed oval. |
+| 9 | L then M | Reconstruct an exact linear solution from an interface solve. Compare explicit and implicit Schur complements, then test nonlinear and mixed partitions. |
+| 10 | N | Qualify combined motion and condensation against the full system and a separate redraw. Publish supported cases, costs and limits. |
+| Research | K5, M8 and O | Investigate alternatives only where measurements or geometry justify them. These do not block Stage 10. |
+
+Stages 8 and 9 can proceed independently after their shared prerequisites.
+Start L1 alongside I2. A poor partition can stop a performance experiment
+without delaying the geometry work. Likewise, linear condensation can be
+qualified on the existing concentric fixtures before eccentric motion works.
+
+### Stage 7 shared contracts
+
+Keep the current path from `InstancedMesh` through `LogicalMeshView` to
+`Static2DNative`. Introduce an immutable geometry snapshot, consumed by both
+the logical view and the materialiser. Resolve material frames, boundary
+data and circuit normalisation against that snapshot. Feed the same element
+contributions either to ordinary global assembly or to subdomain assembly.
+Both routes return a full field in the existing order and units.
+
+```mermaid
+flowchart TD
+    T["Reference templates and welds"] --> G["Validated geometry"]
+    P["Pose and distortion"] --> G
+    G --> E["Element contributions"]
+    F["Materials and sources"] --> E
+    E --> A["Full assembly and solve"]
+    E --> B["Local elimination"]
+    B --> C["Interface solve"]
+    C --> D["Interior recovery"]
+    A --> R["Full field and residual"]
+    D --> R
+```
+
+| State | Reuse condition | Counterexample to test |
+| --- | --- | --- |
+| Reference templates and connectivity | Same reference mesh, instance graph, welds, local orientation and indexing | Change a seam or reflect an occurrence. |
+| Coordinates and frames | Same validated positions, frame policy and displacement parameters | Translate a magnet with a position-dependent direction. |
+| Interface and ordering | Same partition, constraint support, retained set and graph used for ordering | Slide through a stencil change, then change the ring discretisation. |
+| Local operators | Same actual matrix blocks in canonical order, including material state and boundary terms | Saturate one tooth or perturb one welded coordinate. |
+| Loads and solution | Same sources, normalisation, imposed values and solve state for the same operator | Reverse a coil or change the area of one parallel conductor. |
+
+The [template file](meshed-template-cache.md) remains a reference-mesh
+cache. Track geometry updates separately from graph changes in
+`AnalysisSession` and `FSolverAnalysisBackend`. A reused graph must still
+refresh imported coordinates and post-processing geometry. A successful
+edit invalidates older trials. A rejected edit leaves the last valid state
+intact. A previous field may only be used as a checked initial guess.
+
+### Stage 8 geometry
+
+Follow the [distortion design](instanced-mesh-distortion.md). First keep
+the magnetic solids rigid and move the air mesh. Prove a full-ring offset
+with no sliding element before introducing one. Reject a distorted circular
+air-gap element (AGE) interface. Check physical clearance, mesh quality and
+the room available to deform the air separately. Use full rings wherever
+the distortion breaks sector symmetry.
+
+### Stage 9 subdomain solves
+
+Follow the [condensation design](instanced-mesh-condensation.md). Begin
+with an exact linear two-subdomain check, then assemble the retained
+system with the existing coupling and constraint rules. Recover every
+interior unknown before computing residuals, accepting a trial or opening
+FPProc. Gate numerical reuse on operator equivalence and measure a hybrid
+that leaves saturating steel and moving air uncondensed.
+
+### Stage 10 combined acceptance
+
+Use three independent checks. First compare with the materialised and
+ordinary native solutions on identical distorted triangles. Then compare
+physical observables with a separately drawn full annulus. Finally compare
+end-to-end cost against the current solvers using the
+[benchmark protocol](instanced-mesh-benchmark.md#extension-benchmarks).
+Keep unsuccessful cases and unsupported combinations visible. A correct
+path may remain experimental if it has no measured advantage.
 
 ## Test matrix
 
@@ -573,7 +649,8 @@ number of mesh calls) are exact assertions and must not use numerical tolerances
 
 ## Pull-request sequence
 
-Keep reviews bounded by using this order:
+For Stages 7–10 use the [next work sequence](instanced-mesh-task-breakdown.md#next-work).
+Stages 0–6 followed this sequence.
 
 1. real Tangle dependency/backend integration and differential characterization;
 2. `MeshingRequest` compatibility migration;
@@ -596,14 +673,14 @@ with representation changes.
   reject conflicts rather than choosing one side.
 - **Instancing accidentally imposes symmetry:** independent DOFs are the default;
   only explicit periodic constraints identify or sign-link fields.
-- **Transform changes element orientation:** initially accept only
-  orientation-preserving transforms and verify signed area.
+- **Reversed elements** can invalidate the solve. Apply the H5 corner
+  permutation for declared reflections and check signed area after deformation.
 - **Physics metadata is confused with mesher region attributes:** retain provenance and
   resolve per-instance physics in prepared analysis, not in `SolverMesh`.
 - **AGE indices become stale after welding:** remap every ring, quadrature, and
   node-index reference through the same checked node map.
-- **Legacy APIs are destabilised:** adapt old meshing calls to `MeshingRequest` and
-  keep materialising at the solver boundary until Stage 5 is proven.
+- **Legacy API regressions** should be caught by keeping the materialised
+  compatibility route and tests alongside the compressed path.
 - **RNFoundry makes CI fragile:** pin only the external fixture generator; commit
   generated inputs/results and run normal tests without RNFoundry.
 - **A full-machine benchmark is too slow:** use hand-authored unit cases and a
@@ -612,8 +689,9 @@ with representation changes.
 
 ## Definition of feature completion
 
-The feature is complete—not merely prototyped—when Stage 5 passes: users can mesh
+Stage 5 established the original completion criterion. Users can mesh
 independent stator and rotor tiles once, assign per-instance electromagnetic
-metadata, couple them through AGE, solve without expanding stored topology, and
-obtain results equivalent to the conventional full mesh.  Stage 6 items are
-optimisations and extensions, not prerequisites for that definition.
+metadata, couple them through AGE, solve without expanding stored topology
+and obtain equivalent results on the qualified cases. Keep that baseline
+available throughout Stages 7–10. Each extension has its own exit checks in
+the [task breakdown](instanced-mesh-task-breakdown.md#next-work).
