@@ -50,3 +50,72 @@ invocation to 70 minutes and the job including provisioning to 90 minutes.
 It fails if peak resident memory reaches 5 GiB. GNU time measures the largest
 process RSS, not aggregate runner memory. The test log and resource file
 are retained for 14 days, including on failure.
+
+## Eccentric machine checks
+
+**Proposed extension for [J7, K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).**
+The existing jobs above qualify concentric machines. Keep their fixtures
+and tolerances unchanged. Add separate cases for [displaced geometry](instanced-mesh-distortion.md)
+and [recovered subdomain fields](instanced-mesh-condensation.md).
+
+| Check | Reference | Compare |
+| --- | --- | --- |
+| Geometry and state | Analytic positions and fresh session | Welds, markers, gap extrema, frame, ordering and invalidation counts |
+| Algebra on the same mesh | Ordinary materialised and native assembly | Reassembled blocks before elimination, recovered full residual, nodal A in the same gauge, element B and H |
+| Electrical outputs | Both public postprocessors on the recovered field | Original circuit IDs, current, voltage, signed linkage, energy and coenergy |
+| Independent physics | Separately drawn and meshed 360° geometry with explicit gap air | Coil integrals, common physical field samples, resultant force components and torque about a named point |
+
+Extend the [G5 comparison code](../cfemm/fsolver/test/NativeMatrixFieldEquivalence.cpp)
+using the original constrained equations at the same iterate. For the
+independent comparison generate the displaced boundaries from the physical
+specification without the candidate mesh warp or its AGE stencil. Follow
+the [fixture provenance](../mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md)
+practice. Record generator revisions, mesh sizes, units, probe frames and
+convergence under separate air and solid refinements. Compare physical
+observables across unrelated meshes. Do not pair their nodes by index.
+
+Start with zero displacement and signed offsets along two axes. Add
+static, dynamic and mixed sweeps, a rotor-fixed oval and a higher angular
+mode. Record offset relative to nominal gap and minimum remaining clearance.
+Include open circuit, reversed coil polarity, balanced load, saturation and
+one independently driven slot. Use both a winding with measurable linkage
+and a cancellation case. Reapply a pitch or period identity only when the
+distorted geometry and excitation preserve it.
+
+### Force and torque conventions
+
+Resolve unbalanced magnetic pull as $(F_x,F_y)$ in the stator frame.
+Compare weighted stress and, where applicable, AGE results with a refined
+independent air-contour stress integral and fixed-current virtual work.
+Vary contour location and refinement. Report the stress mask, smoothing
+and origin. A single contour on a coarse mesh is insufficient.
+
+For an origin $O$ and rotor centre $C$ in the same frame, translate moments
+using $T_O=T_C+[(C-O)\times F]_z$. Check forces by centred differences of
+coenergy with respect to independent translations at fixed orientation and
+currents. Check $T_C$ by rotating about a fixed $C$ with currents held
+constant. For a rigid rotor following an eccentric trajectory the total
+coenergy derivative along the motion includes the translation term,
+
+$$
+\frac{dW'}{d\alpha}=T_C+F\cdot\frac{dC}{d\alpha}.
+$$
+
+Use radians and consistent depth and length units. Halve perturbation
+steps and refine the mesh to establish a stable comparison. For a changing
+shape, isolate rigid virtual motions before applying this identity.
+
+### Acceptance and CI
+
+Use exact assertions for ownership, counts and expected invalidations.
+For field and integral comparisons declare absolute and relative limits
+and units per fixture before accepting a run. Use absolute floors for
+near-zero force components, cogging zeros and cancelling linkage. Retain
+the existing G5 limits for unchanged cases. Require independent refinement
+evidence for any new physical tolerance.
+
+Keep small analytic, rejection, reconstruction and cache tests in the PR
+suite. Run larger cases separately under the time and RSS limits above,
+splitting jobs where needed. Archive diagnostics even on failure. An
+unexpected fallback, a failed full residual or a silent geometry change
+fails qualification regardless of timing.

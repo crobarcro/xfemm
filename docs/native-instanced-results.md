@@ -2,7 +2,8 @@
 
 The C++ `AnalysisSession` can solve native compressed instanced meshes for
 planar magnetostatics, including supported isotropic linear and nonlinear
-materials, per-instance circuit and magnetisation overrides, functional
+materials, [linear anisotropic tensors](instanced-material-frames.md),
+per-instance circuit and magnetisation overrides, functional
 magnetisation, and sliding air-gap elements. Harmonic, axisymmetric,
 incremental and frozen-permeability analysis remain outside native scope.
 This does not change the scope of the conventional/materialized solvers.
@@ -40,7 +41,14 @@ to the native solver's existing matrix, preconditioner and working state.
 None of these expanded objects enter the session's topology cache. Do not
 use process RSS measured after opening FPProc as a native-solve-only peak.
 
-Native `.ans` export is not implemented and is rejected explicitly. This
-adapter is a C++ API and does not add native selection or post-processing
-to the MATLAB, Octave, or Python interfaces. Existing conventional and
-materialized result paths are unchanged.
+Native `.ans` export is rejected explicitly. The
+[MATLAB and Octave session](../mfemm/+xfemm/femmsession.m) and
+[Python session](../python/README.md) expose native solving and warm
+starts. A post-processing request or a result query that computes physical
+circuit linkage can open the expanded view. Account for this when comparing
+memory across interfaces.
+
+The proposed [subdomain solver](instanced-mesh-condensation.md) must
+recover the full field before using this adapter. The proposed
+[geometry updates](instanced-mesh-distortion.md) must supply the matching
+coordinates, frames and AGE positions for that same solve.
