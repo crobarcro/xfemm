@@ -1,3 +1,7 @@
+// These checks must also run in Release machine builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
 
@@ -163,6 +167,7 @@ bool testIndependentDomainsAndSweep()
     const std::size_t importedTopology = session.meshTopologyIdentity();
     const std::size_t materializations = session.materializationCount();
 
+    const auto before = session.prepared().identities;
     // Rotor-position sweep: changing the AGE angle reuses the topology and
     // does not re-materialise or re-import the solver mesh.
     for (double angle : {15.0, 30.0, 45.0}) {
@@ -174,7 +179,14 @@ bool testIndependentDomainsAndSweep()
     assert(solver->topologyImportCount() == 1);
     assert(session.meshTopologyIdentity() == importedTopology);
 
-    // A transform change re-materialises and re-imports. Rotate the whole ring
+    const auto after = session.prepared().identities;
+    assert(before.geometry == after.geometry);
+    assert(before.interfaceTopology == after.interfaceTopology);
+    assert(before.coupling != after.coupling);
+    assert(before.coefficients == after.coefficients);
+    assert(before.system != after.system);
+
+    // Regenerate angle-sorted ring data after moving the entire machine
     // so the declared seams stay coincident.
     const std::size_t instanceCount = session.instancedMesh()->instances.size();
     for (std::size_t i = 0; i < instanceCount; ++i) {
@@ -182,9 +194,25 @@ bool testIndependentDomainsAndSweep()
         moved.rotationDegrees += 5.0;
         session.setInstanceTransform(i, moved);
     }
-    session.solve();
+    const auto moved = session.solve().real.value().nodal;
     assert(session.materializationCount() == materializations + 1);
-    assert(solver->topologyImportCount() == 2);
+    assert(solver->orderingCount() == 1);
+    const auto &rotated = session.prepared().identities;
+    assert(rotated.geometry != after.geometry);
+    assert(rotated.frames != after.frames);
+    assert(rotated.layout == after.layout);
+    assert(rotated.load != after.load);
+    assert(rotated.interfaceData != after.interfaceData);
+    assert(rotated.coupling != after.coupling);
+
+    // Replay of the cached permutation must also map the updated ring data.
+    auto reference = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession cold(ModelDefinition(makeModel()), reference);
+    cold.setInstancedMesh(*session.instancedMesh());
+    cold.setAirGapAngle(cold.model().airGap("sliding-gap"), 45., 0.);
+    const auto expected = cold.solve().real.value().nodal;
+    assert(moved.x == expected.x && moved.y == expected.y);
+    assert(moved.magneticVectorPotential == expected.magneticVectorPotential);
     return true;
 }
 

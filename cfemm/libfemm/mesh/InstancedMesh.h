@@ -256,6 +256,27 @@ struct InstancedMesh {
  */
 constexpr double InstancedMeshWeldToleranceMetres = 1e-6;
 
+// Narrow keys for in-memory reuse. Keep the historical, broader fingerprints
+// below for persisted-template diagnostics and existing callers.
+struct MeshIdentities {
+    std::uint64_t reference = 0; // connectivity, markers, regions and ordered seams
+    std::uint64_t layout = 0;    // template selection, corner parity and welds
+    std::uint64_t geometry = 0;  // reference positions, placement and indexing
+    std::uint64_t orientation = 0;
+    std::uint64_t interfaceTopology = 0;
+    std::uint64_t interfaceData = 0;
+
+    bool sameOrdering(const MeshIdentities &other) const {
+        return reference == other.reference && layout == other.layout;
+    }
+};
+
+// Use the actual remapped constraints and rings. Angular sorting can change
+// after placement even when no declaration changed.
+MeshIdentities meshIdentities(const InstancedMesh &,
+                              const std::vector<SolverMesh::PeriodicConstraint> &,
+                              const std::vector<SolverMesh::AirGap> &);
+
 /**
  * Stable 64-bit identities for cache invalidation. They depend only on value
  * data (never pointers or addresses) and are identical across repeated runs.

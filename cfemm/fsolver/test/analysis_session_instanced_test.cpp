@@ -1,3 +1,7 @@
+// These checks must also run in Release machine builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
 
@@ -131,7 +135,7 @@ bool testIndependentPhysicsAndCaches()
     }
     assert(nonTrivial);
 
-    // A transform change re-materialises and re-imports topology. A rigid
+    // A transform change refreshes imported coordinates. A rigid
     // rotation also carries the constant magnetisation with it: the instance
     // rotation (90) is added before the explicit override delta (180).
     RigidTransform2D moved;
@@ -140,16 +144,36 @@ bool testIndependentPhysicsAndCaches()
     session.setInstanceTransform(1, moved);
     session.synchronize();
     assert(session.materializationCount() == 2);
-    assert(solver->topologyImportCount() == 2);
+    assert(solver->topologyImportCount() == 1);
     assert(session.prepared().labels[1].MagDir == 270.0);
+
+    assert(solver->coordinateRefreshCount() == 1);
+    const auto movedState = session.prepared().identities;
+    session.setInstanceTransform(1, moved);
+    session.synchronize();
+    assert(session.prepared().identities.geometry == movedState.geometry);
+    assert(solver->coordinateRefreshCount() == 1);
 
     // Circuit, material, and solve-parameter changes never touch topology.
     session.setCircuitCurrent(session.model().circuit("phase"), CComplex(2, 0));
+    session.synchronize();
+    const auto driven = session.prepared().identities;
+    assert(driven.load != movedState.load);
+    assert(driven.system == movedState.system);
+    assert(driven.geometry == movedState.geometry);
+    assert(driven.frames == movedState.frames);
     session.setMaterialProperty(session.model().material("copper"),
                                 MaterialProperty::Conductivity, 5.8);
     session.synchronize();
     assert(session.materializationCount() == 2);
-    assert(solver->topologyImportCount() == 2);
+    assert(solver->topologyImportCount() == 1);
+
+    const auto material = session.prepared().identities;
+    assert(driven.coefficients != material.coefficients);
+    assert(driven.system != material.system);
+    assert(driven.load != material.load);
+    assert(driven.layout == material.layout);
+    assert(driven.geometry == material.geometry);
 
     // Clearing instancing returns to the mesher path.
     session.clearInstancedMesh();

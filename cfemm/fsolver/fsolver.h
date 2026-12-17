@@ -49,6 +49,7 @@
 #include "mesh/SolverMesh.h"
 
 namespace femm {
+class FSolverAnalysisBackend;
 class LuaInstance;
 
 struct NativeStaticSolveReport {
@@ -170,6 +171,7 @@ public:
 
 private:
 
+    friend class femm::FSolverAnalysisBackend; // replay the protected import permutation
     virtual void CleanUp() override;
 
     /**
