@@ -577,14 +577,16 @@ and compare groups of three stator slots. Exact numerical equality across
 rotations failed even for unit-coefficient interiors. Budget for independent
 factors and sparse recovery until L7 demonstrates safe sharing.
 
-Next steps are I3 and I5. The placement checks already stage individual
-transform edits. I4 still needs explicit assembly groups and complete
-transaction semantics. The L1 ownership script is an offline experiment.
-Keep the independent classifier and scatter checks in L2 and L3.
+I3 provides a compressed coordinate snapshot and I5 validates ownership
+of volume elements by range. The [offline experiment](benchmarks/linear-tiles.md)
+uses both to compare individual tiles and stator triples with full sparse
+factorisation. It eliminates blocks **after** ordinary global assembly.
+The production milestones still require I4 group transactions, I6 element
+contributions, I7 diagnostics and the classifier and scatter checks in L2–L3.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
-`Static2DNative`. Introduce an immutable geometry snapshot, consumed by both
-the logical view and the materialiser. Resolve material frames, boundary
+`Static2DNative`. Extend the snapshot shared by the logical view and
+materialiser as new placement models become available. Resolve material frames, boundary
 data and circuit normalisation against that snapshot. Feed the same element
 contributions either to ordinary global assembly or to subdomain assembly.
 Both routes return a full field in the existing order and units.

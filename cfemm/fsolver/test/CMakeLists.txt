@@ -348,4 +348,13 @@ add_test(NAME instanced_partition_export
         --partition-input "${CMAKE_CURRENT_BINARY_DIR}/partition-sector.txt")
 set_tests_properties(instanced_partition_export PROPERTIES
     LABELS "magnetics;solver;instanced;benchmark" TIMEOUT 60)
+
+add_test(NAME instanced_linear_capture
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}"
+        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/linear-sector")
+set_tests_properties(instanced_linear_capture PROPERTIES
+    LABELS "magnetics;solver;instanced;benchmark" TIMEOUT 90
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "linear_experiment current_A=1.25 inner_deg=5.25 nodes=40329")
 # vi:expandtab:tabstop=4 shiftwidth=4:
