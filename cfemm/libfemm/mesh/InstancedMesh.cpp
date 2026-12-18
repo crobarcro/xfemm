@@ -1,5 +1,6 @@
 #include "InstancedMesh.h"
 #include "InstancedMeshDetail.h"
+#include "LogicalMeshView.h"
 
 #include <algorithm>
 #include <cmath>
@@ -839,38 +840,10 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
 MaterializationResult InstancedMesh::materialize() const
 {
     MaterializationResult result;
-    detail::WeldPlan plan;
-    if (!detail::buildWeldPlan(*this, plan, result.diagnostics))
+    CoordinateSnapshot coordinates;
+    if (!coordinates.build(*this, result.diagnostics))
         return result;
-
-    // Assign deterministic global node indices: first encounter wins.
-    const std::vector<std::size_t> &instanceBase = plan.instanceBase;
-    std::vector<MeshIndex> rootToGlobal(plan.totalNodes, InvalidMeshIndex);
-    result.provenance.nodeMap.resize(instances.size());
-    for (std::size_t i = 0; i < instances.size(); ++i) {
-        const auto &instance = instances[i];
-        const auto &localMesh = templates[instance.templateIndex].localMesh;
-        result.provenance.nodeMap[i].resize(localMesh.nodes.size(), InvalidMeshIndex);
-        for (MeshIndex n = 0; n < localMesh.nodes.size(); ++n) {
-            const std::size_t root = plan.root[instanceBase[i] + n];
-            if (rootToGlobal[root] == InvalidMeshIndex) {
-                if (result.mesh.nodes.size() >= InvalidMeshIndex) {
-                    addDiagnostic(result.diagnostics,
-                                  MaterializationDiagnosticCategory::IndexOverflow, i, n, 0,
-                                  "global node index overflow");
-                    return result;
-                }
-                const auto &node = localMesh.nodes[n];
-                double x = 0.0, y = 0.0;
-                instance.transform.applyPoint(node.x, node.y, x, y);
-                rootToGlobal[root] = result.mesh.nodes.size();
-                result.mesh.nodes.push_back({x, y, plan.pointMarker[root] ? plan.pointMarker[root] : node.boundaryMarker});
-                result.provenance.nodeProvenance.push_back(
-                    {instance.templateIndex, i, n});
-            }
-            result.provenance.nodeMap[i][n] = rootToGlobal[root];
-        }
-    }
+    coordinates.expand(result);
 
     // Materialise elements, rejecting degenerate or reversed triangles.
     result.provenance.elementMap.resize(instances.size());

@@ -613,6 +613,7 @@ bool testGeometryRefresh(bool native)
     session.setInstancedMesh(mesh);
     session.setNativeInstanced(native);
     const auto trial = session.solve();
+    const auto originalView = session.logicalView();
     const auto base = session.prepared().identities;
     auto moved = mesh.instances[0].transform;
     moved.translationXMetres = 2.;
@@ -654,6 +655,46 @@ bool testGeometryRefresh(bool native)
         REQUIRE(session.materializationCount() == 0);
     } else {
         REQUIRE(backend->topologyImportCount() == 1);
+    }
+
+    const auto checkCoordinates = [&](const TrialSolution &solution) {
+        FPProc post;
+        if (native)
+            REQUIRE(post.OpenNativeDocument(session.model().problem(), *backend));
+        else
+            REQUIRE(post.OpenDocument(session.model().problem(), backend->solvedSolver(),
+                                      backend->solvedSystem()));
+        const auto &field = solution.real.value().nodal;
+        REQUIRE(post.meshnode.size() == field.x.size());
+        const auto scale = post.LengthConv[post.LengthUnits];
+        for (std::size_t i = 0; i < field.x.size(); ++i) {
+            REQUIRE(std::abs(post.meshnode[i].x * scale - field.x[i]) < 1.e-12);
+            REQUIRE(std::abs(post.meshnode[i].y * scale - field.y[i]) < 1.e-12);
+        }
+        return true;
+    };
+    REQUIRE(checkCoordinates(result));
+    const auto movedView = session.logicalView();
+    session.setInstanceTransform(0, {});
+    const auto reset = session.solve();
+    REQUIRE(session.prepared().identities.geometry == base.geometry);
+    REQUIRE(xfemm_test::compareNodalSolutions(trial, reset).passed);
+    REQUIRE(checkCoordinates(reset));
+    if (native) {
+        for (const auto &v : {originalView, movedView, session.logicalView()}) {
+            const auto &coordinates = v->coordinates();
+            std::vector<double> x, y;
+            coordinates.allNodeCoordinates(x, y);
+            const auto expectedMesh = v == movedView ? mesh.materialize()
+                                                     : makePeriodicSquare(false).materialize();
+            REQUIRE(expectedMesh.succeeded());
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                double a, b;
+                coordinates.nodeCoordinates(i, a, b);
+                REQUIRE(a == x[i] && b == y[i]);
+                REQUIRE(a == expectedMesh.mesh.nodes[i].x && b == expectedMesh.mesh.nodes[i].y);
+            }
+        }
     }
 
     // Change area at fixed connectivity. A fresh import must see the same
