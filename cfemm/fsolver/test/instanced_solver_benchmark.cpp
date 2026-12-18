@@ -23,6 +23,8 @@
 #include "TiledModelJson.h"
 #include "TiledModelMesher.h"
 #include "mesh/LogicalMeshView.h"
+#include "mesh/ElementPartition.h"
+#include "linsolve/LinearSystemBackend.h"
 
 #include <sys/resource.h>
 
@@ -50,6 +52,7 @@ struct Options {
     std::string method = "all";
     std::string tiled;
     std::string partitionInput;
+    std::string linearExperiment;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -274,6 +277,89 @@ void writePartitionInput(const std::string &path, const AnalysisSession &session
     out.close();
 }
 
+// Test-only capture of the full constrained equations, before any elimination.
+// Keep the independent native field and solver numbering for recovery checks.
+void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
+                            FSolverAnalysisBackend &backend, const femm::tiled::TiledModel &model)
+{
+    using Partition = femm::mesh::ElementPartition;
+    const auto snapshot = session.logicalView();
+    const auto &view = *snapshot;
+    const auto rotors = model.tiles.at(0).repeat.count;
+    if ((rotors != 1 && rotors != 6) || view.instanceCount() != 7 * rotors ||
+        model.circuitProps.size() != 3)
+        throw std::runtime_error("linear experiment requires the radial machine sector or ring");
+    writePartitionInput(prefix + ".mesh", session, model);
+
+    std::vector<std::size_t> tiles, triples;
+    for (std::size_t i = 0; i < view.instanceCount(); ++i) {
+        tiles.push_back(i);
+        triples.push_back(i < rotors ? i : rotors + (i - rotors) / 3);
+    }
+    std::ofstream ownership;
+    ownership.exceptions(std::ios::failbit | std::ios::badbit);
+    ownership.open(prefix + ".owners");
+    for (const auto &owners : {tiles, triples}) {
+        const auto partition = Partition::byInstance(view, owners);
+        ownership << partition.ranges().size() << '\n';
+        for (const auto &range : partition.ranges())
+            ownership << range.first << ' ' << range.end << ' ' << range.owner << '\n';
+    }
+    ownership.close();
+
+    // Retain the fixture's constant permeabilities, magnetisation, winding,
+    // point conditions, AGE and closures. Only remove the B-H curve.
+    session.setMaterialProperty(session.model().material("1117 Steel"),
+                                femm::MaterialProperty::BHCurve, femm::BHCurve{});
+    backend.setStaticAssemblyCapture(true);
+    std::size_t bandwidth;
+    const auto ordering = view.templateOrdering(bandwidth);
+    std::vector<double> x, y;
+    view.allNodeCoordinates(x, y);
+    struct Step {
+        const char *suffix;
+        double current;
+        double innerDegrees;
+    };
+    for (const Step &step : {Step{".zero", 0., 0.}, Step{".loaded", 1.25, 0.},
+                             Step{".moved", 1.25, 5.25}}) {
+        const double current = step.current;
+        if (step.innerDegrees != 0.)
+            session.setAirGapAngle(session.model().airGap(airGapBoundaryName(model)),
+                                   step.innerDegrees, 0.);
+        else
+            for (std::size_t i = 0; i < 3; ++i)
+                session.setCircuitCurrent(femm::CircuitId{i}, CComplex(i == 0 ? current : -.5 * current));
+        const auto start = Clock::now();
+        const auto trial = session.solve();
+        const double seconds = elapsed(start);
+        const auto &system = backend.staticAssemblySnapshot();
+        const auto &solution = backend.solvedSystem().solution();
+        const auto &field = trial.real.value().nodal;
+        if (session.logicalView() != snapshot || system.capturedIterations != 1 || system.rhs.size() != view.nodeCount() ||
+            session.materializationCount() || backend.topologyImportCount() ||
+            backend.nativeOrderingBuildCount() != 1)
+            throw std::runtime_error("expected one native linear assembly per drive");
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(prefix + step.suffix);
+        out << std::setprecision(17) << system.dimension << ' ' << system.upperTriangle.size() << '\n';
+        for (std::size_t i = 0; i < view.nodeCount(); ++i) {
+            const auto j = ordering.at(i);
+            if (field.x.at(j) != x[i] || field.y.at(j) != y[i])
+                throw std::runtime_error("solver permutation mismatch");
+            out << j << ' ' << system.rhs[j] << ' ' << solution[j] << ' '
+                << field.magneticVectorPotential[j] << '\n';
+        }
+        for (const auto &entry : system.upperTriangle)
+            out << entry.row << ' ' << entry.column << ' ' << entry.value << '\n';
+        out.close();
+        std::cout << "linear_experiment current_A=" << current << " inner_deg=" << step.innerDegrees
+                  << " nodes=" << view.nodeCount()
+                  << " native_s=" << seconds << " stored_bytes=" << view.storedByteCount() << '\n';
+    }
+}
+
 Report runTiled(const Options &options, const std::string &method)
 {
     std::ifstream input(options.tiled);
@@ -369,6 +455,10 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
+    if (!options.linearExperiment.empty()) {
+        exportLinearExperiment(options.linearExperiment, session, *solver, model);
+        return report;
+    }
     if (!options.partitionInput.empty()) {
         if (session.materializationCount() || solver->topologyImportCount() || solver->nativeSolveCount())
             throw std::runtime_error("partition export must use an unsolved logical view");
@@ -465,7 +555,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -487,6 +577,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--linear-experiment")
+            options.linearExperiment = next("--linear-experiment");
         else if (argument == "--partition-input")
             options.partitionInput = next("--partition-input");
         else if (argument == "--details")
@@ -549,6 +641,13 @@ int main(int argc, char **argv)
     }
 
     try {
+        if (!options.linearExperiment.empty()) {
+            if (options.method != "native" || !options.templateOrdering || options.repeats != 1 ||
+                !options.partitionInput.empty() || options.setAngle)
+                throw std::runtime_error("--linear-experiment requires native template ordering at base position");
+            runTiled(options, options.method);
+            return 0;
+        }
         if (!options.partitionInput.empty()) {
             if (options.method != "native" || options.setAngle || options.repeats != 1)
                 throw std::runtime_error("--partition-input requires --method native and base position");
