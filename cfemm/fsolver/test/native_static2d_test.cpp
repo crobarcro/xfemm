@@ -525,6 +525,64 @@ InstancedMesh makePeriodicSquare(bool antiperiodic)
     return instanced;
 }
 
+bool retainedMatches(const FSolverAnalysisBackend &backend)
+{
+    const auto &report = backend.nativeSolveReport().first;
+    const auto &result = report.retained;
+    const auto &x = backend.solvedSystem().solution();
+    REQUIRE(result.fullRows.size() == report.retainedDofs && report.retainedDofs);
+    REQUIRE(result.values.size() == report.retainedDofs && result.residual < 1.e-5);
+    REQUIRE(result.upperEntries && x.size() >= report.retainedDofs);
+    for (std::size_t i = 0; i < result.values.size(); ++i) {
+        const double ref = x[result.fullRows[i]];
+        REQUIRE(std::abs(result.values[i] - ref) <= 1.e-7 * (1. + std::abs(ref)));
+    }
+    return true;
+}
+
+// An open 180 degree sector with a signed cut. Each group of three
+// wedges has private outer nodes. A source on just one side breaks symmetry.
+bool testRetainedSector()
+{
+    for (bool anti : {false, true}) {
+        auto sector = makeRing(12);
+        sector.instances.resize(6);
+        sector.instances.back().seamConnections.clear();
+        sector.periodicClosures.push_back({5, 1, 0, 0});
+        if (anti)
+            sector.periodicClosures[0].periodicity = SolverMesh::Periodicity::Antiperiodic;
+        sector.templates[0].localMesh.nodes[2].boundaryMarker = 2;
+        auto source = sector.templates[0];
+        source.localMesh.nodes[1].boundaryMarker = 3;
+        sector.templates.push_back(source);
+        sector.instances[0].templateIndex = 1;
+        auto model = makeProblem();
+        auto point = std::make_unique<CMPointProp>();
+        point->PointName = "cut";
+        point->J = .7;
+        model->nodeproplist.push_back(std::move(point));
+        model->Precision = 1.e-12;
+        auto backend = std::make_shared<FSolverAnalysisBackend>();
+        backend->setTemplateOrdering(true);
+        AnalysisSession session(ModelDefinition(std::move(model)), backend);
+        session.setInstancedMesh(sector);
+        session.setNativeInstanced(true);
+        session.prepareMesh();
+        auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+            *session.logicalView(), {4, 4, 4, 8, 8, 8}));
+        backend->setNativeAssemblyPartition(plan, {}, true);
+        session.solve();
+        REQUIRE(retainedMatches(*backend));
+        const auto &report = backend->nativeSolveReport().first;
+        REQUIRE(report.iiEntries && report.ibEntries && report.retainedDofs == 10);
+        REQUIRE(backend->solvedSystem().dimension() == 14);
+        backend->setNativeAssemblyPartition(nullptr);
+        session.solve();
+        REQUIRE(backend->nativeSolveReport().first.retained.values.empty());
+    }
+    return true;
+}
+
 // Compare against independent materialised assembly under both signed
 // constraints. Include a mixed edge term, a point current and a fixed value
 // so omitted or double-scattered loads cannot hide behind a zero solution.
@@ -566,7 +624,7 @@ bool testElementContributions(bool partitioned)
                     candidate.prepareMesh();
                     compressed->setNativeAssemblyPartition(std::make_shared<ElementPartition>(
                         *candidate.logicalView(), std::vector<ElementPartition::Range>{
-                            {0, 1, 42}, {1, 2, ElementPartition::Global}}));
+                            {0, 1, 42}, {1, 2, ElementPartition::Global}}), {}, true);
                 }
                 const auto comparison = xfemm_test::compareMatrixFieldSessions(
                     oracle, *flat, candidate, *compressed);
@@ -581,6 +639,8 @@ bool testElementContributions(bool partitioned)
                 REQUIRE(report.globalElements == (partitioned ? 1u : 0u));
                 REQUIRE(!report.iiEntries && !report.ibEntries);
                 REQUIRE(report.bbEntries == (partitioned ? 6u : 0u));
+                if (partitioned)
+                    REQUIRE(retainedMatches(*compressed));
                 REQUIRE(candidate.materializationCount() == 0);
             }
         }
@@ -618,7 +678,7 @@ bool testWeldedBlockLoad()
     local.prepareMesh();
     auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
         *local.logicalView(), {3, 3, ElementPartition::Global, 7, 7, 7}));
-    backend->setNativeAssemblyPartition(plan);
+    backend->setNativeAssemblyPartition(plan, {}, true);
     const auto comparison = xfemm_test::compareMatrixFieldSessions(oracle, *flat, local, *backend);
     if (!comparison.passed)
         std::cerr << comparison.message << '\n';
@@ -627,6 +687,7 @@ bool testWeldedBlockLoad()
     REQUIRE(std::abs(std::accumulate(rhs.begin(), rhs.end(), 0.) - .03) < 1.e-14);
     const auto &report = backend->nativeSolveReport().first;
     REQUIRE(report.domains == 2 && report.retainedDofs == 9);
+    REQUIRE(retainedMatches(*backend));
     REQUIRE(report.localElements == 10 && report.globalElements == 2);
     REQUIRE(report.iiEntries && report.ibEntries && report.bbEntries);
     REQUIRE(local.materializationCount() == 0);
@@ -1095,6 +1156,7 @@ int main()
         {"I6-element-contributions", [] { return testElementContributions(false); }},
         {"L3-mixed-blocks", [] { return testElementContributions(true); }},
         {"L3-welded-load", testWeldedBlockLoad},
+        {"L5-signed-sector", testRetainedSector},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
         {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},
         {"H2-with-H1", [] { return compareOptimizedAssembly(true, true); }},

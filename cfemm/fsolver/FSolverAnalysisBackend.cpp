@@ -501,9 +501,15 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     // Set this after create(), which resets PETSc's stored precision.
     if (m_nativeMultigrid)
         system->set_precision(std::min(m_solver->Precision, 1e-11));
+    std::unique_ptr<LinearSystemBackend<double>> retained;
+    if (m_solveRetained) {
+        retained = create_backend<double>(kind);
+        if (!retained || (m_nativeMultigrid && !retained->enableReusableMultigrid()))
+            throw std::runtime_error("requested retained backend unavailable");
+    }
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
-                                 m_batchVolume, m_partition.get(), m_observeBlock) != 1)
+                                 m_batchVolume, m_partition.get(), m_observeBlock, retained.get()) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

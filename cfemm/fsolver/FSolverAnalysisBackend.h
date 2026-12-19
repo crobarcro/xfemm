@@ -96,11 +96,13 @@ public:
     void setNativeVolumeBatching(bool enabled) { m_batchVolume = enabled; }
 
     /** Diagnostic only. Assemble linear volume blocks and scatter them
-     * into the ordinary full system. A null plan restores direct insertion. */
+     * into the ordinary full system. Optionally solve the retained equations
+     * alongside it. A null plan restores direct insertion. */
     void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan,
-                                    NativeBlockObserver observe = {}) {
-        if (observe && !plan)
-            throw std::invalid_argument("local block observer requires a partition");
+                                    NativeBlockObserver observe = {}, bool solveRetained = false) {
+        if ((observe || solveRetained) && !plan)
+            throw std::invalid_argument("local diagnostics require a partition");
+        m_solveRetained = solveRetained;
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
     }
@@ -156,6 +158,7 @@ private:
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
     std::shared_ptr<const mesh::ElementPartition> m_partition;
     NativeBlockObserver m_observeBlock;
+    bool m_solveRetained = false;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

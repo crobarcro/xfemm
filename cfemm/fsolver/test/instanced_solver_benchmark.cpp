@@ -16,6 +16,7 @@
 */
 
 #include "AnalysisSession.h"
+#include "femmconstants.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeMatrixFieldEquivalence.h"
 #include "NativeLocalSchur.h"
@@ -51,14 +52,16 @@ using femm::FSolverAnalysisBackend;
 using femm::ModelDefinition;
 using femm::TrialSolution;
 
+enum class Verification { None, Local, Schur, Retained };
+
 struct Options {
     std::string method = "all";
     std::string tiled;
     std::string partitionInput;
     std::string linearExperiment;
     bool sweep = false;
-    bool verifyLocal = false;
-    bool verifySchur = false;
+    Verification verify = Verification::None;
+    bool tightPrecision = false;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -354,7 +357,8 @@ struct SchurChecks {
 void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backend,
                          const TrialSolution &control, const std::vector<std::size_t> &tiles,
                          const std::vector<std::size_t> &triples, double angle, double current,
-                         const std::vector<std::size_t> &ordering, bool verifySchur)
+                         const std::vector<std::size_t> &ordering, Verification verify,
+                         const std::string &drive)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto view = session.logicalView();
@@ -367,12 +371,13 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
     for (bool grouped : {true, false}) {
         SchurChecks checks;
         femm::NativeBlockObserver observe;
-        if (verifySchur)
+        if (verify == Verification::Schur)
             observe = [&](std::size_t domain, const femm::NativeLocalBlock &block) {
                 checks.verify(domain, block, ordering, field);
             };
         backend.setNativeAssemblyPartition(std::make_shared<Partition>(
-            Partition::byInstance(*view, grouped ? triples : tiles)), std::move(observe));
+            Partition::byInstance(*view, grouped ? triples : tiles)), std::move(observe),
+            verify == Verification::Retained);
         struct ResetPartition {
             FSolverAnalysisBackend &backend;
             ~ResetPartition() { backend.setNativeAssemblyPartition(nullptr); }
@@ -403,7 +408,36 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                   << " bb=" << report.bbEntries << " max_K=" << matrix.maximumMatrixDifference
                   << " max_rhs=" << matrix.maximumRhsDifference << " max_A=" << potential.maxAbsoluteError
                   << " residual=" << matrix.nativeRelativeResidual << std::endl;
-        if (verifySchur) {
+        if (verify == Verification::Retained) {
+            const auto &z = report.retained;
+            if (z.fullRows.size() != retained || z.values.size() != retained || !z.upperEntries)
+                throw std::runtime_error("incomplete retained solve");
+            const auto &referenceA = control.real.value().nodal.magneticVectorPotential;
+            double error = 0., scale = 0.;
+            for (std::size_t i = 0; i < retained; ++i) {
+                const double value = referenceA.at(z.fullRows[i]);
+                scale = std::max(scale, std::abs(value));
+                error = std::max(error, std::abs(value - z.values[i] * (PI * 4.e-05)));
+            }
+            const xfemm_test::EquivalenceOptions limits;
+            const double allowed = limits.absoluteTolerance + limits.relativeTolerance * scale;
+            if (error > allowed) {
+                std::ostringstream diagnostic;
+                diagnostic << "retained field differs from direct native solve: max_A=" << error
+                           << " allowed=" << allowed << " residual=" << z.residual
+                           << " iterations=" << z.iterations;
+                throw std::runtime_error(diagnostic.str());
+            }
+            std::cout << "retained_check nodes=" << view->nodeCount()
+                      << " drive=" << drive << " current_A=" << current << " inner_deg=" << angle
+                      << " partition=" << (grouped ? "triples" : "tiles")
+                      << " domains=" << report.domains << " retained=" << retained
+                      << " upper_nnz=" << z.upperEntries << " iterations=" << z.iterations
+                      << " schur_s=" << z.schurSeconds << " assembly_s=" << z.assemblySeconds
+                      << " solve_s=" << z.solveSeconds
+                      << " residual=" << z.residual << " max_A=" << error << std::endl;
+        }
+        if (verify == Verification::Schur) {
             if (checks.domains != report.domains)
                 throw std::runtime_error("incomplete local Schur verification");
             std::cout << "schur_check nodes=" << view->nodeCount()
@@ -422,14 +456,17 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
 // Keep the independent native field and solver numbering for recovery checks.
 void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
                             FSolverAnalysisBackend &backend, const femm::tiled::TiledModel &model,
-                            bool sweep, bool verifyLocal, bool verifySchur)
+                            bool sweep, Verification verify)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto snapshot = session.logicalView();
     const auto &view = *snapshot;
     const auto rotors = model.tiles.at(0).repeat.count;
+    const bool independent = verify == Verification::Retained && rotors == 6;
+    if (independent && !view.periodicConstraints().empty())
+        throw std::runtime_error("independent ring drive requires a closed ring");
     if ((rotors != 1 && rotors != 6) || view.instanceCount() != 7 * rotors ||
-        model.circuitProps.size() != 3)
+        model.circuitProps.size() != (independent ? 4u : 3u))
         throw std::runtime_error("linear experiment requires the radial machine sector or ring");
     writePartitionInput(prefix + ".mesh", session, model);
 
@@ -476,6 +513,9 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
     } else {
         steps = {{".zero", 0., 0.}, {".loaded", 1.25, 0.}, {".moved", 1.25, 5.25}};
     }
+    if (independent)
+        steps.push_back({".reversed", 1.25, 5.25});
+    std::vector<double> movedA;
     std::size_t point = 0;
     for (const Step &step : steps) {
         const double current = step.current;
@@ -485,6 +525,9 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
         else
             for (std::size_t i = 0; i < 3; ++i)
                 session.setCircuitCurrent(femm::CircuitId{i}, CComplex(i == 0 ? current : -.5 * current));
+        if (independent)
+            session.setCircuitCurrent(session.model().circuit("local_slot0"),
+                                      step.suffix == ".reversed" ? -current : current);
         const auto start = Clock::now();
         const auto trial = session.solve();
         const double seconds = elapsed(start);
@@ -514,9 +557,19 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
         std::cout << "linear_experiment current_A=" << current << " inner_deg=" << step.innerDegrees
                   << " nodes=" << view.nodeCount()
                   << " native_s=" << seconds << " stored_bytes=" << view.storedByteCount() << '\n';
-        if (verifyLocal)
+        if (independent && step.suffix == ".moved")
+            movedA = field.magneticVectorPotential;
+        if (independent && step.suffix == ".reversed") {
+            double change = 0.;
+            for (std::size_t i = 0; i < view.nodeCount(); ++i)
+                change = std::max(change, std::abs(movedA.at(i) - field.magneticVectorPotential[i]));
+            if (change < 1.e-7)
+                throw std::runtime_error("independent winding has no measurable effect");
+            std::cout << "slot_reversal max_delta_A=" << change << std::endl;
+        }
+        if (verify != Verification::None)
             verifyLocalAssembly(session, backend, trial, tiles, triples, step.innerDegrees, current,
-                                ordering, verifySchur);
+                                ordering, verify, step.suffix.substr(1));
     }
 }
 
@@ -556,6 +609,32 @@ Report runTiled(const Options &options, const std::string &method)
             if (override.magDir.size() > count)
                 override.magDir.resize(count);
         }
+    }
+
+    // As in G5.7, tighten the opposing iterative solves when comparing
+    // different orderings. Leave the acceptance tolerances unchanged.
+    if (options.tightPrecision)
+        model.precision = std::min(model.precision, 1.e-12);
+
+    // G5.7 independent winding. Keep both sides of slot 0 on their own
+    // series circuit, leaving every other slot on its original phase.
+    if (options.verify == Verification::Retained && model.tiles.at(0).repeat.count == 6) {
+        auto local = std::make_unique<femm::CMCircuit>();
+        local->CircName = "local_slot0";
+        local->CircType = 1;
+        local->Amps = 0.;
+        unsigned sides = 0;
+        for (auto &entry : model.overrides) {
+            if (entry.tile != "stator" || (entry.label != "coil1" && entry.label != "coil2"))
+                continue;
+            if (entry.circuit.at(0) != 0 || entry.circuit.at(6) != 0)
+                throw std::runtime_error("unexpected reference phase for slot 0");
+            entry.circuit[0] = static_cast<int>(model.circuitProps.size());
+            ++sides;
+        }
+        if (sides != 2)
+            throw std::runtime_error("missing independent winding sides");
+        model.circuitProps.push_back(std::move(local));
     }
 
     const femm::tiled::TiledValidationResult validation = femm::tiled::validateTiledModel(model);
@@ -617,7 +696,7 @@ Report runTiled(const Options &options, const std::string &method)
 
     if (!options.linearExperiment.empty()) {
         exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep,
-                               options.verifyLocal, options.verifySchur);
+                               options.verify);
         return report;
     }
     if (!options.partitionInput.empty()) {
@@ -715,7 +794,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained [--tight-precision]] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -737,11 +816,17 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
-        else if (argument == "--verify-schur")
-            options.verifySchur = options.verifyLocal = true;
-        else if (argument == "--verify-local")
-            options.verifyLocal = true;
-        else if (argument == "--linear-experiment" || argument == "--linear-sweep") {
+        else if (argument == "--tight-precision")
+            options.tightPrecision = true;
+        else if (argument == "--verify-schur" || argument == "--verify-local" ||
+                 argument == "--verify-retained") {
+            if (options.verify != Verification::None) {
+                std::cerr << "Select one linear verification mode\n";
+                return 2;
+            }
+            options.verify = argument == "--verify-schur" ? Verification::Schur :
+                             argument == "--verify-local" ? Verification::Local : Verification::Retained;
+        } else if (argument == "--linear-experiment" || argument == "--linear-sweep") {
             if (!options.linearExperiment.empty() || i + 1 >= argc || !*argv[i + 1]) {
                 std::cerr << "Specify one linear experiment with a file prefix\n";
                 return 2;
@@ -786,8 +871,12 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (options.verifyLocal && (options.sweep || options.linearExperiment.empty())) {
-        std::cerr << "--verify-local or --verify-schur requires --linear-experiment\n";
+    if (options.tightPrecision && options.verify != Verification::Retained) {
+        std::cerr << "--tight-precision requires --verify-retained\n";
+        return 2;
+    }
+    if (options.verify != Verification::None && (options.sweep || options.linearExperiment.empty())) {
+        std::cerr << "Linear verification requires --linear-experiment\n";
         return 2;
     }
     if (options.batchVolume && options.stiffnessCache.empty())

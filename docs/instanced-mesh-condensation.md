@@ -207,8 +207,61 @@ The [analytical tests](../cfemm/fsolver/test/native_local_schur_test.cpp)
 precede the [sector and full-ring checks](benchmarks/native-schur.md).
 The diagnostic compares local reactions and private equations, discards
 the factor and S, then scatters the original rows for the ordinary solve.
-A reduced global solve and publication of a recovered field remain L5
-and L6 respectively. No factor or load is shared across domains or steps.
+L5 uses the same local calculation in a separate diagnostic. No factor
+or load is shared across domains or steps.
+
+### L5 retained solve
+
+With a linear assembly partition, the opt-in C++ call
+`setNativeAssemblyPartition(plan, {}, true)` requests a second system on
+the same backend. The public trial, `solvedSystem()`, warm seed and
+postprocessor still use the ordinary full solve. Only the solve report
+contains the retained values. See [results and reproduction](benchmarks/native-retained.md).
+
+[NativeRetainedSystem](../cfemm/fsolver/NativeRetainedSystem.cpp) sorts
+the unique retained rows in full solver order and builds a reverse map.
+The L3 classifier supplies the logical set. Apply the ordinary permutation
+to each trace node before mapping to compact indices. Keep both ends of
+signed pairs, with one row per welded node. A contribution addressing a
+private node through a global operation is an error.
+
+1. Insert the actual AGE weights at the current angle and each explicitly
+   global triangle directly into the retained system. Use the same
+   contributions as the ordinary native assembly. Distribute the remaining
+   triangles to the L3 blocks, condense each once and add the packed upper
+   triangle and load on its own trace. Release its factor before the next
+   domain. The diagnostic assembles independently of full matrix snapshots.
+2. Add each canonical point current once. Collect prescribed values from
+   points and sides, coalescing repeated endpoints and rejecting conflicting
+   prescriptions. Shift the free load through the backend's `set_value`.
+   Use the exact equation $z_r=v$ on each prescribed row. This normalises
+   the row even if a component with a single retained anchor has zero Schur
+   stiffness. No free equation receives a diagonal shift.
+3. Apply periodic and antiperiodic constraints in native order through the
+   existing backend. Before insertion, reserve the union of the two
+   endpoints' neighbours in that order. PETSc AIJ gets per-row counts for
+   both triangles and explicit structural zeros at future couplings.
+   Without those zeros the first final assembly can discard spare capacity
+   and subsequent signed operations repeatedly grow the matrix. Legacy
+   uses a zero bandwidth hint so constraints search all retained columns.
+4. Solve cold and recompute the true residual from the constrained upper
+   triangle and load. Reject nonconvergence, non-finite results and a
+   relative residual above 1e-5. The diagnostic requires at least one
+   retained row. A null plan restores direct insertion.
+
+The [analytical tests](../cfemm/fsolver/test/native_retained_system_test.cpp)
+include noncontiguous rows, a shared trace, two signed endpoints with a
+direct coupling, a prescribed load shift and a sole anchor. The
+[native tests](../cfemm/fsolver/test/native_static2d_test.cpp) also check
+global elements, a welded point load and a sector with private nodes under
+both signs. The tiled mesher now carries boundary format 7 into the
+antiperiodic AGE coupling. Previously the seam sign was copied while the
+coupling kept its periodic default, so the endpoint validation rejected
+a matching antiperiodic sector.
+
+L6 must retain or rebuild the private factors and coupling rows, recover
+the interior in the existing ordering and check the full equations before
+a retained solve can supply a published field.
 
 ## Integration with xfemm
 
