@@ -25,6 +25,10 @@ public:
     ~FSolverAnalysisBackend() override;
     void setGeometryPending(bool pending) override { m_geometryPending = pending; }
     void invalidateResult() override;
+    PreparationWork preparationWork() const override {
+        return {m_orderings + m_nativeOrderingBuilds, m_topologyImports,
+                m_coordinateRefreshes, m_orderingSeconds};
+    }
 
     void synchronize(const ModelDefinition &, const SolveParameters &,
                      const PreparedAnalysis &, std::shared_ptr<const mesh::SolverMesh>,

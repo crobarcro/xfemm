@@ -181,6 +181,9 @@ bool testIndependentDomainsAndSweep()
     assert(solver->topologyImportCount() == 1);
     assert(session.meshTopologyIdentity() == importedTopology);
 
+    const auto angle = session.diagnostics().sync;
+    assert(angle.coupling && !angle.geometry && !angle.interfaceTopology);
+    assert(angle.system && angle.load && !angle.work.orderings);
     const auto after = session.prepared().identities;
     assert(before.geometry == after.geometry);
     assert(before.interfaceTopology == after.interfaceTopology);
@@ -239,13 +242,34 @@ void testGroup(bool native)
     rejects<std::invalid_argument>([&] { session.assemblyGroup({1, 1}); });
     rejects<std::out_of_range>([&] { session.assemblyGroup({10}); });
 
+    using Path = AnalysisDiagnostics::Path;
+    using Placement = AnalysisDiagnostics::Placement;
     const auto initial = session.solve();
+    const auto first = session.diagnostics(true);
+    assert(first.lastSolve == (native ? Path::Native : Path::Materialized));
+    assert(first.sync.path == first.lastSolve && first.solves == 1);
+    assert(first.sync.reference && first.sync.layout && first.sync.geometry);
+    assert(first.sync.work.orderings == 1 && first.sync.work.imports == (native ? 0u : 1u));
+    assert(first.sync.work.orderingSeconds >= 0. && first.sync.seconds >= 0. && first.solveSeconds >= 0.);
+    assert(first.storedBytes && first.expandedBytes);
+    if (native) {
+        assert(first.storedBytes == session.logicalView()->storedByteCount());
+        assert(!session.diagnostics().expandedBytes && !first.materializations);
+    } else {
+        assert(first.storedBytes == first.expandedBytes && !first.views);
+    }
     const auto ids = session.prepared().identities;
     const auto pose = RigidTransform2D::rotationAbout(0., 0., 5.25);
     session.setGroupTransform(rotor, pose);
     assert(!backend->hasNativeSessionResult());
     rejects<std::invalid_argument>([&] { session.acceptSolution(initial); });
     const auto moved = session.solve();
+    const auto changed = session.diagnostics();
+    assert(changed.placement == Placement::Committed && changed.validationSeconds >= 0.);
+    assert(changed.sync.geometry && changed.sync.frames && changed.sync.coupling);
+    assert(!changed.sync.layout && !changed.sync.reference && !changed.sync.coefficients);
+    assert(changed.sync.system && changed.sync.load && !changed.sync.work.orderings);
+    assert(changed.solves == 2 && changed.lastSolve == first.lastSolve);
     assert(moved.modelRevision == initial.modelRevision + 1);
     assert(session.prepared().identities.geometry != ids.geometry);
     assert(session.prepared().identities.layout == ids.layout);
@@ -256,7 +280,17 @@ void testGroup(bool native)
     const auto view = session.logicalView();
     const auto builds = session.viewGenerationCount() + session.materializationCount();
     session.setGroupTransform(rotor, pose); // no-op
+    session.synchronize();
+    const auto reused = session.diagnostics();
+    assert(reused.placement == Placement::Unchanged && reused.validationSeconds == 0.);
+    assert(reused.sync.requested == Dirty::None && !reused.sync.system && !reused.sync.load);
+    assert(!reused.sync.work.orderings && !reused.sync.work.imports && !reused.sync.work.coordinateRefreshes);
     rejects<std::runtime_error>([&] { session.setGroupTransform(partial, {}); });
+    const auto failed = session.diagnostics();
+    assert(failed.placement == Placement::Rejected && failed.validationSeconds >= 0.);
+    assert(failed.storedBytes == reused.storedBytes && failed.lastSolve == first.lastSolve);
+    assert(failed.solves == 2 && failed.solveSeconds == changed.solveSeconds);
+    assert(failed.sync.seconds == reused.sync.seconds && failed.views == reused.views);
     rejects<std::invalid_argument>([&] { session.setGroupTransform(rotor, {0., .001}); });
     rejects<std::invalid_argument>([&] {
         session.setGroupTransform(rotor, {std::numeric_limits<double>::infinity()});
@@ -290,6 +324,12 @@ void testGroup(bool native)
     assert(reset.modelRevision == moved.modelRevision + 1);
     assert(initial.real->nodal.x == reset.real->nodal.x && initial.real->nodal.y == reset.real->nodal.y);
     assert(session.prepared().identities.geometry == ids.geometry);
+    session.setCircuitCurrent(session.model().circuit("phase"), 2.);
+    session.synchronize();
+    const auto drive = session.diagnostics().sync;
+    assert(drive.load && !drive.system && !drive.geometry && !drive.coupling);
+    assert(!drive.work.orderings && !drive.work.imports);
+
     auto uncoupled = makeMachine(true);
     uncoupled.airGapCouplings.clear();
     session.setInstancedMesh(std::move(uncoupled));

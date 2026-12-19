@@ -681,6 +681,9 @@ bool testGeometryRefresh(bool native)
 
     session.prepareMesh();
     const auto result = session.solve();
+    const auto work = session.diagnostics().sync.work;
+    REQUIRE(work.coordinateRefreshes == (native ? 0u : 1u));
+    REQUIRE(!work.imports && !work.orderings);
     const auto translated = session.prepared().identities;
     REQUIRE(translated.geometry != base.geometry);
     REQUIRE(translated.reference == base.reference);
@@ -780,6 +783,9 @@ bool testWeldAndClosure(bool native)
     ring.periodicClosures.push_back({5, 1, 0, 0});
     session.setInstancedMesh(ring);
     session.synchronize();
+    const auto update = session.diagnostics().sync;
+    REQUIRE(update.interfaceTopology && update.coupling && !update.layout);
+    REQUIRE(!update.work.orderings && update.work.imports == (native ? 0u : 1u));
     const auto closed = session.prepared().identities;
     REQUIRE(closed.layout == open.layout);
     REQUIRE(closed.interfaceTopology != open.interfaceTopology);

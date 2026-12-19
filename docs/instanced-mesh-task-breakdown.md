@@ -24,7 +24,8 @@ ordering and multigrid are separate options. See also the
 [I2 dependency audit](instanced-mesh-identities.md) and [L1 results](benchmarks/l1.md).
 I3 and I5 support the [offline linear tile experiment](benchmarks/linear-tiles.md).
 I4 and I6 cover rigid group edits and ordinary element assembly.
-I7, L2 onwards and all of J, K and M–O remain open.
+[I7](instanced-mesh-identities.md#i7-session-diagnostics) reports preparation work.
+L2 onwards and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -566,8 +567,7 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [I7](#milestone-i--shared-geometry-and-solver-state)
-   diagnostics before L2. Use the [rotor sweep](benchmarks/linear-sweep.md)
+1. Continue with [L2](#milestone-l--linear-subdomain-condensation). Use the [rotor sweep](benchmarks/linear-sweep.md)
    as an algebra control. It starts with fully assembled equations and
    cannot verify local assembly or production recovery.
 2. After I, take J and L as independent work streams. Demonstrate J7
@@ -603,7 +603,7 @@ for the performance decisions.
 - [x] **I6** Separate element contributions from matrix insertion. Depends
   on I3. Reproduce constrained matrix, load and fields through ordinary
   assembly with H1 and H2 independently enabled and disabled.
-- [ ] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
+- [x] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
   storage, solve path and timings on no-op, valid and rejected edits.
 
 **Exit check.** Existing results and compression checks still pass. An

@@ -585,9 +585,9 @@ The [offline experiment](benchmarks/linear-tiles.md) and
 and stator triples with full sparse refactorisation. They eliminate blocks
 **after** ordinary global assembly.
 [I6](instanced-mesh-condensation.md#native-element-contributions) now
-separates triangle equations from ordinary global insertion. The production
-milestones still require I7 diagnostics and the classifier and scatter checks
-in L2–L3.
+separates triangle equations from ordinary global insertion. The
+[I7 diagnostics](instanced-mesh-identities.md#i7-session-diagnostics) report
+actual preparation work independently of changed solver inputs.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

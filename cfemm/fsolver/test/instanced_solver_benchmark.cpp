@@ -97,23 +97,6 @@ long peakRssKb()
     return usage.ru_maxrss; // KiB on Linux
 }
 
-std::size_t solverMeshBytes(const femm::mesh::SolverMesh &mesh)
-{
-    std::size_t bytes = sizeof(femm::mesh::SolverMesh);
-    bytes += mesh.nodes.size() * sizeof(femm::mesh::SolverMesh::Node);
-    bytes += mesh.elements.size() * sizeof(femm::mesh::SolverMesh::Element);
-    bytes += mesh.edges.size() * sizeof(femm::mesh::SolverMesh::Edge);
-    bytes += mesh.periodicConstraints.size() * sizeof(femm::mesh::SolverMesh::PeriodicConstraint);
-    for (const auto &gap : mesh.airGaps) {
-        bytes += sizeof(femm::mesh::SolverMesh::AirGap);
-        bytes += gap.quadraturePoints.size() * sizeof(femm::mesh::SolverMesh::AirGapQuadraturePoint);
-        bytes += gap.innerRing.size() * sizeof(femm::mesh::SolverMesh::AirGapRingPoint);
-        bytes += gap.outerRing.size() * sizeof(femm::mesh::SolverMesh::AirGapRingPoint);
-        bytes += gap.nodeIndices.size() * sizeof(femm::mesh::MeshIndex);
-    }
-    return bytes;
-}
-
 double fieldChecksum(const TrialSolution &trial)
 {
     if (!trial.real)
@@ -492,17 +475,16 @@ Report runTiled(const Options &options, const std::string &method)
             throw std::runtime_error("benchmark did not run exclusively on the compressed native path");
         report.nodes = view ? view->nodeCount() : 0;
         report.elements = view ? view->elementCount() : 0;
-        report.storedBytes = view ? view->storedByteCount() : 0;
-        report.expandedBytes = view ? view->expandedByteCount() : 0;
         report.bandwidth = static_cast<std::size_t>(solver->nativeBandwidth());
     } else {
         const auto mesh = session.mesh();
         report.nodes = mesh ? mesh->nodes.size() : 0;
         report.elements = mesh ? mesh->elements.size() : 0;
-        report.storedBytes = mesh ? solverMeshBytes(*mesh) : 0;
-        report.expandedBytes = report.storedBytes;
         report.bandwidth = static_cast<std::size_t>(solver->solvedSolver().BandWidth);
     }
+    const auto diagnostics = session.diagnostics(true);
+    report.storedBytes = diagnostics.storedBytes;
+    report.expandedBytes = diagnostics.expandedBytes;
     if (options.details)
         std::cout << "mesh_s=" << report.meshSeconds << " setup_s=" << report.setupSeconds
                   << " stored_bytes=" << report.storedBytes << " expanded_bytes=" << report.expandedBytes
@@ -524,7 +506,7 @@ Report runConventional(const Options &options)
     report.meshSeconds = elapsed(meshStart);
     report.nodes = mesh->nodes.size();
     report.elements = mesh->elements.size();
-    report.storedBytes = solverMeshBytes(*mesh);
+    report.storedBytes = session.diagnostics().storedBytes;
     report.expandedBytes = report.storedBytes;
 
     if (options.setAngle) {
