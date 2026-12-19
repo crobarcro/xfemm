@@ -330,6 +330,8 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         throw std::invalid_argument("partition verification requires native instanced assembly");
     if (m_nativeMode && m_nativeView) {
         const auto kind = default_backend_kind();
+        if (m_condenseNewton && (parameters.nativeWarmStart || parameters.initialState))
+            throw std::invalid_argument("Newton condensation requires a cold session");
         const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
         if (!enabled || m_nativeSeedBackend != kind)
             m_nativeSeed.clear();
@@ -349,7 +351,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         if (!solved)
             throw std::runtime_error("native compressed solve failed");
         const auto &successful = retry.status == NativeStaticSolveReport::Status::Converged ? retry : first;
-        if (successful.finalNonlinearResidual >= 0. || (enabled && successful.linearResidual >= 0.)) {
+        if (enabled && (successful.finalNonlinearResidual >= 0. || successful.linearResidual >= 0.)) {
             const auto &field = m_lastSystem->solution();
             m_nativeSeed.assign(field.begin(), field.end());
             m_nativeSeedBackend = kind;
@@ -507,16 +509,24 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     // Set this after create(), which resets PETSc's stored precision.
     if (m_nativeMultigrid)
         system->set_precision(std::min(m_solver->Precision, 1e-11));
-    std::unique_ptr<LinearSystemBackend<double>> retained;
-    if (m_solveRetained) {
-        retained = create_backend<double>(kind);
-        if (!retained || (m_nativeMultigrid && !retained->enableReusableMultigrid()))
+    const auto createTrace = [this, kind]() {
+        auto trace = create_backend<double>(kind);
+        if (!trace || (m_nativeMultigrid && !trace->enableReusableMultigrid()))
             throw std::runtime_error("requested retained backend unavailable");
-    }
+        return trace;
+    };
+    std::unique_ptr<LinearSystemBackend<double>> retained;
+    NativeNewtonCondensation newton;
+    if (m_condenseNewton) {
+        newton.createTrace = createTrace;
+        newton.verifySteps = m_verifyNewtonSteps;
+    } else if (m_solveRetained)
+        retained = createTrace();
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
                                  m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery,
-                                 m_blockCache ? &*m_blockCache : nullptr, m_linearQualification) != 1)
+                                 m_blockCache ? &*m_blockCache : nullptr, m_linearQualification,
+                                 m_condenseNewton ? &newton : nullptr) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

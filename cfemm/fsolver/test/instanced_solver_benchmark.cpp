@@ -76,7 +76,7 @@ struct Options {
     std::string partitionInput;
     std::string linearExperiment;
     bool sweep = false;
-    std::string reuseSweep, reusePartition, qualification, fieldFile;
+    std::string reuseSweep, reusePartition, qualification, fieldFile, newton;
     bool cachedFirst = false, implicitSweep = false;
     Verification verify = Verification::None;
     bool tightPrecision = false;
@@ -732,6 +732,83 @@ void driveMachine(AnalysisSession &path, const std::vector<Step> &steps,
     }
 }
 
+// M1 compares at two levels. A full solve of each current tangent checks
+// the raw equation and relaxation. A separate session takes its own Newton
+// trajectory and supplies the converged field and physical control.
+void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
+                  const femm::tiled::TiledModel &model, const Options &options)
+{
+    const auto view = session.logicalView();
+    const auto plan = machinePartition(session, model, options);
+    backend.setNativeNewtonPartition(plan, true);
+    const auto gap = airGapBoundaryName(model);
+    const auto loads = machineSteps(options, false);
+    std::vector<Step> steps{loads.at(2)};
+    if (options.newton == "series")
+        steps = {loads.at(0), loads.at(2), loads.at(4), loads.at(3), {8., 1.25, -.625, -.625, 1.25}};
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        auto direct = std::make_shared<FSolverAnalysisBackend>();
+        direct->setTemplateOrdering(true);
+        direct->setNativeMultigrid(options.multigrid);
+        direct->setNativeStiffnessCache(options.stiffnessCache == "on");
+        direct->setNativeVolumeBatching(options.batchVolume);
+        AnalysisSession control(machineProblem(model), direct);
+        control.setInstancedMesh(session.instancedMesh().value());
+        control.setNativeInstanced(true);
+        control.setNativeWarmStart(true); // cold first solve with nonlinear residual checks
+        for (auto *path : {&control, &session}) {
+            path->setAirGapAngle(path->model().airGap(gap), steps[i].angle, 0.);
+            path->setCircuitCurrent(femm::CircuitId{0}, CComplex(steps[i].a));
+            path->setCircuitCurrent(femm::CircuitId{1}, CComplex(steps[i].b));
+            path->setCircuitCurrent(femm::CircuitId{2}, CComplex(steps[i].c));
+        }
+        const auto reference = control.solve();
+        const auto candidate = session.solve();
+        const auto field = xfemm_test::compareNodalSolutions(reference, candidate);
+        if (!field.passed)
+            throw std::runtime_error(field.message);
+        MachineLoads a, b;
+        const auto circuits = compareCircuits(nativeCircuits(control, *direct, &a, gap),
+                                               nativeCircuits(session, backend, &b, gap));
+        const double torqueError = std::abs(a.torque - b.torque);
+        const auto &ordinary = direct->nativeSolveReport().first;
+        const auto &report = backend.nativeSolveReport().first;
+        if (!(torqueError <= 1.e-7 + 1.e-3 * std::abs(a.torque)) ||
+            ordinary.seedUsed || report.seedUsed || session.logicalView() != view ||
+            control.materializationCount() || session.materializationCount() ||
+            backend.nativeOrderingBuildCount() != 1 || report.newtonSteps.empty() ||
+            report.newtonSteps.front().correction || !report.newtonSteps.back().correction ||
+            report.assemblies != report.newtonSteps.size() + 1)
+            throw std::runtime_error("invalid Newton sector result");
+        for (const auto *r : {&ordinary, &report})
+            if (r->status != femm::NativeStaticSolveReport::Status::Converged ||
+                !(r->finalNonlinearResidual >= 0. && r->finalNonlinearResidual <= model.precision))
+                throw std::runtime_error("Newton full residual check failed");
+        const std::size_t domains = options.reusePartition == "tiles" ? 7 : 3;
+        std::size_t iteration = 0;
+        for (const auto &s : report.newtonSteps) {
+            if (s.factorBuilds != domains || s.equationError < 0. || s.updateError < 0.)
+                throw std::runtime_error("Newton step was not independently checked");
+            std::cout << std::setprecision(17) << "newton_step plan=" << options.reusePartition
+                      << " point=" << i << " iteration=" << iteration++ << " correction=" << s.correction
+                      << " builds=" << s.factorBuilds << " iterations=" << s.iterations
+                      << " relaxation=" << s.relaxation << " nonlinear=" << s.nonlinearResidual
+                      << " trace=" << s.traceResidual << " full=" << s.fullResidual
+                      << " interior=" << s.interiorResidual << " equation_error=" << s.equationError
+                      << " update_error=" << s.updateError << '\n';
+        }
+        std::cout << "newton_check plan=" << options.reusePartition << " point=" << i
+                  << " nodes=" << view->nodeCount() << " retained=" << report.retainedDofs
+                  << " angle_deg=" << steps[i].angle << " A=" << steps[i].a
+                  << " B=" << steps[i].b << " C=" << steps[i].c
+                  << " ordinary_assemblies=" << ordinary.assemblies << " assemblies=" << report.assemblies
+                  << " ordinary_residual=" << ordinary.finalNonlinearResidual
+                  << " residual=" << report.finalNonlinearResidual
+                  << " max_A=" << field.maxAbsoluteError << " max_flux_Wb=" << circuits.first
+                  << " max_voltage_V=" << circuits.second << " torque_error_Nm=" << torqueError << std::endl;
+    }
+}
+
 // One process, one numerical path. Persist results for a separate comparison
 // process so no second solver or reference field contributes to peak RSS.
 void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
@@ -1006,7 +1083,7 @@ Report runTiled(const Options &options, const std::string &method)
 
     // As in G5.7, tighten the opposing iterative solves when comparing
     // different orderings. Leave the acceptance tolerances unchanged.
-    if (options.tightPrecision || !options.reuseSweep.empty())
+    if (options.tightPrecision || !options.reuseSweep.empty() || !options.newton.empty())
         model.precision = std::min(model.precision, 1.e-12);
 
     // G5.7 independent winding. Keep both sides of slot 0 on their own
@@ -1080,6 +1157,10 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
+    if (!options.newton.empty()) {
+        verifyNewton(session, *solver, model, options);
+        return report;
+    }
     if (!options.qualification.empty()) {
         qualifyLinear(session, *solver, model, options, report, start);
         return report;
@@ -1188,7 +1269,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1210,6 +1291,15 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--verify-newton") {
+            if (!options.newton.empty() || i + 2 >= argc || !options.reuseSweep.empty())
+                return 2;
+            options.reusePartition = next("--verify-newton");
+            options.newton = next("--verify-newton");
+            if ((options.reusePartition != "tiles" && options.reusePartition != "triples") ||
+                (options.newton != "loaded" && options.newton != "series"))
+                return 2;
+        }
         else if (argument == "--qualify") {
             if (!options.reuseSweep.empty() || i + 4 >= argc)
                 return 2;
@@ -1302,6 +1392,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (!options.newton.empty() && (options.instanceDivisor != 6 || options.warmStep ||
+        !options.reuseSweep.empty() || !options.linearExperiment.empty() || options.tightPrecision))
+        return 2;
     if (!options.qualification.empty() && (options.cachedFirst || options.warmStep ||
         (options.instanceDivisor != 1 && options.instanceDivisor != 6)))
         return 2;
@@ -1348,10 +1441,10 @@ int main(int argc, char **argv)
     try {
         if (!options.reuseSweep.empty() && !options.linearExperiment.empty())
             throw std::runtime_error("select one linear experiment");
-        if (!options.linearExperiment.empty() || !options.reuseSweep.empty()) {
+        if (!options.linearExperiment.empty() || !options.reuseSweep.empty() || !options.newton.empty()) {
             if (options.method != "native" || !options.templateOrdering || options.repeats != 1 ||
                 !options.partitionInput.empty() || options.setAngle)
-                throw std::runtime_error("Linear capture requires native template ordering at base position");
+                throw std::runtime_error("Partition experiment requires native template ordering at base position");
             runTiled(options, options.method);
             return 0;
         }

@@ -1,11 +1,13 @@
 #include "NativeRetainedSystem.h"
 #include "mesh/ElementPartition.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
 #include <numeric>
 #include <set>
+#include <tuple>
 
 namespace femm {
 
@@ -298,6 +300,10 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors);
     for (int row : system.full)
         system.addLoad(row, field.rhs()[row]);
+    // Constrained trace entries and loads are already complete. Leave
+    // local trace blocks and loads zero so addBlock contributes only
+    // the elimination terms. Resolve the actual post-constraint stencil.
+    bool crossesDomains = false;
     field.for_each_matrix_entry([&](int i, int j, double value) {
         if (value == 0.)
             return;
@@ -311,12 +317,15 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
         if (owners[j] == global) {
             d.boundary.push_back(j);
             d.coupling.emplace_back(local[i], j, value);
+        } else if (owners[i] != owners[j]) {
+            // PETSc must restore the borrowed matrix row before failing.
+            crossesDomains = true;
         } else {
-            if (owners[i] != owners[j])
-                throw std::invalid_argument("Newton edge joins two private domains");
             d.block.rows[local[i]].upper.emplace_back(local[j], value);
         }
     });
+    if (crossesDomains)
+        throw std::invalid_argument("Newton edge joins two private domains");
     for (auto &item : domains) {
         auto &d = item.second;
         auto &b = d.block;

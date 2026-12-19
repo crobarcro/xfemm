@@ -41,6 +41,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <sstream>
 #include <tuple>
 #include <vector>
 
@@ -334,6 +335,24 @@ double relativeEquationResidual(femm::LinearSystemBackend<double> &system,
     return std::sqrt(residual2) / scale;
 }
 
+// Maximum component discrepancy in internal units, scaled as in L5.
+double checkNewtonSolution(const femm::LinearSystemBackend<double> &field,
+                           const std::vector<double> &reference)
+{
+    double worst = 0.;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const double error = std::abs(field.solution()[i] - reference[i]) / (1. + std::abs(reference[i]));
+        if (!(error <= 1.e-7)) {
+            std::ostringstream message;
+            message << "Newton step differs from ordinary solution at row " << i
+                    << ", scaled error " << error << ", reference " << reference[i];
+            throw std::runtime_error(message.str());
+        }
+        worst = std::max(worst, error);
+    }
+    return worst;
+}
+
 } // namespace
 
 int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
@@ -349,8 +368,11 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const femm::NativeBlockObserver &observe,
                             femm::LinearSystemBackend<double> *retainedBackend,
                             femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache,
-                            bool qualifyLinear)
+                            bool qualifyLinear, const femm::NativeNewtonCondensation *newton)
 {
+    if (newton && (!partition || !newton->createTrace || retainedBackend || observe ||
+                   blockCache || seed || qualifyLinear || recovery != femm::NativeRecovery::None))
+        throw std::invalid_argument("invalid Newton condensation configuration");
     if (blockCache && recovery != femm::NativeRecovery::KeepFactors && recovery != femm::NativeRecovery::Implicit)
         throw std::invalid_argument("operator reuse requires kept factors");
     const bool recover = recovery != femm::NativeRecovery::None;
@@ -465,7 +487,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
         if (material.BHpoints > 0) {
             nonlinear = true;
-            if (checkNonlinearResidual) {
+            if (checkNonlinearResidual || newton) {
                 isotropicNonlinear &= material.LamType == 0 && material.LamFill == 1. &&
                                       material.mu_x == material.mu_y;
             }
@@ -479,8 +501,21 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
     if (qualifyLinear && (nonlinear || PrevType != 0 || (partition && !recover)))
         throw std::invalid_argument("linear qualification requires a linear full or recovered solve");
-    if (partition && nonlinear)
+    if (partition && nonlinear && !newton)
         throw std::invalid_argument("partition verification requires linear materials");
+
+    std::vector<std::size_t> newtonOwners;
+    if (newton) {
+        if (!nonlinear || !isotropicNonlinear || PrevType != 0)
+            throw std::invalid_argument("Newton condensation requires checked isotropic B-H materials");
+        const femm::NativeDofPartition dofs(view, *partition, nodeproplist, lineproplist);
+        if (!dofs.interiorCount() || !dofs.retainedCount())
+            throw std::invalid_argument("Newton condensation needs private and retained rows");
+        newtonOwners.resize(nodeCount);
+        for (std::size_t i = 0; i < nodeCount; ++i)
+            newtonOwners.at(mapped(i)) = dofs.owner(i);
+        report.retainedDofs = dofs.retainedCount();
+    }
 
     // Element coordinates and permuted connectivity are computed once and
     // reused across Newton iterations instead of re-querying the view.
@@ -612,7 +647,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     std::vector<double> v12(elementCount, 0.0);
     std::vector<double> vOld(nodeCount, 0.0);
 
-    const bool verifyResidual = checkNonlinearResidual && PrevType == 0 &&
+    const bool verifyResidual = (checkNonlinearResidual || newton) && PrevType == 0 &&
                                 nonlinear && isotropicNonlinear;
     const bool seeded = verifyResidual && seed && seed->size() == nodeCount;
     // Linear qualification uses the existing seed lifetime, but never
@@ -655,7 +690,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         // externally visible ordering, field and post-processing untouched.
         std::unique_ptr<LocalAssembly> blocks;
         std::unique_ptr<femm::NativeRetainedSystem> retained;
-        if (partition) {
+        if (partition && !newton) {
             blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist, report);
             if (retainedBackend)
                 retained = std::make_unique<femm::NativeRetainedSystem>(
@@ -1313,7 +1348,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         const bool solveCorrection = verifyResidual && smallUpdate;
         const bool checkingSeed = seeded && iteration == 0;
-        if (solveCorrection || lastStepWasCorrection || checkingSeed) {
+        if (newton || solveCorrection || lastStepWasCorrection || checkingSeed) {
             const double norm = relativeEquationResidual(L, correctionRhs);
             if (iteration == 0)
                 report.initialNonlinearResidual = norm;
@@ -1321,9 +1356,16 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 report.status = NativeStatus::NonFinite;
                 return 0;
             }
-            if (norm <= Precision && (checkingSeed || lastStepWasCorrection || norm == 0.)) {
+            if (norm <= Precision && (checkingSeed || lastStepWasCorrection ||
+                                      (solveCorrection && norm == 0.))) {
                 report.finalNonlinearResidual = norm;
                 break;
+            }
+            if (newton) {
+                report.newtonSteps.emplace_back();
+                auto &step = report.newtonSteps.back();
+                step.correction = solveCorrection;
+                step.nonlinearResidual = norm;
             }
         }
 
@@ -1338,7 +1380,41 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             std::copy(correctionRhs.begin(), correctionRhs.end(), L.rhs().begin());
         }
         const auto linearStart = Timer::now();
-        const auto linear = L.solve(options);
+        femm::SolveReport linear;
+        std::vector<double> reference;
+        if (newton) {
+            // Preconditioned stopping can leave visible errors in weak
+            // tangent modes. Tighten the inner solves independently of
+            // the nonlinear threshold. Explicit PETSc options still win.
+            options.tolerance = std::min({Precision, L.precision(), 1.e-14});
+            if (newton->verifySteps) {
+                // Independent full solve. Its solution is overwritten by
+                // recovery, never used as the guess for the trace solve.
+                if (!L.solve(options).converged)
+                    throw std::runtime_error("Newton full reference solve failed");
+                reference.assign(L.solution().begin(), L.solution().end());
+            }
+            auto trace = newton->createTrace();
+            if (!trace)
+                throw std::runtime_error("missing Newton trace backend");
+            auto recovered = femm::NativeRetainedSystem::solveNewtonStep(
+                L, *trace, newtonOwners, options.tolerance);
+            auto &step = report.newtonSteps.back();
+            step.iterations = recovered.iterations;
+            step.factorBuilds = recovered.reuse.factorBuilds;
+            report.domains = step.factorBuilds; // one fresh factor per private domain
+            step.traceResidual = recovered.residual;
+            step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);
+            step.interiorResidual = recovered.interiorResidual;
+            if (!(step.fullResidual <= 1.e-5 && step.interiorResidual <= 1.e-8))
+                throw std::runtime_error("recovered Newton equation residual exceeds tolerance");
+            if (newton->verifySteps)
+                step.equationError = checkNewtonSolution(L, reference);
+            linear.converged = true;
+            linear.iterations = step.iterations;
+        } else {
+            linear = L.solve(options);
+        }
         planarStatistics.linearSeconds +=
             std::chrono::duration<double>(Timer::now() - linearStart).count();
         ++planarStatistics.linearSolves;
@@ -1388,11 +1464,21 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     relax /= 2.;
                 else
                     relax += 0.1 * (1. - relax);
+                if (newton)
+                    report.newtonSteps.back().relaxation = relax;
                 for (std::size_t j = 0; j < nodeCount; ++j)
                     L.solution()[j] = relax * L.solution()[j] + (1.0 - relax) * vOld[j];
             }
         }
 
+        if (newton && newton->verifySteps) {
+            auto &step = report.newtonSteps.back();
+            for (std::size_t j = 0; j < nodeCount; ++j) {
+                const double change = solveCorrection ? reference[j] : reference[j] - vOld[j];
+                reference[j] = vOld[j] + step.relaxation * change;
+            }
+            step.updateError = checkNewtonSolution(L, reference);
+        }
         smallUpdate = residual < 100. * Precision && (iteration > 0 || seeded);
         lastStepWasCorrection = solveCorrection;
         if (smallUpdate && !verifyResidual)

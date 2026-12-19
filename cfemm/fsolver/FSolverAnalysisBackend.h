@@ -127,8 +127,20 @@ public:
             m_nativeSeed.clear();
         m_recovery = recovery;
         m_solveRetained = solveRetained;
+        m_condenseNewton = false;
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
+    }
+
+    /** Cold, checked nonlinear diagnostic. Optionally compare each
+     * recovered field or increment with a full solve at the same iterate.
+     * A null partition restores ordinary assembly. */
+    void setNativeNewtonPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                  bool verifySteps = false) {
+        setNativeAssemblyPartition(std::move(plan));
+        m_condenseNewton = bool(m_partition);
+        m_verifyNewtonSteps = verifySteps;
+        m_nativeSeed.clear();
     }
 
     struct NativeSolveReport {
@@ -186,6 +198,7 @@ private:
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
     bool m_linearQualification = false;
+    bool m_condenseNewton = false, m_verifyNewtonSteps = false;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

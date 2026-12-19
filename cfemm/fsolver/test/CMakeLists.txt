@@ -467,6 +467,18 @@ set_tests_properties(instanced_linear_qualification PROPERTIES
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "qualification sweep=loads plan=implicit mode=warm .*point=5 .*seed=1 retry=0")
 
+# M1 checks every recovered tangent solve, then compares the converged
+# field and physical outputs with an independent cold nonlinear session.
+add_test(NAME instanced_newton_sector
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --verify-newton tiles loaded)
+set_tests_properties(instanced_newton_sector PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine;M1" TIMEOUT 600
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=0 nodes=40329 retained=1198")
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"

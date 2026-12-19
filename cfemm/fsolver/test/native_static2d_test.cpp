@@ -1216,6 +1216,73 @@ bool testRejectedMove()
     return true;
 }
 
+// Checked ordinary and condensed Newton on a signed cut. The full reference
+// starts cold. Each condensed step is also checked at its own iterate.
+bool testNewtonCondensation()
+{
+    for (bool anti : {false, true}) {
+        auto mesh = makeRing(12);
+        mesh.instances.resize(6);
+        mesh.instances.back().seamConnections.clear();
+        mesh.periodicClosures.push_back({5, 1, 0, 0});
+        if (anti)
+            mesh.periodicClosures.front().periodicity = SolverMesh::Periodicity::Antiperiodic;
+        mesh.templates.front().localMesh.nodes[2].boundaryMarker = 2;
+        auto control = std::make_shared<FSolverAnalysisBackend>();
+        auto reduced = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession full(ModelDefinition(makeNonlinearProblem()), control);
+        AnalysisSession local(ModelDefinition(makeNonlinearProblem()), reduced);
+        for (auto *session : {&full, &local}) {
+            session->setInstancedMesh(mesh);
+            session->setNativeInstanced(true);
+            session->setCircuitCurrent(session->model().circuit("phase"), 750.);
+            session->prepareMesh();
+        }
+        full.setNativeWarmStart(true); // checked nonlinear stopping rule, no previous seed
+        const auto expected = full.solve();
+        const auto &ordinary = control->nativeSolveReport().first;
+        REQUIRE(!ordinary.seedUsed && ordinary.finalNonlinearResidual >= 0.);
+        auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+            *local.logicalView(), {0, 0, 0, 1, 1, 1}));
+        for (bool verify : {true, false}) {
+            reduced->setNativeNewtonPartition(plan, verify);
+            const auto actual = local.solve();
+            REQUIRE(xfemm_test::compareNodalSolutions(expected, actual).passed);
+            const auto &r = reduced->nativeSolveReport().first;
+            REQUIRE(r.status == NativeStaticSolveReport::Status::Converged && !r.seedUsed);
+            REQUIRE(r.domains == 2 && r.retainedDofs == 10 && r.newtonSteps.size() + 1 == r.assemblies);
+            REQUIRE(r.initialNonlinearResidual > 0. && r.finalNonlinearResidual >= 0.);
+            REQUIRE(r.finalNonlinearResidual <= local.model().problem().Precision);
+            REQUIRE(!r.newtonSteps.empty() && !r.newtonSteps.front().correction);
+            REQUIRE(r.newtonSteps.back().correction);
+            for (const auto &s : r.newtonSteps) {
+                REQUIRE(s.factorBuilds == 2 && s.fullResidual <= 1.e-5 && s.interiorResidual <= 1.e-8);
+                REQUIRE(s.equationError <= 1.e-7 && s.updateError <= 1.e-7);
+                REQUIRE((s.equationError >= 0.) == verify && (s.updateError >= 0.) == verify);
+            }
+            REQUIRE(local.materializationCount() == 0);
+        }
+        local.setNativeWarmStart(true);
+        try {
+            local.solve();
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
+        REQUIRE(!reduced->hasNativeSessionResult());
+        local.setNativeWarmStart(false);
+        reduced->setNativeLinearQualification(true);
+        try {
+            local.solve();
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
+        REQUIRE(!reduced->hasNativeSessionResult());
+        reduced->setNativeLinearQualification(false);
+        reduced->setNativeNewtonPartition(nullptr);
+        local.solve();
+        REQUIRE(reduced->nativeSolveReport().first.newtonSteps.empty());
+    }
+    return true;
+}
+
 bool testWarmStartInvalidation()
 {
     auto backend = std::make_shared<FSolverAnalysisBackend>();
@@ -1398,6 +1465,7 @@ int main()
         {"I2-native-weld-closure", [] { return testWeldAndClosure(true); }},
         {"I2-materialized-weld-closure", [] { return testWeldAndClosure(false); }},
         {"I2-rejected-move", testRejectedMove},
+        {"M1-Newton-condensation", testNewtonCondensation},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},
     };
