@@ -51,6 +51,23 @@ It fails if peak resident memory reaches 5 GiB. GNU time measures the largest
 process RSS, not aggregate runner memory. The test log and resource file
 are retained for 14 days, including on failure.
 
+## L6 linear recovery controls
+
+The same extended build also registers `native_recovery_independent`,
+`native_recovery_electrical` and `native_recovery_balanced`. Run them
+individually under the limits above. They select packed legacy PCG and
+use constant relative permeability 1777 for 1117 Steel on every path.
+The native solution comes from one retained solve followed by private
+back substitution. The materialised solve and the independent drawing
+use their ordinary full equations.
+
+These runs reuse the positions, current patterns, winding definitions,
+mesh controls and physical comparison limits above. Only the nonlinear
+steel response assertions are inapplicable. The independent test still
+checks the local change in B, the AGE force response and the unchanged
+witness slot excitation. Keep all three original nonlinear jobs as
+separate controls. See [L6 results](benchmarks/native-recovery.md).
+
 ## Eccentric machine checks
 
 **Proposed extension for [J7, K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).**

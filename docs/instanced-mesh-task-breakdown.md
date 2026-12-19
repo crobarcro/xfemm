@@ -29,7 +29,9 @@ L2 classifies logical field rows and L3 verifies
 [local assembly](benchmarks/native-blocks.md) without elimination.
 [L4](benchmarks/native-schur.md) verifies the local Schur matrix and load.
 [L5](benchmarks/native-retained.md) solves the retained equations alongside
-the ordinary linear solve. L6 onwards and all of J, K and M–O remain open.
+the ordinary linear solve. [L6](benchmarks/native-recovery.md) verifies
+the recovered linear field and circuit results using both materialised
+and ordinary native controls. L7 onwards and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -571,14 +573,15 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [L6](#milestone-l--linear-subdomain-condensation).
-   Recover the private rows on the two-domain and signed examples first.
-   Check full residuals before comparing machine fields, FPProc and
-   circuits. Measure the cost of retaining factors versus rebuilding
-   them and use the [rotor sweep](benchmarks/linear-sweep.md) as an
-   independent algebra control.
-2. Take J and L as independent work streams. Demonstrate J7
-   without condensation and L6 without geometric distortion.
+1. Continue with [L7](#milestone-l--linear-subdomain-condensation).
+   First repeat a load change with fixed operators. Share factors and
+   Schur matrices only after checking canonical block equality. Rebuild
+   every affected load and verify against L6 with sharing disabled.
+   Add local-change misses and a moving AGE before timing the
+   [rotor sweep](benchmarks/linear-sweep.md). Measure both partitions.
+2. Take J and L as independent work streams. Demonstrate J7 without
+   condensation. Use L6 as the explicit control for L8 and keep the
+   full-matrix verification overhead separate for L9.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
    A combined linear demonstration can precede the nonlinear work.
 4. Use N6 to decide where to recommend the new paths. K5, M8 and O are
@@ -683,7 +686,7 @@ A mapped AGE is outside this exit check.
 - [x] **L5** Assemble and solve the retained system. Depends on L4. Include
   global elements, AGE and constraints exactly once. Test periodic and
   antiperiodic sectors and a closed ring with independent sources.
-- [ ] **L6** Recover the full solution. Depends on L5. Check interior and
+- [x] **L6** Recover the full solution. Depends on L5. Check interior and
   full residuals, ordering, physical units, FPProc and circuit outputs
   against the materialised and ordinary native solves.
 - [ ] **L7** Reuse equivalent numeric blocks. Depends on L6. Count hits

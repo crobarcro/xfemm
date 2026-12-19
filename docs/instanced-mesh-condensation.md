@@ -259,9 +259,46 @@ antiperiodic AGE coupling. Previously the seam sign was copied while the
 coupling kept its periodic default, so the endpoint validation rejected
 a matching antiperiodic sector.
 
-L6 must retain or rebuild the private factors and coupling rows, recover
-the interior in the existing ordering and check the full equations before
-a retained solve can supply a published field.
+### L6 field recovery
+
+For the opt-in linear experiment, pass a fourth argument to
+`setNativeAssemblyPartition(plan, {}, true, policy)`. The default
+`NativeRecovery::None` retains the L5 behaviour. The two recovery policies
+solve only the compact system. Both discard the packed Schur triangle and
+reduced load after scatter. Each keeps the private load, the full solver
+row of every private node and sparse $K_{ib}$ entries indexed by private
+row and full trace row. There is no dense recovery matrix.
+
+* `NativeRecovery::KeepFactors` moves each local factor into the recovery
+  workspace until this solve finishes.
+* `NativeRecovery::Refactor` saves the sparse upper triangle of $K_{ii}$
+  and its logical IDs instead. During recovery, factor one trace-free
+  block at a time. This repeats ordering and numeric factorisation. It
+  avoids repeating the Schur panels.
+
+Scatter the compact solution to its sorted full rows. In each domain
+compute $u_i=K_{ii}^{-1}(f_i-K_{ib}u_b)$ in original local order and
+scatter through the same logical-to-solver permutation used at assembly.
+Prescribed values and signed endpoints are already part of $u_b$.
+Reject missing, repeated, out-of-range or non-finite values. All-retained
+blocks have no private work. A trace-free SPD block solves its own load.
+
+Before publishing a trial, evaluate $r=f-Ku$ on the L3 full constrained
+system. Check $\|r\|_2$ and $\|r_I\|_2$ against the same scale
+$\|f\|_2$ (one if the load vanishes). The private check uses the full
+load scale because an unloaded tile can have a nonzero field. The limits
+are 1e-5 for the full system and 1e-8 for the private rows, in addition
+to the L5 retained check. Failure aborts the attempt without a full solve.
+The common native exit leaves solver units in `solution()` and writes
+$4\pi\,10^{-5}u$ in Wb/m to `rhs()`. The trial and FPProc consume the
+ordinary full-size vectors. No private state survives the solve.
+
+**Verification cost.** This still assembles and stores the full matrix
+for the residual, observers and equivalence checks. Neither its solution
+nor a captured control field enters the back substitution. A production
+implementation will need a residual action without the full matrix and
+an explicit decision about consumers of `solvedSystem()`. See the
+[measurements and commands](benchmarks/native-recovery.md).
 
 ## Integration with xfemm
 
