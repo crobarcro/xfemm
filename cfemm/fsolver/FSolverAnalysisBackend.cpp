@@ -520,6 +520,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_condenseNewton) {
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;
+        newton.observeTangent = m_observeTangent;
     } else if (m_solveRetained)
         retained = createTrace();
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,

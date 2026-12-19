@@ -642,9 +642,13 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         return 0;
     applyAirGapPositions(ages, airGapPositions);
 
-    std::vector<double> mu1(elementCount, 1.0);
-    std::vector<double> mu2(elementCount, 1.0);
-    std::vector<double> v12(elementCount, 0.0);
+    // One attempt-local state per logical (occurrence, local element).
+    // H1 can share geometry and H2 can reorder evaluation. Neither owns
+    // the B-H response, even for identical materials and rigid placements.
+    struct ConstitutiveState {
+        double mu1 = 1., mu2 = 1., v12 = 0.;
+    };
+    std::vector<ConstitutiveState> constitutive(elementCount);
     std::vector<double> vOld(nodeCount, 0.0);
 
     const bool verifyResidual = (checkNonlinearResidual || newton) && PrevType == 0 &&
@@ -1060,34 +1064,35 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 }
             }
 
+            auto &state = constitutive[e];
             // Initialise the linear permeabilities for every attempt. With a
             // seed we also evaluate the B-H law and tangent on iteration zero.
             if (iteration == 0) {
                 if (blockproplist[block].LamType == 0) {
                     const double t = blockproplist[block].LamFill;
-                    mu1[e] = blockproplist[block].mu_x * t + (1. - t);
-                    mu2[e] = blockproplist[block].mu_y * t + (1. - t);
+                    state.mu1 = blockproplist[block].mu_x * t + (1. - t);
+                    state.mu2 = blockproplist[block].mu_y * t + (1. - t);
                 } else if (blockproplist[block].LamType == 1) {
                     const double t = blockproplist[block].LamFill;
                     const double mu = blockproplist[block].mu_x;
-                    mu1[e] = mu * t + (1. - t);
-                    mu2[e] = mu / (t + mu * (1. - t));
+                    state.mu1 = mu * t + (1. - t);
+                    state.mu2 = mu / (t + mu * (1. - t));
                 } else if (blockproplist[block].LamType == 2) {
                     const double t = blockproplist[block].LamFill;
                     const double mu = blockproplist[block].mu_y;
-                    mu2[e] = mu * t + (1. - t);
-                    mu1[e] = mu / (t + mu * (1. - t));
+                    state.mu2 = mu * t + (1. - t);
+                    state.mu1 = mu / (t + mu * (1. - t));
                 } else {
-                    mu1[e] = 1.0;
-                    mu2[e] = 1.0;
+                    state.mu1 = 1.0;
+                    state.mu2 = 1.0;
                 }
                 // B = (dA/dy, -dA/dx), so the mixed derivative has
                 // the opposite sign to the off-diagonal reluctivity.
                 const auto &tensor = labellist[label].tensor;
                 if (tensor.active) {
-                    mu1[e] = 1. / tensor.nuXX;
-                    mu2[e] = 1. / tensor.nuYY;
-                    v12[e] = -tensor.nuXY;
+                    state.mu1 = 1. / tensor.nuXX;
+                    state.mu2 = 1. / tensor.nuYY;
+                    state.v12 = -tensor.nuXY;
                 }
                 if (blockproplist[block].BHpoints != 0)
                     linearFlag = false;
@@ -1098,7 +1103,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 double mu = 0.0;
                 double dv = 0.0;
                 if (blockproplist[block].LamType == 0 &&
-                    mu1[e] == mu2[e] && blockproplist[block].BHpoints > 0) {
+                    state.mu1 == state.mu2 && blockproplist[block].BHpoints > 0) {
                     for (int j = 0; j < 3; ++j) {
                         B1 += iterate[n[j]] * q[j];
                         B2 += iterate[n[j]] * p[j];
@@ -1106,8 +1111,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
-                    mu1[e] = mu;
-                    mu2[e] = mu;
+                    state.mu1 = mu;
+                    state.mu2 = mu;
                     double v[3];
                     for (int j = 0; j < 3; ++j) {
                         v[j] = 0.0;
@@ -1129,8 +1134,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
-                    mu1[e] = mu * t;
-                    mu2[e] = mu / (t + mu * (1. - t));
+                    state.mu1 = mu * t;
+                    state.mu2 = mu / (t + mu * (1. - t));
                     double v[3];
                     double u[3];
                     for (int j = 0; j < 3; ++j) {
@@ -1155,8 +1160,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
-                    mu2[e] = mu * t;
-                    mu1[e] = mu / (t + mu * (1. - t));
+                    state.mu2 = mu * t;
+                    state.mu1 = mu / (t + mu * (1. - t));
                     double v[3];
                     double u[3];
                     for (int j = 0; j < 3; ++j) {
@@ -1179,7 +1184,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 // no tangent correction, even in a nonlinear model.
                 for (int j = 0; j < 3; ++j) {
                     for (int k = j; k < 3; ++k)
-                        Me[j][k] += cached->m[j][k] / mu1[e] + Mn[j][k];
+                        Me[j][k] += cached->m[j][k] / state.mu1 + Mn[j][k];
                     if (blockproplist[block].BHpoints > 0)
                         for (int k = 0; k < 3; ++k)
                             be[j] += Mn[j][k] * iterate[n[k]];
@@ -1187,8 +1192,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             } else {
                 for (int j = 0; j < 3; ++j)
                     for (int k = 0; k < 3; ++k) {
-                        Me[j][k] += Mx[j][k] / mu2[e] + My[j][k] / mu1[e] +
-                                    Mxy[j][k] * v12[e] + Mn[j][k];
+                        Me[j][k] += Mx[j][k] / state.mu2 + My[j][k] / state.mu1 +
+                                    Mxy[j][k] * state.v12 + Mn[j][k];
                         be[j] += Mn[j][k] * iterate[n[k]];
                     }
             }
@@ -1200,6 +1205,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     local.upper[index++] = -Me[j][k];
                 local.rhs[j] = -be[j];
             }
+            if (newton && newton->observeTangent && iteration > 0 && blockproplist[block].BHpoints)
+                newton->observeTangent({iteration, e, iterate.data(),
+                                        nodePermutation, state.mu1, local.upper, local.rhs});
             return local;
         };
 

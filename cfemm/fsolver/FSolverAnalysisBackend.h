@@ -128,16 +128,22 @@ public:
         m_recovery = recovery;
         m_solveRetained = solveRetained;
         m_condenseNewton = false;
+        m_observeTangent = {};
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
     }
 
     /** Cold, checked nonlinear diagnostic. Optionally compare each
      * recovered field or increment with a full solve at the same iterate.
-     * A null partition restores ordinary assembly. */
+     * Observe B-H triangles at every constitutive evaluation, including
+     * the final residual assembly. A null plan restores ordinary assembly. */
     void setNativeNewtonPartition(std::shared_ptr<const mesh::ElementPartition> plan,
-                                  bool verifySteps = false) {
+                                  bool verifySteps = false,
+                                  NativeTangentObserver observeTangent = {}) {
+        if (!plan && observeTangent)
+            throw std::invalid_argument("tangent diagnostics require a Newton partition");
         setNativeAssemblyPartition(std::move(plan));
+        m_observeTangent = std::move(observeTangent);
         m_condenseNewton = bool(m_partition);
         m_verifyNewtonSteps = verifySteps;
         m_nativeSeed.clear();
@@ -199,6 +205,7 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false;
+    NativeTangentObserver m_observeTangent;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

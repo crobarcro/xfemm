@@ -57,11 +57,26 @@ struct NativeLocalBlock;
 using NativeBlockObserver = std::function<void(std::size_t, const NativeLocalBlock &)>;
 class LuaInstance;
 
+// Read-only during the callback. Field values use internal solver units
+// and permutation maps logical nodes to solver rows. The local equation
+// precedes scatter and constraints, in oriented triangle order.
+struct NativeTangentSample {
+    int iteration;
+    std::size_t element;
+    const double *field;
+    const std::vector<std::size_t> &permutation;
+    double relativeMu;
+    const double (&upper)[6]; // 00, 01, 02, 11, 12, 22
+    const double (&rhs)[3];
+};
+using NativeTangentObserver = std::function<void(const NativeTangentSample &)>;
+
 // Diagnostic only. Each current tangent gets a new retained solver with
 // the same backend selection as the ordinary full system.
 struct NativeNewtonCondensation {
     std::function<std::unique_ptr<LinearSystemBackend<double>>()> createTrace;
     bool verifySteps = false;
+    NativeTangentObserver observeTangent;
 };
 
 struct NativeNewtonStep {

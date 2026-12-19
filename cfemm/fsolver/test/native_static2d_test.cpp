@@ -4,6 +4,7 @@
 #include <chrono>
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
+#include "NativeTangentCheck.h"
 #include "NativeMatrixFieldEquivalence.h"
 
 #include "CBlockLabel.h"
@@ -1216,6 +1217,93 @@ bool testRejectedMove()
     return true;
 }
 
+bool testOccurrenceTangents()
+{
+    auto mesh = makeRing(12);
+    mesh.templates[0] = makeWedgeTemplate(.001, .002, 30.);
+    mesh.templates[0].localMesh.nodes[2].boundaryMarker = 2;
+    for (std::size_t i = 0; i < 12; ++i) {
+        InstanceRegionOverride drive;
+        drive.sourceBlockLabel = 0;
+        drive.currentScale = i == 4 ? 1. : 0.;
+        mesh.instances[i].regionOverrides.push_back(drive);
+    }
+    auto solver = std::make_shared<FSolverAnalysisBackend>();
+    solver->setTemplateOrdering(true);
+    solver->setNativeVolumeBatching(true);
+    solver->setNativeStiffnessCache(true);
+    AnalysisSession session(ModelDefinition(makeNonlinearProblem()), solver);
+    session.setInstancedMesh(mesh);
+    session.setNativeInstanced(true);
+    session.prepareMesh();
+    const auto view = session.logicalView();
+    auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+        *view, {0,0,0, 1,1,1, 2,2,2, 3,3,3}));
+    // Reverse the drive change in the same session. The last solve must
+    // reproduce the first one even after crossing the knee of the B-H law.
+    std::vector<double> first;
+    double saturated[6] = {};
+    for (int pass = 0; pass < 3; ++pass) {
+        const double current = pass == 1 ? 20. : 1.;
+        std::vector<int> counts(view->elementCount());
+        std::vector<double> B(counts.size()), mu(counts.size());
+        double worst = 0., stale = 0., shared = 0.;
+        solver->setNativeNewtonPartition(plan, true, [&](const NativeTangentSample &s) {
+            const auto p = view->elementProvenance(s.element);
+            // One turn on wedge 4. The two triangle areas are in ratio
+            // 2:1 and each corner receives a third of its triangle load.
+            const double source = p.instanceIndex == 4 ? current*.01*(p.localElement ? 1. : 2.)/9. : 0.;
+            const auto &law = session.prepared().materials.at(0);
+            const auto check = xfemm_test::checkTangent(*view, s, law, source);
+            if (++counts.at(s.element) != s.iteration)
+                throw std::runtime_error("missing or replayed nonlinear evaluation");
+            B[s.element] = check.fluxDensity;
+            mu[s.element] = check.incrementalMu;
+            worst = std::max({worst, check.matrixError, check.muError, check.loadError});
+            if (p.instanceIndex == 4 && p.localElement == 0) {
+                if (pass == 1) {
+                    std::copy_n(s.upper, 6, saturated);
+                    // Same template triangle, different occurrence at this
+                    // exact iterate. Replaying its neighbour must be detectable.
+                    const NativeTangentSample wrong{s.iteration, view->elementFor(3, 0), s.field,
+                        s.permutation, s.relativeMu, s.upper, s.rhs};
+                    shared = xfemm_test::checkTangent(*view, wrong, law).matrixError;
+                }
+                if (pass == 2) {
+                    // Negative control: substitute the previous high-load
+                    // tangent while keeping this iterate and its load.
+                    const NativeTangentSample wrong{s.iteration, s.element, s.field,
+                        s.permutation, s.relativeMu, saturated, s.rhs};
+                    stale = xfemm_test::checkTangent(*view, wrong, law, source).matrixError;
+                }
+            }
+        });
+        session.setCircuitCurrent(session.model().circuit("phase"), current);
+        session.solve();
+        const auto &r = solver->nativeSolveReport().first;
+        REQUIRE(r.assemblies > 2 && !r.newtonSteps.empty() && r.newtonSteps.back().correction);
+        REQUIRE(worst < 1.e-10);
+        for (int count : counts)
+            REQUIRE(count + 1 == static_cast<int>(r.assemblies));
+        const auto driven = view->elementFor(4, 0);
+        if (pass == 0) {
+            first = B;
+            REQUIRE(mu[driven] > 1000.);
+        } else if (pass == 1) {
+            REQUIRE(shared > 1.e-4);
+            REQUIRE(B[driven] > 1.6 && mu[driven] < 80.);
+            REQUIRE(mu[view->elementFor(3, 0)] > 100. && mu[view->elementFor(5, 1)] > 200.);
+        } else {
+            REQUIRE(stale > 1.e-4);
+            for (std::size_t e = 0; e < B.size(); ++e)
+                REQUIRE(std::abs(first[e] - B[e]) < 1.e-10);
+        }
+    }
+    solver->setNativeNewtonPartition(nullptr);
+    REQUIRE(!session.materializationCount() && solver->nativeOrderingBuildCount() == 1);
+    return true;
+}
+
 // Checked ordinary and condensed Newton on a signed cut. The full reference
 // starts cold. Each condensed step is also checked at its own iterate.
 bool testNewtonCondensation()
@@ -1466,6 +1554,7 @@ int main()
         {"I2-materialized-weld-closure", [] { return testWeldAndClosure(false); }},
         {"I2-rejected-move", testRejectedMove},
         {"M1-Newton-condensation", testNewtonCondensation},
+        {"M2-occurrence-tangents", testOccurrenceTangents},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},
     };
