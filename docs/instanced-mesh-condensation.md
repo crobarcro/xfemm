@@ -357,6 +357,51 @@ against forced L6 rebuilding. The repeated machine operators match
 between solves. The rotated occurrences did not match one another
 exactly in these measurements. Continue to budget a factor per domain.
 
+### L8 implicit trace solve
+
+Select `setNativeAssemblyPartition(plan, {}, true, NativeRecovery::Implicit, true)`
+for the real, linear diagnostic. The last flag enables the same verified
+generation lifetime as L7. Omitting it forces fresh factors. The selected
+field backend still holds the original constrained equations for residual
+checks, solution publication and post-processing. The trace solve is a
+separate, explicitly selected matrix-free PCG implementation. No trace
+matrix is passed to the legacy or PETSc solver. Requesting H3 on this
+path fails. It never retries using an explicit Schur solve.
+
+* [Local elimination](../cfemm/fsolver/NativeLocalSchur.cpp) factors
+  $K_{ii}$ and projects the current load. Skip the packed triangle and
+  the panel solves entirely. Only the exact interior key is needed.
+  Its empty trace key is distinct from every explicit block with private
+  rows. Even on a hit, use the new block's dimensions, coupling and RHS.
+* [Retained assembly](../cfemm/fsolver/NativeRetainedSystem.cpp) sums
+  sparse $K_{bb}$, global elements and AGE terms once into an upper
+  triangle $B$. Reuse the recovery maps and sparse couplings to subtract
+  $K_{ib}^T K_{ii}^{-1} K_{ib}v$ for each domain on each multiply. One
+  work vector suffices for the largest interior. A block without
+  coupling contributes no triangular solve to a multiply.
+* For the prescribed vector $d$ and signed injection $P$, solve
+  $P^T S P u=P^T(g-Sd)$ and recover $x_b=d+Pu$. A nonzero $d$ costs
+  another operator application. Signed pairs have one free coordinate
+  with weights $(1,1)$ or $(1,-1)$. This gives the signed sum of both
+  equations, including both copies of an edge joining the endpoints.
+  Pairs with both values prescribed must agree with the sign. Reject
+  one-sided prescriptions and overlapping pairs because equivalence
+  with sequential constraint averaging has not been established there.
+* Factor $P^T B P$ afresh with the L4 sparse LDLᵀ kernel. This is the
+  trace principal part before interior elimination, positive definite
+  when the constrained full system is SPD. It omits the effects of
+  interior relaxation. Rebuild even when only excitation changes.
+  Check pivots and PCG curvature, cap iterations at 10,000 and stop
+  on the requested relative Euclidean residual of the reduced equations.
+  Reapply the operator for an independent trace residual, recover every
+  private row and require the original L6 residual checks before cache
+  publication. No gauge shift or extra symmetry constraint is introduced.
+
+[Paired measurements](benchmarks/native-implicit.md) separate preconditioner
+setup, solves, operator applications and recovery. L8 keeps the full
+verification matrix and the cost of assembling it. The time and memory
+of a production solver without that matrix remain unmeasured.
+
 ## Integration with xfemm
 
 1. In [native_static2d.cpp](../cfemm/fsolver/native_static2d.cpp) resolve

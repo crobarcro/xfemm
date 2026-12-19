@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear operator reuse verified through L7.**
+**Stage 7 shared contracts implemented. Linear condensation verified through L8.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -605,9 +605,13 @@ and electrical tests pass on that path and on the original nonlinear
 controls.
 [L7](benchmarks/native-reuse.md) compares exact local reuse with forced
 L6 rebuilding across excitation and 17-position sweeps. It recomputes
-all local loads and the global interface system. Use L6 for independent
-field checks and L7 for explicit operator costs during L8. J1 can
-proceed independently.
+all local loads and the global interface system.
+[L8](benchmarks/native-implicit.md) verifies implicit actions and recovered
+fields against both explicit partitions. Implicit application reduced
+trace storage. It was faster on the sector and slower on the ring.
+Use L9 to compare these candidates with ordinary solvers on complete
+workloads before recommending a performance mode. J1 can proceed
+independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

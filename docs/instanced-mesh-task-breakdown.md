@@ -33,7 +33,9 @@ the ordinary linear solve. [L6](benchmarks/native-recovery.md) verifies
 the recovered linear field and circuit results using both materialised
 and ordinary native controls. [L7](benchmarks/native-reuse.md) checks
 exact operator sharing and compares repeated drives and positions with
-fresh L6 solves. L8 onwards and all of J, K and M–O remain open.
+fresh L6 solves. [L8](benchmarks/native-implicit.md) verifies implicit
+actions, recovery and storage against the explicit partitions. L9 and
+all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -575,15 +577,14 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [L8](#milestone-l--linear-subdomain-condensation).
-   Compare implicit local actions with explicit L4 blocks on the small
-   examples first. Check basis vectors and signed cuts, then full fields,
-   physical outputs and residuals against L6. Count local triangular
-   solves, Krylov iterations and preconditioner cost. Repeat the
-   [L7 paired sweeps](benchmarks/native-reuse.md) for both partitions.
+1. Continue with [L9](#milestone-l--linear-subdomain-condensation).
+   Use the [L8 comparisons](benchmarks/native-implicit.md) to select
+   explicit triples and tiles on the ring and implicit tiles on the
+   sector. Compare with ordinary packed PCG and PETSc including eligible
+   warm starts. Include verification, recovery, isolated peak storage and
+   post-processing costs in the break-even study.
 2. Take J and L as independent work streams. Demonstrate J7 without
-   condensation. For L9 compare with the fastest ordinary controls and
-   include verification, recovery, peak storage and post-processing costs.
+   condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
    A combined linear demonstration can precede the nonlinear work.
 4. Use N6 to decide where to recommend the new paths. K5, M8 and O are
@@ -694,7 +695,7 @@ A mapped AGE is outside this exit check.
 - [x] **L7** Reuse equivalent numeric blocks. Depends on L6. Count hits
   for identical operators with different loads and misses after a local
   material, weld, frame or boundary change. Compare with reuse disabled.
-- [ ] **L8** Apply the Schur operator implicitly. Depends on L6. Compare
+- [x] **L8** Apply the Schur operator implicitly. Depends on L6. Compare
   actions on basis and test vectors, reconstructed solutions and memory
   with L4–L6. Include local solves in the cost.
 - [ ] **L9** Qualify the linear path. Depends on L7 and L8. Publish cold
