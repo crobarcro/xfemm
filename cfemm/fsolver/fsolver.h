@@ -47,6 +47,7 @@
 #include "CPointProp.h"
 #include "mesh/LogicalMeshView.h"
 #include "mesh/SolverMesh.h"
+#include "NativeRetainedSystem.h"
 
 namespace femm {
 class FSolverAnalysisBackend;
@@ -67,6 +68,7 @@ struct NativeStaticSolveReport {
     std::size_t domains = 0, retainedDofs = 0;
     std::size_t localElements = 0, globalElements = 0;
     std::size_t iiEntries = 0, ibEntries = 0, bbEntries = 0;
+    NativeRetainedResult retained;
     std::size_t assemblies = 0;
     std::size_t linearIterations = 0;
     // Norm of the constrained nonlinear residual relative to that assembly's
@@ -158,7 +160,8 @@ public:
                        const std::vector<double> *seed = nullptr,
                        bool cacheIsotropicStiffness = false, bool batchVolume = false,
                        const femm::mesh::ElementPartition *partition = nullptr,
-                       const femm::NativeBlockObserver &observe = {});
+                       const femm::NativeBlockObserver &observe = {},
+                       femm::LinearSystemBackend<double> *retainedBackend = nullptr);
     /**
      * @brief WriteStatic2D
      * @param L

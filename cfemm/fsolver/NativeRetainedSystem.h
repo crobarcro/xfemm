@@ -15,7 +15,7 @@ struct NativeRetainedResult {
     std::vector<double> values;
     std::size_t upperEntries = 0;
     int iterations = 0;
-    double residual = 0., solveSeconds = 0., schurSeconds = 0.;
+    double residual = 0., assemblySeconds = 0., solveSeconds = 0., schurSeconds = 0.;
 };
 
 // The caller maps logical nodes to full solver rows. Only this class
@@ -33,6 +33,7 @@ public:
 
 private:
     int index(int row) const;
+    void reserveSignedEdges();
     std::vector<int> full, compact;
     std::vector<std::vector<std::pair<int, double>>> upper;
     std::vector<double> load;

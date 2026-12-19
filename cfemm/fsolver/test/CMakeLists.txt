@@ -372,6 +372,15 @@ set_tests_properties(instanced_linear_scatter PROPERTIES
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "schur_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
 
+add_test(NAME instanced_linear_retained
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/retained-sector" --verify-retained)
+set_tests_properties(instanced_linear_retained PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "retained_check nodes=40329 drive=moved current_A=1.25 inner_deg=5.25 partition=tiles")
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"

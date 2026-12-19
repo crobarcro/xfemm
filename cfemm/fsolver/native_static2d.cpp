@@ -58,13 +58,20 @@ struct ElementContribution {
 };
 
 void scatterElement(femm::LinearSystemBackend<double> &system,
-                    const std::array<int, 3> &nodes, const ElementContribution &local)
+                    const std::array<int, 3> &nodes, const ElementContribution &local,
+                    femm::NativeRetainedSystem *retained = nullptr)
 {
     int index = 0;
     for (int j = 0; j < 3; ++j) {
-        for (int k = j; k < 3; ++k)
-            system.add_to(local.upper[index++], nodes[j], nodes[k]);
+        for (int k = j; k < 3; ++k) {
+            const double value = local.upper[index++];
+            system.add_to(value, nodes[j], nodes[k]);
+            if (retained)
+                retained->add(nodes[j], nodes[k], value);
+        }
         system.rhs()[nodes[j]] += local.rhs[j];
+        if (retained)
+            retained->addLoad(nodes[j], local.rhs[j]);
     }
 }
 
@@ -138,8 +145,19 @@ public:
     }
 
     template<typename Mapping>
+    std::vector<int> retainedRows(const Mapping &mapped) const
+    {
+        std::vector<int> rows;
+        rows.reserve(dofs.retainedCount());
+        for (MeshIndex i = 0; i < view.nodeCount(); ++i)
+            if (dofs.owner(i) == Plan::Global)
+                rows.push_back(mapped(i));
+        return rows;
+    }
+
+    template<typename Mapping>
     void scatter(femm::LinearSystemBackend<double> &system, const Mapping &mapped,
-                 const femm::NativeBlockObserver &observe) const
+                 const femm::NativeBlockObserver &observe, femm::NativeRetainedSystem *retained) const
     {
         if (report.localElements + report.globalElements != view.elementCount())
             throw std::logic_error("incomplete local assembly");
@@ -147,6 +165,12 @@ public:
             const auto &block = item.second;
             if (observe)
                 observe(item.first, block);
+            if (retained) {
+                std::vector<int> trace;
+                for (auto i = block.interior; i < block.nodes.size(); ++i)
+                    trace.push_back(mapped(block.nodes[i]));
+                retained->addBlock(item.first, block, trace);
+            }
             for (std::size_t i = 0; i < block.rows.size(); ++i) {
                 const int row = mapped(block.nodes[i]);
                 system.rhs()[row] += block.rows[i].rhs;
@@ -305,14 +329,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             bool checkNonlinearResidual, const std::vector<double> *seed,
                             bool cacheIsotropicStiffness, bool batchVolume,
                             const femm::mesh::ElementPartition *partition,
-                            const femm::NativeBlockObserver &observe)
+                            const femm::NativeBlockObserver &observe,
+                            femm::LinearSystemBackend<double> *retainedBackend)
 {
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
     report = {};
     report.status = NativeStatus::SetupFailure;
-    if (observe && !partition)
-        throw std::invalid_argument("local block observer requires a partition");
+    if ((observe || retainedBackend) && !partition)
+        throw std::invalid_argument("local diagnostics require a partition");
     if (ProblemType != femm::PLANAR)
         return 0;
     if (Frequency != 0)
@@ -592,6 +617,16 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (iteration > 0)
             L.wipe();
 
+        // A separate diagnostic system leaves the full control and its
+        // externally visible ordering, field and post-processing untouched.
+        std::unique_ptr<LocalAssembly> blocks;
+        std::unique_ptr<femm::NativeRetainedSystem> retained;
+        if (partition) {
+            blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist, report);
+            if (retainedBackend)
+                retained = std::make_unique<femm::NativeRetainedSystem>(nodeCount, blocks->retainedRows(mapped));
+        }
+
         // Air-gap element contributions.
         for (std::size_t i = 0; i < ages.size(); ++i) {
             double MG[10][10];
@@ -856,8 +891,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 for (int ii = 0; ii < 10; ++ii)
                     nn[ii] = mapped(static_cast<std::size_t>(nn[ii]));
                 for (int ii = 0; ii < 10; ++ii)
-                    for (int jj = ii; jj < 10; ++jj)
-                        L.add_to(MG[ii][jj] * ww[ii] * ww[jj], nn[ii], nn[jj]);
+                    for (int jj = ii; jj < 10; ++jj) {
+                        const double value = MG[ii][jj] * ww[ii] * ww[jj];
+                        L.add_to(value, nn[ii], nn[jj]);
+                        if (retained)
+                            retained->add(nn[ii], nn[jj], value);
+                    }
             }
         }
 
@@ -1115,13 +1154,13 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     scatter(e, evaluate(e, nullptr));
             }
         };
-        if (partition) {
-            LocalAssembly blocks(view, *partition, nodeproplist, lineproplist, report);
+        if (blocks) {
             distribute([&](std::size_t e, const ElementContribution &local) {
-                if (!blocks.accumulate(e, local))
-                    scatterElement(L, elementNodes[e], local);
+                if (!blocks->accumulate(e, local))
+                    scatterElement(L, elementNodes[e], local, retained.get());
             });
-            blocks.scatter(L, mapped, observe);
+            blocks->scatter(L, mapped, observe, retained.get());
+            blocks.reset();
         } else {
             distribute([&](std::size_t e, const ElementContribution &local) {
                 scatterElement(L, elementNodes[e], local);
@@ -1131,15 +1170,24 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             std::chrono::steady_clock::now() - volumeStart).count();
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
 
+        const auto prescribe = [&](int row, double value) {
+            L.set_value(row, value);
+            if (retained)
+                retained->prescribe(row, value);
+        };
+
         // Point currents and fixed point values.
         for (std::size_t i = 0; i < nodeCount; ++i) {
             const std::int32_t raw = view.nodeBoundaryMarker(static_cast<MeshIndex>(i));
             const int marker = raw > 1 ? raw - 2 : -1;
             if (marker < 0 || marker >= NumPointProps)
                 continue;
-            L.rhs()[mapped(i)] += 0.01 * nodeproplist[marker].J.re;
+            const double current = 0.01 * nodeproplist[marker].J.re;
+            L.rhs()[mapped(i)] += current;
+            if (retained)
+                retained->addLoad(mapped(i), current);
             if (nodeproplist[marker].J.re == 0 && nodeproplist[marker].J.im == 0)
-                L.set_value(mapped(i), nodeproplist[marker].A.re / c);
+                prescribe(mapped(i), nodeproplist[marker].A.re / c);
         }
 
         // Fixed boundary conditions along segments.
@@ -1169,16 +1217,17 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                                 theta * lineproplist[side].A2;
                     }
                     value *= std::cos(lineproplist[side].phi * DEG);
-                    L.set_value(node, value / c);
+                    prescribe(node, value / c);
                 }
             }
         }
 
         // Ordinary periodic and antiperiodic constraints.
         for (const auto &constraint : view.periodicConstraints()) {
-            L.constrain_periodic(mapped(constraint.first), mapped(constraint.second),
-                                 constraint.periodicity ==
-                                     femm::mesh::SolverMesh::Periodicity::Antiperiodic);
+            const bool anti = constraint.periodicity == femm::mesh::SolverMesh::Periodicity::Antiperiodic;
+            L.constrain_periodic(mapped(constraint.first), mapped(constraint.second), anti);
+            if (retained)
+                retained->constrain(mapped(constraint.first), mapped(constraint.second), anti);
         }
 
         ++report.assemblies;
@@ -1187,6 +1236,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         ++planarStatistics.assemblies;
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
+        if (retained) {
+            report.retained = retained->solve(*retainedBackend, std::min(Precision, L.precision()));
+            retained.reset();
+        }
 
         const bool solveCorrection = verifyResidual && smallUpdate;
         const bool checkingSeed = seeded && iteration == 0;

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <set>
 
 namespace femm {
 
@@ -70,9 +71,45 @@ void NativeRetainedSystem::constrain(int a, int b, bool anti)
     pairs.emplace_back(index(a), index(b), anti);
 }
 
+// Signed averaging couples both endpoints to the union of their
+// neighbours. AIJ discards unused capacity at final assembly, so insert
+// these structural zeros before the first constraint flushes the matrix.
+// Track adjacency only for participating rows, in constraint order.
+void NativeRetainedSystem::reserveSignedEdges()
+{
+    if (pairs.empty())
+        return;
+    std::vector<bool> paired(full.size());
+    for (const auto &pair : pairs)
+        paired[std::get<0>(pair)] = paired[std::get<1>(pair)] = true;
+    std::vector<std::set<int>> adjacent(full.size());
+    for (int i = 0; i < static_cast<int>(full.size()); ++i)
+        for (const auto &entry : upper[i]) {
+            if (paired[i])
+                adjacent[i].insert(entry.first);
+            if (paired[entry.first])
+                adjacent[entry.first].insert(i);
+        }
+    const auto extend = [&](int a, int b) {
+        for (int j : adjacent[b]) {
+            if (j == a || j == b || !adjacent[a].insert(j).second)
+                continue;
+            upper[std::min(a, j)].emplace_back(std::max(a, j), 0.);
+            if (paired[j])
+                adjacent[j].insert(a);
+        }
+    };
+    for (const auto &pair : pairs) {
+        extend(std::get<0>(pair), std::get<1>(pair));
+        extend(std::get<1>(pair), std::get<0>(pair));
+    }
+}
+
 NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
                                                   double precision)
 {
+    const auto assemblyStart = RetainedClock::now();
+    reserveSignedEdges();
     // Coalesce overlaps in insertion order. Count each symmetric partner
     // for AIJ preallocation, before the backend applies signed constraints.
     std::vector<int> sizes(full.size());
@@ -122,6 +159,7 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
     NativeRetainedResult result;
     result.schurSeconds = schurSeconds;
     const auto start = RetainedClock::now();
+    result.assemblySeconds = std::chrono::duration<double>(start - assemblyStart).count();
     const auto report = backend.solve({});
     result.solveSeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
     if (!report.converged)
