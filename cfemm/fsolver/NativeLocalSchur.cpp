@@ -137,21 +137,22 @@ std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) con
 }
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                                   std::size_t panelWidth)
-    : NativeLocalSchur(domain, block, panelWidth, nullptr)
+                                   std::size_t panelWidth, bool implicit)
+    : NativeLocalSchur(domain, block, panelWidth, nullptr, implicit)
 {}
 
 std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block) const
 {
     const auto n = block.interior;
-    std::vector<double> q(n), load(traceSize);
+    const auto b = block.rows.size() - n;
+    std::vector<double> q(n), load(b);
     for (std::size_t i = 0; i < block.rows.size(); ++i) {
         const double value = block.rows[i].rhs;
         if (!std::isfinite(value))
             throw std::invalid_argument("non-finite local load");
         (i < n ? q[i] : load[i - n]) = value;
     }
-    if (n && traceSize) {
+    if (n && b) {
         solvePanel(q, 1);
         for (std::size_t i = 0; i < n; ++i)
             for (const auto &entry : block.rows[i].upper)
@@ -163,7 +164,8 @@ std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block
 }
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                                   std::size_t panelWidth, std::shared_ptr<const Factor> existing)
+                                   std::size_t panelWidth, std::shared_ptr<const Factor> existing,
+                                   bool implicit)
     : numeric(std::move(existing))
 {
     const auto n = block.interior;
@@ -171,17 +173,19 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
     if (!panelWidth || n > count || block.nodes.size() != count)
         throw std::invalid_argument("invalid local block dimensions or panel width");
     const auto b = count - n;
-    if (b && b >= std::numeric_limits<std::size_t>::max() / b)
+    if (!implicit && b && b >= std::numeric_limits<std::size_t>::max() / b)
         throw std::length_error("local Schur block too large");
-    packed.resize(offset(b));
-    traceSize = b;
-    std::vector<std::vector<Entry>> coupling(b);
+    traceSize = implicit ? 0 : b;
+    packed.resize(offset(traceSize));
+    std::vector<std::vector<Entry>> coupling(traceSize);
     for (std::size_t i = 0; i < count; ++i) {
         const auto &row = block.rows[i];
         for (const auto &entry : row.upper) {
             const auto j = entry.first;
             if (j < i || j >= count || !std::isfinite(entry.second))
                 throw std::invalid_argument("invalid local upper triangle");
+            if (implicit)
+                continue;
             if (i >= n)
                 packed[offset(j - n) + i - n] = entry.second;
             else if (j >= n)
@@ -195,7 +199,7 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     }
     reduced = condenseLoad(block);
-    if (!n || !b)
+    if (implicit || !n || !b)
         return;
 
     // S = Kbb - Kib^T solve(Kii, Kib). Discard each solved panel.

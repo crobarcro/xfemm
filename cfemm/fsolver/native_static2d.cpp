@@ -350,7 +350,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             femm::LinearSystemBackend<double> *retainedBackend,
                             femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache)
 {
-    if (blockCache && recovery != femm::NativeRecovery::KeepFactors)
+    if (blockCache && recovery != femm::NativeRecovery::KeepFactors && recovery != femm::NativeRecovery::Implicit)
         throw std::invalid_argument("operator reuse requires kept factors");
     const bool recover = recovery != femm::NativeRecovery::None;
     if (recover && !retainedBackend)

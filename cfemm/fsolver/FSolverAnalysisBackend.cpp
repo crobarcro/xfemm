@@ -495,6 +495,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto system = create_backend<double>(kind);
     if (!system)
         return false;
+    if (m_nativeMultigrid && m_recovery == NativeRecovery::Implicit)
+        throw std::invalid_argument("implicit trace PCG does not support multigrid");
     if (m_nativeMultigrid && !system->enableReusableMultigrid())
         throw std::invalid_argument("native multigrid requires the PETSc backend");
     system->set_precision(m_solver->Precision);

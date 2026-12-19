@@ -105,7 +105,7 @@ public:
                                     NativeBlockObserver observe = {}, bool solveRetained = false,
                                     NativeRecovery recovery = NativeRecovery::None,
                                     bool reuseOperators = false) {
-        if (reuseOperators && recovery != NativeRecovery::KeepFactors)
+        if (reuseOperators && recovery != NativeRecovery::KeepFactors && recovery != NativeRecovery::Implicit)
             throw std::invalid_argument("operator reuse requires kept factors");
         if (recovery != NativeRecovery::None && !solveRetained)
             throw std::invalid_argument("recovery requires a retained solve");

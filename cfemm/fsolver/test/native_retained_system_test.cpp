@@ -93,6 +93,71 @@ void reject(F operation)
     throw std::runtime_error("invalid retained assembly accepted");
 }
 
+void implicitActions()
+{
+    // Two private rows, two traces in reverse solver order. Kii^-1 =
+    // [3 1; 1 2]/5, Kib = [-1 0; 0 -2], Kbb = [4 -1; -1 5].
+    NativeLocalBlock block{2, {0, 1, 2, 3}, {
+        {1., {{0, 2.}, {1, -1.}, {2, -1.}}},
+        {-2., {{1, 3.}, {3, -2.}}},
+        {3., {{2, 4.}, {3, -1.}}},
+        {4., {{3, 5.}}}
+    }};
+    NativeLocalSchur local(7, block, 32, true);
+    check(!local.packedBytes() && !local.panelBytes());
+    close(local.load()[0], 3.2);
+    close(local.load()[1], 2.8);
+    NativeBlockCache cache;
+    for (int step = 0; step < 3; ++step) {
+        NativeRetainedSystem reference(4, {1, 3}, NativeRecovery::KeepFactors);
+        NativeRetainedSystem test(4, {1, 3}, NativeRecovery::Implicit, &cache);
+        for (auto *s : {&reference, &test})
+            s->addBlock(7, block, {3, 1}, {0, 2});
+        reject([&] { test.apply({1.}); });
+        for (const std::vector<double> &v : std::vector<std::vector<double>>{
+                 {1., 0.}, {0., 1.}, {2.5, -1.25}, {0., 0.}}) {
+            const auto expected = reference.apply(v);
+            const auto y = test.apply(v);
+            close(y[0], expected[0]);
+            close(y[1], expected[1]);
+            if (!step) {
+                close(y[0], 3.4 * v[0] - 1.4 * v[1]);
+                close(y[1], 3.4 * v[1] - 1.4 * v[0]);
+            }
+        }
+        for (auto *s : {&reference, &test})
+            s->prescribe(1, -1.);
+        std::vector<double> a, b;
+        solve(reference, a, 4);
+        const auto result = solve(test, b, 4);
+        for (int i = 0; i < 4; ++i)
+            close(a[i], b[i]);
+        const auto &r = result.reuse;
+        check(!r.schurBytes && !r.schurBuilds && !r.schurHits && r.factorHits == (step == 1));
+        check(result.implicit.applications == 3 && result.implicit.localSolves == 3 &&
+              result.implicit.preconditionerSolves == 1);
+        test.commitReuse();
+        block.rows[0].upper.back().second -= .25;
+        block.rows[2].upper.front().second += 1.;
+        block.rows[0].rhs += 1.;
+        if (step)
+            block.rows[0].upper.front().second += 1.;
+    }
+
+    NativeRetainedSystem seams(3, {0, 1, 2}, NativeRecovery::Implicit);
+    seams.constrain(0, 1, false);
+    seams.constrain(1, 2, true);
+    std::vector<double> x;
+    reject([&] { solve(seams, x, 3); });
+    NativeRetainedSystem zero(2, {1}, NativeRecovery::Implicit);
+    zero.addBlock(1, tile(0.), {1}, {0});
+    check(!solve(zero, x, 2).iterations);
+    close(x[0], 0.);
+    zero.prescribe(1, 3.);
+    check(!solve(zero, x, 2).iterations);
+    close(x[0], 1.5);
+}
+
 void reuseOperators()
 {
     NativeBlockCache cache;
@@ -156,8 +221,9 @@ int main()
 {
     try {
         reuseOperators();
+        implicitActions();
         std::vector<double> x;
-        for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor}) {
+        for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor, NativeRecovery::Implicit}) {
             shared(false, policy);
             shared(true, policy);
             signedPair(false, policy);

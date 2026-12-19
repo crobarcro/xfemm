@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <set>
 
 namespace femm {
@@ -14,7 +15,7 @@ NativeRetainedSystem::NativeRetainedSystem(std::size_t fieldCount, std::vector<i
     : policy(recovery), previous(cache), full(std::move(retainedRows)),
       compact(fieldCount, -1), upper(full.size()), load(full.size())
 {
-    if (cache && policy != NativeRecovery::KeepFactors)
+    if (cache && policy != NativeRecovery::KeepFactors && policy != NativeRecovery::Implicit)
         throw std::invalid_argument("numeric reuse requires kept factors");
     if (full.empty() || full.size() > std::numeric_limits<int>::max())
         throw std::invalid_argument("invalid retained system dimension");
@@ -59,7 +60,7 @@ void NativeBlockCache::Key::finishRow()
 
 NativeBlockCache::Operator NativeBlockCache::acquire(
     std::size_t domain, const NativeLocalBlock &block, const NativeBlockCache &previous,
-    NativeReuseStatistics &stats, std::vector<double> &load)
+    NativeReuseStatistics &stats, std::vector<double> &load, bool implicit)
 {
     Key interior, trace;
     const auto n = block.interior;
@@ -67,16 +68,21 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
     if (n > count || block.nodes.size() != count)
         throw std::invalid_argument("invalid cached block dimensions");
     interior.ends.reserve(n);
-    trace.ends.reserve(count);
+    // Implicit entries cache only Kii. An empty trace key cannot match
+    // an explicit entry, which always has one end offset per local row.
+    if (!implicit)
+        trace.ends.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         for (const auto &entry : block.rows[i].upper) {
             if (entry.first < i || entry.first >= count || !std::isfinite(entry.second))
                 throw std::invalid_argument("invalid cached coefficient");
-            (entry.first < n ? interior : trace).entries.push_back(entry);
+            if (entry.first < n || !implicit)
+                (entry.first < n ? interior : trace).entries.push_back(entry);
         }
         if (i < n)
             interior.finishRow();
-        trace.finishRow();
+        if (!implicit)
+            trace.finishRow();
     }
 
     // Search this assembly first, then the last successful assembly.
@@ -98,7 +104,8 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
 
     if (op) {
         ++stats.factorHits;
-        ++stats.schurHits;
+        if (!implicit)
+            ++stats.schurHits;
         load = op->condenseLoad(block);
     } else {
         std::shared_ptr<const NativeLocalSchur::Factor> factor;
@@ -110,9 +117,10 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
             ++stats.factorHits;
         else
             ++stats.factorBuilds;
-        ++stats.schurBuilds;
+        if (!implicit)
+            ++stats.schurBuilds;
         auto built = std::shared_ptr<NativeLocalSchur>(
-            new NativeLocalSchur(domain, block, 32, std::move(factor)));
+            new NativeLocalSchur(domain, block, 32, std::move(factor), implicit));
         load.swap(built->reduced);
         op = std::move(built);
     }
@@ -149,29 +157,36 @@ void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &
     std::shared_ptr<const NativeLocalSchur> schur;
     std::shared_ptr<NativeLocalSchur> fresh;
     std::vector<double> projected;
+    const bool implicit = policy == NativeRecovery::Implicit;
     if (previous && block.interior) {
-        schur = next.acquire(domain, block, *previous, reuse, projected);
+        schur = next.acquire(domain, block, *previous, reuse, projected, implicit);
     } else {
-        fresh = std::make_shared<NativeLocalSchur>(domain, block);
+        fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit);
         schur = fresh;
         if (block.interior) {
             ++reuse.factorBuilds;
-            ++reuse.schurBuilds;
+            if (!implicit)
+                ++reuse.schurBuilds;
         }
     }
     ++reuse.loadBuilds;
     const auto &rhs = fresh ? fresh->load() : projected;
     for (std::size_t j = 0; j < trace.size(); ++j) {
         addLoad(trace[j], rhs[j]);
-        for (std::size_t i = 0; i <= j; ++i)
-            add(trace[i], trace[j], schur->coefficient(i, j));
+        if (implicit) {
+            for (const auto &entry : block.rows[block.interior + j].upper)
+                add(trace[j], trace[entry.first - block.interior], entry.second);
+        } else {
+            for (std::size_t i = 0; i <= j; ++i)
+                add(trace[i], trace[j], schur->coefficient(i, j));
+        }
     }
     if (recovering() && block.interior) {
         RecoveryBlock saved;
         saved.domain = domain;
         saved.rows = std::move(privateRows);
         const auto n = block.interior;
-        if (policy == NativeRecovery::KeepFactors) {
+        if (implicit || policy == NativeRecovery::KeepFactors) {
             if (fresh)
                 fresh->releaseTrace();
             saved.factor = std::move(schur);
@@ -252,7 +267,8 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
     if (recovering() != bool(field) || field == &backend)
         throw std::invalid_argument("recovery needs a separate full system");
     const auto assemblyStart = RetainedClock::now();
-    reserveSignedEdges();
+    if (policy != NativeRecovery::Implicit)
+        reserveSignedEdges();
     // Coalesce overlaps in insertion order. Count each symmetric partner
     // for AIJ preallocation, before the backend applies signed constraints.
     std::vector<int> sizes(full.size());
@@ -273,6 +289,21 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
             }
         }
         row.resize(used);
+    }
+    const auto upperBytes = [&]() {
+        std::size_t bytes = upper.size() * sizeof(upper.front());
+        for (const auto &row : upper)
+            bytes += row.capacity() * sizeof(row.front());
+        return bytes;
+    };
+    if (policy == NativeRecovery::Implicit) {
+        const auto start = RetainedClock::now();
+        auto result = solveImplicit(precision);
+        result.upperBytes = upperBytes();
+        result.assemblySeconds = std::chrono::duration<double>(start - assemblyStart).count();
+        recover(result, *field);
+        recovered = true;
+        return result;
     }
     if (!backend.createWithRowSizes(sizes))
         throw std::runtime_error("could not allocate retained system");
@@ -300,6 +331,7 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
         backend.constrain_periodic(std::get<0>(pair), std::get<1>(pair), std::get<2>(pair));
 
     NativeRetainedResult result;
+    result.upperBytes = upperBytes();
     result.reuse = reuse;
     result.schurSeconds = schurSeconds;
     const auto start = RetainedClock::now();
@@ -338,6 +370,182 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
         recover(result, *field);
         recovered = true;
     }
+    return result;
+}
+
+std::vector<double> NativeRetainedSystem::apply(const std::vector<double> &x) const
+{
+    if (x.size() != full.size())
+        throw std::invalid_argument("incorrect trace vector length");
+    NativeImplicitStatistics stats;
+    std::vector<double> y;
+    multiply(x, y, stats);
+    return y;
+}
+
+void NativeRetainedSystem::multiply(const std::vector<double> &x, std::vector<double> &y,
+                                     NativeImplicitStatistics &stats) const
+{
+    const auto start = RetainedClock::now();
+    y.assign(x.size(), 0.);
+    for (std::size_t i = 0; i < upper.size(); ++i)
+        for (const auto &entry : upper[i]) {
+            const auto j = static_cast<std::size_t>(entry.first);
+            y[i] += entry.second * x[j];
+            if (i != j)
+                y[j] += entry.second * x[i];
+        }
+
+    // The sparse trace part includes Kbb, global elements and AGE.
+    // Subtract each Kib^T Kii^-1 Kib action using the recovery data.
+    if (policy == NativeRecovery::Implicit) {
+        std::vector<double> work;
+        for (const auto &block : recoveryBlocks) {
+            if (block.coupling.empty())
+                continue;
+            work.assign(block.rows.size(), 0.);
+            for (const auto &e : block.coupling)
+                work[e.local] += e.value * x[compact[e.traceRow]];
+            work = block.factor->solveInterior(std::move(work));
+            ++stats.localSolves;
+            for (const auto &e : block.coupling)
+                y[compact[e.traceRow]] -= e.value * work[e.local];
+        }
+    }
+    ++stats.applications;
+    stats.applySeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
+}
+
+// Diagnostic PCG for the real SPD path only. Use a sparse factor of the
+// uncondensed trace principal submatrix as a preconditioner. No backend
+// matrix entries or Schur columns are requested by this solver.
+NativeRetainedResult NativeRetainedSystem::solveImplicit(double precision) const
+{
+    if (!(precision > 0. && precision < 1.))
+        throw std::invalid_argument("invalid implicit solve precision");
+    const auto start = RetainedClock::now();
+    NativeRetainedResult result;
+    result.reuse = reuse;
+    result.schurSeconds = schurSeconds;
+    result.fullRows = full;
+    auto &stats = result.implicit;
+
+    // x = fixed + P u. Ordinary disjoint seam pairs have a single free
+    // coordinate with signs (+1,+/-1). Reject ambiguous signed chains.
+    const int n = static_cast<int>(full.size());
+    std::vector<int> parent(n), sign(n, 1), column(n, -1);
+    std::iota(parent.begin(), parent.end(), 0);
+    std::vector<bool> paired(n);
+    std::vector<double> known(n);
+    for (const auto &entry : fixed)
+        known[entry.first] = entry.second;
+    for (const auto &pair : pairs) {
+        const int a = std::get<0>(pair), b = std::get<1>(pair);
+        sign[b] = std::get<2>(pair) ? -1 : 1;
+        if (paired[a] || paired[b] || fixed.count(a) != fixed.count(b) ||
+            known[a] != sign[b] * known[b])
+            throw std::invalid_argument("implicit solve requires disjoint compatible seam pairs");
+        paired[a] = paired[b] = true;
+        parent[b] = a;
+    }
+    int m = 0;
+    for (int i = 0; i < n; ++i)
+        if (parent[i] == i && !fixed.count(i))
+            column[i] = m++;
+    for (int i = 0; i < n; ++i)
+        column[i] = column[parent[i]];
+
+    NativeLocalBlock trace;
+    trace.interior = m;
+    trace.nodes.resize(m);
+    trace.rows.resize(m);
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(load[i]))
+            throw std::invalid_argument("non-finite implicit load");
+        const int a = column[i];
+        if (a >= 0)
+            trace.nodes[a] = full[i];
+        for (const auto &entry : upper[i]) {
+            if (!std::isfinite(entry.second))
+                throw std::invalid_argument("non-finite implicit matrix");
+            result.upperEntries += entry.second != 0.;
+            const int j = entry.first, b = column[j];
+            if (a >= 0 && b >= 0) {
+                // Both symmetric entries contribute to a collapsed diagonal.
+                const int scale = (i != j && a == b) ? 2 : 1;
+                trace.rows[std::min(a, b)].add(std::max(a, b),
+                    scale * sign[i] * sign[j] * entry.second);
+            }
+        }
+    }
+    NativeLocalSchur preconditioner(0, trace);
+    trace = {};
+    stats.preconditionerBytes = preconditioner.factorBytes();
+    std::size_t largest = 0;
+    for (const auto &block : recoveryBlocks)
+        largest = std::max(largest, block.rows.size());
+    stats.workspaceBytes = (3 * n + 6 * m + largest) * sizeof(double) + 3 * n * sizeof(int);
+    stats.setupSeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
+
+    using Vector = std::vector<double>;
+    Vector expanded(n), action(n), rhs(m), x(m), direction(m), product(m);
+    const auto project = [&](const Vector &input, Vector &output) {
+        std::fill(output.begin(), output.end(), 0.);
+        for (int i = 0; i < n; ++i)
+            if (column[i] >= 0)
+                output[column[i]] += sign[i] * input[i];
+    };
+    const auto applyFree = [&](const Vector &v) {
+        for (int i = 0; i < n; ++i)
+            expanded[i] = column[i] < 0 ? 0. : sign[i] * v[column[i]];
+        multiply(expanded, action, stats);
+        project(action, product);
+    };
+    const auto dot = [](const Vector &a, const Vector &b) {
+        return std::inner_product(a.begin(), a.end(), b.begin(), 0.);
+    };
+    if (std::any_of(known.begin(), known.end(), [](double v) { return v != 0.; }))
+        multiply(known, action, stats);
+    for (int i = 0; i < n; ++i)
+        action[i] = load[i] - action[i];
+    project(action, rhs);
+    Vector residual = rhs;
+    const double b2 = dot(rhs, rhs);
+    double previousDot = 0.;
+    while (dot(residual, residual) > precision * precision * b2) {
+        if (result.iterations >= 10000)
+            throw std::runtime_error("implicit trace PCG iteration limit exceeded");
+        const auto before = RetainedClock::now();
+        auto z = preconditioner.solveInterior(residual);
+        ++stats.preconditionerSolves;
+        stats.preconditionerSeconds += std::chrono::duration<double>(RetainedClock::now() - before).count();
+        const double rho = dot(residual, z);
+        const double beta = result.iterations ? rho / previousDot : 0.;
+        for (int i = 0; i < m; ++i)
+            direction[i] = z[i] + beta * direction[i];
+        previousDot = rho;
+        applyFree(direction);
+        const double curvature = dot(direction, product);
+        if (!(rho > 0. && curvature > 0.) || !std::isfinite(rho) || !std::isfinite(curvature))
+            throw std::runtime_error("non-SPD implicit trace PCG step");
+        const double alpha = rho / curvature;
+        for (int i = 0; i < m; ++i) {
+            x[i] += alpha * direction[i];
+            residual[i] -= alpha * product[i];
+        }
+        ++result.iterations;
+    }
+    // Reapply the actual constrained operator independently of the recurrence.
+    applyFree(x);
+    for (int i = 0; i < m; ++i)
+        residual[i] = rhs[i] - product[i];
+    result.residual = std::sqrt(dot(residual, residual)) / (b2 > 0. ? std::sqrt(b2) : 1.);
+    if (!std::isfinite(b2) || !std::isfinite(result.residual) || result.residual > 1.e-5)
+        throw std::runtime_error("implicit trace residual exceeds tolerance");
+    for (int i = 0; i < n; ++i)
+        expanded[i] += known[i];
+    result.values = std::move(expanded);
+    result.solveSeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
     return result;
 }
 

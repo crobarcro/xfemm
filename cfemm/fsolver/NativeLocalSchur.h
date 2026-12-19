@@ -12,7 +12,7 @@ namespace femm {
 class NativeLocalSchur {
 public:
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                     std::size_t panelWidth = 32);
+                     std::size_t panelWidth = 32, bool implicit = false);
 
     double coefficient(std::size_t i, std::size_t j) const;
     const std::vector<double> &load() const { return reduced; }
@@ -52,7 +52,7 @@ private:
     // Only the cache may supply an already verified Kii factor.
     friend class NativeBlockCache;
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                     std::size_t panelWidth, std::shared_ptr<const Factor> existing);
+                     std::size_t panelWidth, std::shared_ptr<const Factor> existing, bool implicit);
     std::vector<double> condenseLoad(const NativeLocalBlock &block) const;
     void solvePanel(std::vector<double> &values, std::size_t width) const;
 };

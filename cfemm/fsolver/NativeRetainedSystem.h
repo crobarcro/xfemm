@@ -10,7 +10,7 @@
 
 namespace femm {
 
-enum class NativeRecovery { None, KeepFactors, Refactor };
+enum class NativeRecovery { None, KeepFactors, Refactor, Implicit };
 
 struct NativeReuseStatistics {
     std::size_t factorBuilds = 0, factorHits = 0;
@@ -40,12 +40,20 @@ class NativeBlockCache {
     std::map<Key, Traces> groups;
     Operator acquire(std::size_t domain, const NativeLocalBlock &block,
                      const NativeBlockCache &previous, NativeReuseStatistics &stats,
-                     std::vector<double> &load);
+                     std::vector<double> &load, bool implicit);
 };
 
 // Values are unscaled trace unknowns. The recovered field, if requested,
 // goes directly into the full system in its own solver ordering.
+struct NativeImplicitStatistics {
+    std::size_t applications = 0, localSolves = 0, preconditionerSolves = 0;
+    std::size_t preconditionerBytes = 0, workspaceBytes = 0;
+    double applySeconds = 0., preconditionerSeconds = 0., setupSeconds = 0.;
+};
+
 struct NativeRetainedResult {
+    NativeImplicitStatistics implicit;
+    std::size_t upperBytes = 0;
     std::vector<int> fullRows;
     std::vector<double> values;
     std::size_t upperEntries = 0;
@@ -72,6 +80,8 @@ public:
     void addLoad(int row, double value);
     void addBlock(std::size_t domain, const NativeLocalBlock &block,
                   const std::vector<int> &trace, std::vector<int> privateRows = {});
+    // Unconstrained operator in sorted retained order, for action checks.
+    std::vector<double> apply(const std::vector<double> &x) const;
     void prescribe(int row, double value);
     void constrain(int a, int b, bool anti);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
@@ -100,6 +110,9 @@ private:
     void recover(NativeRetainedResult &result, LinearSystemBackend<double> &field) const;
     int index(int row) const;
     void reserveSignedEdges();
+    void multiply(const std::vector<double> &x, std::vector<double> &y,
+                  NativeImplicitStatistics &stats) const;
+    NativeRetainedResult solveImplicit(double precision) const;
     std::vector<int> full, compact;
     std::vector<std::vector<std::pair<int, double>>> upper;
     std::vector<double> load;
