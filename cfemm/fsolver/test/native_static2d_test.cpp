@@ -735,7 +735,7 @@ bool testRetainedSector()
         REQUIRE(!report.retained.recovered);
         const auto full = backend->solvedSystem().solution();
         const std::vector<double> expected(full.begin(), full.end());
-        for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor}) {
+        for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor, NativeRecovery::Implicit}) {
             backend->setNativeAssemblyPartition(plan, {}, true, policy);
             session.solve();
             REQUIRE(retainedMatches(*backend));
@@ -869,6 +869,20 @@ bool testWeldedBlockLoad()
 
     local.solve();
     REQUIRE(backend->nativeSolveReport().first.retained.reuse.schurHits == 2);
+    backend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::Implicit, true);
+    const auto implicit = xfemm_test::compareMatrixFieldSessions(oracle, *flat, local, *backend);
+    REQUIRE(implicit.passed && implicit.comparedElements == 12);
+    REQUIRE(retainedMatches(*backend));
+    local.solve();
+    const auto &z = backend->nativeSolveReport().first.retained;
+    REQUIRE(z.reuse.factorHits == 2 && !z.reuse.schurBytes && z.implicit.localSolves);
+    backend->setNativeMultigrid(true);
+    try {
+        local.solve();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    backend->setNativeMultigrid(false);
+    backend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
     // A stale plan, nonlinear physics or expanded path must fail explicitly.
     input.instances.back().seamConnections.clear();
     local.setInstancedMesh(input);

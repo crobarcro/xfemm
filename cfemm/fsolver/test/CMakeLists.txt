@@ -429,6 +429,13 @@ foreach(sweep loads positions)
     set_tests_properties(instanced_linear_reuse_${sweep} PROPERTIES
         ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
         LABELS "magnetics;solver;instanced;native;AGE;machine;L7" TIMEOUT 480)
+    add_test(NAME instanced_linear_implicit_${sweep}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --implicit-sweep ${sweep} ${plan})
+    set_tests_properties(instanced_linear_implicit_${sweep} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine;L8" TIMEOUT 480)
     if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         foreach(partition tiles triples)
             add_test(NAME native_reuse_ring_${sweep}_${partition}
@@ -437,6 +444,13 @@ foreach(sweep loads positions)
             set_tests_properties(native_reuse_ring_${sweep}_${partition} PROPERTIES
                 ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
                 LABELS "magnetics;solver;instanced;native;AGE;machine;L7;extended-machine"
+                TIMEOUT 4200 RUN_SERIAL TRUE)
+            add_test(NAME native_implicit_ring_${sweep}_${partition}
+                COMMAND instanced_solver_benchmark --method native --template-ordering
+                    --tiled "${radial_machine_tiled_fixture}" --implicit-sweep ${sweep} ${partition})
+            set_tests_properties(native_implicit_ring_${sweep}_${partition} PROPERTIES
+                ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+                LABELS "magnetics;solver;instanced;native;AGE;machine;L8;extended-machine"
                 TIMEOUT 4200 RUN_SERIAL TRUE)
         endforeach()
     endif()

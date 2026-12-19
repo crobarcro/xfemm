@@ -76,7 +76,7 @@ struct Options {
     std::string linearExperiment;
     bool sweep = false;
     std::string reuseSweep, reusePartition;
-    bool cachedFirst = false;
+    bool cachedFirst = false, implicitSweep = false;
     Verification verify = Verification::None;
     bool tightPrecision = false;
     std::string templateCache;
@@ -685,7 +685,7 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
         owners.push_back(i < rotors || options.reusePartition == "tiles" ? i : rotors + (i - rotors) / 3);
     auto plan = std::make_shared<Partition>(Partition::byInstance(*view, owners));
 
-    // Independent L6 session. Never toggle the candidate's plan or use
+    // Independent explicit control (L6 for reuse, L7 for implicit). Never toggle the candidate's plan or use
     // a reference field as a seed. Alternate solve order at each point.
     auto fresh = std::make_shared<FSolverAnalysisBackend>();
     fresh->setNativeVolumeBatching(options.batchVolume);
@@ -699,8 +699,9 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
     for (auto *path : {&control, &session})
         path->setMaterialProperty(path->model().material("1117 Steel"),
                                   femm::MaterialProperty::BHCurve, femm::BHCurve{});
-    fresh->setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors);
-    backend.setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors, true);
+    fresh->setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors, options.implicitSweep);
+    backend.setNativeAssemblyPartition(plan, {}, true, options.implicitSweep ?
+        femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors, true);
 
     struct Step { double angle, a, b, c, slot; };
     std::vector<Step> steps;
@@ -744,15 +745,27 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
         run(!cachedFirst);
         const auto &report = backend.nativeSolveReport().first;
         const auto &z = report.retained;
-        const auto &l6 = fresh->nativeSolveReport().first.retained;
+        const auto &baseline = fresh->nativeSolveReport().first.retained;
         const auto &r = z.reuse;
         const auto domains = report.domains;
-        if (!z.recovered || !l6.recovered || z.fullRows != l6.fullRows ||
+        if (!z.recovered || !baseline.recovered || z.fullRows != baseline.fullRows ||
             session.logicalView() != view || session.materializationCount() || control.materializationCount() ||
             backend.nativeOrderingBuildCount() != 1 || fresh->nativeOrderingBuildCount() != 1 ||
-            !domains || r.loadBuilds != domains || r.schurBuilds + r.schurHits != domains ||
+            !domains || r.loadBuilds != domains ||
             r.factorHits + r.factorBuilds != domains || (i && (r.schurBuilds || r.factorBuilds)) ||
-            l6.reuse.schurBuilds != domains || l6.reuse.factorBuilds != domains)
+            baseline.reuse.schurBuilds + baseline.reuse.schurHits != domains)
+            throw std::runtime_error("unexpected ownership or rebuild count");
+        if (options.implicitSweep) {
+            if (r.schurBuilds || r.schurHits || r.schurBytes || !baseline.reuse.schurBytes ||
+                baseline.reuse.factorBuilds != r.factorBuilds || baseline.reuse.factorBytes != r.factorBytes ||
+                baseline.recoveryPayloadBytes != z.recoveryPayloadBytes ||
+                (i && baseline.reuse.schurBuilds) ||
+                z.implicit.applications != std::size_t(z.iterations) + 1 ||
+                z.implicit.localSolves != domains * z.implicit.applications ||
+                z.implicit.preconditionerSolves != std::size_t(z.iterations))
+                throw std::runtime_error("unexpected implicit operation counts or storage");
+        } else if (r.schurBuilds + r.schurHits != domains ||
+                   baseline.reuse.schurBuilds != domains || baseline.reuse.factorBuilds != domains)
             throw std::runtime_error("unexpected reuse, ownership or rebuild count");
         const auto field = xfemm_test::compareNodalSolutions(reference, candidate);
         if (!field.passed)
@@ -767,6 +780,39 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
                 throw std::runtime_error("reuse sweep has no measurable field change");
         }
         last = a;
+        if (options.implicitSweep) {
+            const auto &stats = z.implicit;
+            std::cout << std::setprecision(17) << "implicit_check sweep=" << options.reuseSweep
+                      << " partition=" << options.reusePartition << " point=" << i
+                      << " implicit_first=" << cachedFirst
+                      << " nodes=" << view->nodeCount() << " retained=" << z.fullRows.size()
+                      << " angle_deg=" << step.angle << " A=" << step.a << " B=" << step.b
+                      << " C=" << step.c << " slot0=" << (ring ? step.slot : step.a)
+                      << " domains=" << domains << " factor_builds=" << r.factorBuilds
+                      << " factor_hits=" << r.factorHits << " loads=" << r.loadBuilds
+                      << " explicit_builds=" << baseline.reuse.schurBuilds
+                      << " explicit_hits=" << baseline.reuse.schurHits
+                      << " explicit_s=" << freshSeconds << " implicit_s=" << cachedSeconds
+                      << " explicit_local_s=" << baseline.schurSeconds << " implicit_local_s=" << z.schurSeconds
+                      << " explicit_assembly_s=" << baseline.assemblySeconds << " implicit_assembly_s=" << z.assemblySeconds
+                      << " explicit_solve_s=" << baseline.solveSeconds << " implicit_solve_s=" << z.solveSeconds
+                      << " explicit_recovery_s=" << baseline.recoverySeconds << " implicit_recovery_s=" << z.recoverySeconds
+                      << " explicit_iterations=" << baseline.iterations << " iterations=" << z.iterations
+                      << " applications=" << stats.applications << " apply_s=" << stats.applySeconds
+                      << " local_solves=" << stats.localSolves << " pc_solves=" << stats.preconditionerSolves
+                      << " pc_s=" << stats.preconditionerSeconds << " setup_s=" << stats.setupSeconds
+                      << " explicit_keys_B=" << baseline.reuse.keyBytes << " implicit_keys_B=" << r.keyBytes
+                      << " factors_B=" << r.factorBytes << " recovery_B=" << z.recoveryPayloadBytes
+                      << " explicit_schur_B=" << baseline.reuse.schurBytes << " implicit_schur_B=" << r.schurBytes
+                      << " explicit_upper_B=" << baseline.upperBytes << " implicit_upper_B=" << z.upperBytes
+                      << " explicit_nnz=" << baseline.upperEntries << " implicit_nnz=" << z.upperEntries
+                      << " pc_B=" << stats.preconditionerBytes << " vectors_B=" << stats.workspaceBytes
+                      << " trace_residual=" << z.residual << " full_residual=" << z.fullResidual
+                      << " interior_residual=" << z.interiorResidual << " delta_A=" << delta
+                      << " max_A=" << field.maxAbsoluteError << " max_flux_Wb=" << circuits.first
+                      << " max_voltage_V=" << circuits.second << std::endl;
+            continue;
+        }
         std::cout << std::setprecision(17) << "reuse_check sweep=" << options.reuseSweep
                   << " partition=" << options.reusePartition << " point=" << i
                   << " nodes=" << view->nodeCount() << " retained=" << z.fullRows.size()
@@ -778,7 +824,7 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
                   << " loads=" << r.loadBuilds << " keys_B=" << r.keyBytes
                   << " factors_B=" << r.factorBytes << " schur_B=" << r.schurBytes
                   << " fresh_s=" << freshSeconds << " cached_s=" << cachedSeconds
-                  << " fresh_schur_s=" << l6.schurSeconds << " cached_schur_s=" << z.schurSeconds
+                  << " fresh_schur_s=" << baseline.schurSeconds << " cached_schur_s=" << z.schurSeconds
                   << " recovery_s=" << z.recoverySeconds << " iterations=" << z.iterations
                   << " trace_residual=" << z.residual << " full_residual=" << z.fullResidual
                   << " interior_residual=" << z.interiorResidual << " delta_A=" << delta
@@ -1005,7 +1051,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1029,14 +1075,15 @@ int main(int argc, char **argv)
             options.method = next("--method");
         else if (argument == "--cached-first")
             options.cachedFirst = true;
-        else if (argument == "--reuse-sweep") {
+        else if (argument == "--reuse-sweep" || argument == "--implicit-sweep") {
+            options.implicitSweep = argument == "--implicit-sweep";
             if (!options.reuseSweep.empty() || i + 2 >= argc)
                 return 2;
-            options.reuseSweep = next("--reuse-sweep");
-            options.reusePartition = next("--reuse-sweep");
+            options.reuseSweep = next(argument.c_str());
+            options.reusePartition = next(argument.c_str());
             if ((options.reuseSweep != "loads" && options.reuseSweep != "positions") ||
                 (options.reusePartition != "tiles" && options.reusePartition != "triples")) {
-                std::cerr << "Expected --reuse-sweep loads|positions tiles|triples\n";
+                std::cerr << "Expected " << argument << " loads|positions tiles|triples\n";
                 return 2;
             }
         } else if (argument == "--tight-precision")
@@ -1102,7 +1149,7 @@ int main(int argc, char **argv)
         }
     }
     if (options.cachedFirst && options.reuseSweep.empty()) {
-        std::cerr << "--cached-first requires --reuse-sweep\n";
+        std::cerr << "--cached-first requires --reuse-sweep or --implicit-sweep\n";
         return 2;
     }
     if (options.tightPrecision && !retainedSolve(options.verify)) {

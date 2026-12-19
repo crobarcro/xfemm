@@ -7,7 +7,7 @@ from statistics import median
 import sys
 
 
-def collect(root, divisor, partition, sweep, reverse, gamg=False):
+def read_points(root, divisor, partition, sweep, gamg, prefix):
     name = f"gamg-{sweep}" if gamg else f"{divisor}-{partition}-{sweep}"
     log = root / name
     elapsed, peak = log.with_suffix(".time").read_text().split()
@@ -15,15 +15,13 @@ def collect(root, divisor, partition, sweep, reverse, gamg=False):
         raise ValueError(f"{log} exceeded the resource limit")
     points = []
     for line in log.with_suffix(".log").read_text().splitlines():
-        if line.startswith("reuse_check "):
+        if line.startswith(prefix + " "):
             points.append(dict(word.split("=", 1) for word in line.split()[1:]))
     count = 17 if sweep == "positions" else (7 if divisor == 1 else 6)
     if len(points) != count:
         raise ValueError(f"{log} has {len(points)} of {count} points")
 
     domains = (42 if partition == "tiles" else 18) // divisor
-    fresh = cached = 0.
-    rows = []
     for i, point in enumerate(points):
         data = {k: float(v) for k, v in point.items() if k not in ("sweep", "partition")}
         if not all(math.isfinite(x) for x in data.values()):
@@ -34,10 +32,19 @@ def collect(root, divisor, partition, sweep, reverse, gamg=False):
                 or data["full_residual"] > 1e-5 or data["interior_residual"] > 1e-8
                 or data["trace_residual"] > 1e-5):
             raise ValueError(f"{log} failed validation at point {i}")
+    return points, domains, elapsed, peak
+
+
+def collect(root, divisor, partition, sweep, reverse, gamg=False):
+    points, domains, elapsed, peak = read_points(root, divisor, partition, sweep, gamg, "reuse_check")
+    fresh = cached = 0.
+    rows = []
+    for i, point in enumerate(points):
+        data = {k: float(v) for k, v in point.items() if k not in ("sweep", "partition")}
         for kind in ("factor", "schur"):
             hits, builds = data[kind + "_hits"], data[kind + "_builds"]
             if hits + builds != domains or (i and builds):
-                raise ValueError(f"{log} has inconsistent {kind} counts at point {i}")
+                raise ValueError(f"{root}/{divisor}-{partition}-{sweep} has inconsistent {kind} counts at point {i}")
         fresh += data["fresh_s"]
         cached += data["cached_s"]
         rows.append(dict(backend="gamg" if gamg else "packed", first="cached" if reverse else "fresh", **point,
