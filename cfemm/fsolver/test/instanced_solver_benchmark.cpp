@@ -85,7 +85,7 @@ struct Options {
     bool details = false;
     bool warmStep = false;
     double nextAngle = 0.;
-    bool multigrid = false;
+    bool multigrid = false, explicitMultigrid = false;
     bool templateOrdering = false;
     int instanceDivisor = 1;
     double innerAngle = 0.0;
@@ -690,7 +690,7 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
     auto fresh = std::make_shared<FSolverAnalysisBackend>();
     fresh->setNativeVolumeBatching(options.batchVolume);
     fresh->setNativeStiffnessCache(options.stiffnessCache == "on");
-    fresh->setNativeMultigrid(options.multigrid);
+    fresh->setNativeMultigrid(options.multigrid || options.explicitMultigrid);
     fresh->setTemplateOrdering(true);
     AnalysisSession control(machineProblem(model), fresh);
     control.setInstancedMesh(session.instancedMesh().value());
@@ -1051,7 +1051,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1131,6 +1131,8 @@ int main(int argc, char **argv)
             options.repeats = std::stoi(next("--repeats"));
         else if (argument == "--instance-divisor")
             options.instanceDivisor = std::stoi(next("--instance-divisor"));
+        else if (argument == "--explicit-multigrid")
+            options.explicitMultigrid = true;
         else if (argument == "--multigrid")
             options.multigrid = true;
         else if (argument == "--template-ordering")
@@ -1147,6 +1149,11 @@ int main(int argc, char **argv)
             printUsage(argv[0]);
             return 2;
         }
+    }
+    if ((options.explicitMultigrid && !options.implicitSweep) ||
+        (options.implicitSweep && options.multigrid)) {
+        std::cerr << "Use --explicit-multigrid only for the explicit control of --implicit-sweep\n";
+        return 2;
     }
     if (options.cachedFirst && options.reuseSweep.empty()) {
         std::cerr << "--cached-first requires --reuse-sweep or --implicit-sweep\n";

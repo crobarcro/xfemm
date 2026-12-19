@@ -8,9 +8,9 @@ import sys
 from native_reuse import read_points
 
 
-def collect(root, divisor, partition, sweep, reverse):
+def collect(root, divisor, partition, sweep, reverse, gamg=False):
     points, domains, elapsed, peak = read_points(
-        root, divisor, partition, sweep, False, "implicit_check")
+        root, divisor, partition, sweep, gamg, "implicit_check")
     explicit = implicit = 0.
     rows = []
     for i, p in enumerate(points):
@@ -29,7 +29,8 @@ def collect(root, divisor, partition, sweep, reverse):
         implicit += d["implicit_s"]
         # Every machine block has both interior and trace rows. Add one
         # projection and one recovery per domain to the measured action count.
-        rows.append(dict(run=1 + reverse, **p, all_local_solves=int(d["local_solves"]) + 2 * domains,
+        rows.append(dict(control="gamg" if gamg else "packed", run=1 + reverse, **p,
+                         all_local_solves=int(d["local_solves"]) + 2 * domains,
                          explicit_total_s=explicit, implicit_total_s=implicit,
                          process_s=elapsed, peak_KiB=peak))
     return rows
@@ -54,6 +55,10 @@ def main(root):
                           f'explicit={rows[-1]["explicit_total_s"]:.2f} implicit={rows[-1]["implicit_total_s"]:.2f}',
                           f'later={median(float(p["implicit_s"]) for p in rows[1:]):.3f}',
                           f'local solves={sum(p["all_local_solves"] for p in rows)}', file=sys.stderr)
+
+    if (root / "gamg-loads.log").exists():
+        for sweep, partition in (("loads", "tiles"), ("positions", "triples")):
+            writer.writerows(collect(root, 6, partition, sweep, False, gamg=True))
 
 
 if __name__ == "__main__":
