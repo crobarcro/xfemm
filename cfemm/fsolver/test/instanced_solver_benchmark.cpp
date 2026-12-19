@@ -61,6 +61,7 @@ struct Options {
     std::string linearExperiment;
     bool sweep = false;
     Verification verify = Verification::None;
+    bool tightPrecision = false;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -419,8 +420,14 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                 error = std::max(error, std::abs(value - z.values[i] * (PI * 4.e-05)));
             }
             const xfemm_test::EquivalenceOptions limits;
-            if (error > limits.absoluteTolerance + limits.relativeTolerance * scale)
-                throw std::runtime_error("retained field differs from direct native solve");
+            const double allowed = limits.absoluteTolerance + limits.relativeTolerance * scale;
+            if (error > allowed) {
+                std::ostringstream diagnostic;
+                diagnostic << "retained field differs from direct native solve: max_A=" << error
+                           << " allowed=" << allowed << " residual=" << z.residual
+                           << " iterations=" << z.iterations;
+                throw std::runtime_error(diagnostic.str());
+            }
             std::cout << "retained_check nodes=" << view->nodeCount()
                       << " drive=" << drive << " current_A=" << current << " inner_deg=" << angle
                       << " partition=" << (grouped ? "triples" : "tiles")
@@ -604,6 +611,11 @@ Report runTiled(const Options &options, const std::string &method)
         }
     }
 
+    // As in G5.7, tighten the opposing iterative solves when comparing
+    // different orderings. Leave the acceptance tolerances unchanged.
+    if (options.tightPrecision)
+        model.precision = std::min(model.precision, 1.e-12);
+
     // G5.7 independent winding. Keep both sides of slot 0 on their own
     // series circuit, leaving every other slot on its original phase.
     if (options.verify == Verification::Retained && model.tiles.at(0).repeat.count == 6) {
@@ -782,7 +794,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained [--tight-precision]] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -804,6 +816,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--tight-precision")
+            options.tightPrecision = true;
         else if (argument == "--verify-schur" || argument == "--verify-local" ||
                  argument == "--verify-retained") {
             if (options.verify != Verification::None) {
@@ -856,6 +870,10 @@ int main(int argc, char **argv)
             printUsage(argv[0]);
             return 2;
         }
+    }
+    if (options.tightPrecision && options.verify != Verification::Retained) {
+        std::cerr << "--tight-precision requires --verify-retained\n";
+        return 2;
     }
     if (options.verify != Verification::None && (options.sweep || options.linearExperiment.empty())) {
         std::cerr << "Linear verification requires --linear-experiment\n";
