@@ -565,8 +565,8 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [I4 and I6](#milestone-i--shared-geometry-and-solver-state).
-   Test atomic rotor motion and local contributions independently. Add I7
+1. Continue with [I6](#milestone-i--shared-geometry-and-solver-state).
+   Test local contributions independently. Add I7
    diagnostics before L2. The offline prototype starts with fully assembled
    equations and cannot verify local assembly or production recovery.
 2. After I, take J and L as independent work streams. Demonstrate J7
@@ -593,7 +593,7 @@ for the performance decisions.
 - [x] **I3** Share an immutable coordinate snapshot. Depends on I2. Compare
   single-node, batched, materialised, solver and FPProc coordinates after
   a geometry-only edit and an identity reset.
-- [ ] **I4** Add atomic assembly-group updates. Depends on I3. Move all six
+- [x] **I4** Add atomic assembly-group updates. Depends on I3. Move all six
   rotor occurrences together. A failed seam check must leave the previous
   geometry, results and revision usable.
 - [x] **I5** Describe subdomains by element ownership independently of

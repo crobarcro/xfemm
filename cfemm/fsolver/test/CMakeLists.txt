@@ -111,6 +111,10 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
 
 set(radial_machine_fixture_root "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine")
 set(radial_machine_tiled_fixture "${radial_machine_fixture_root}/data/radial_machine_tiled.json")
+add_test(NAME analysis_session_rotor_group
+    COMMAND analysis_session_machine_test "${radial_machine_tiled_fixture}")
+set_tests_properties(analysis_session_rotor_group PROPERTIES
+    LABELS "magnetics;solver;instanced;machine;AGE" TIMEOUT 90)
 add_test(NAME native_machine_g5_7_balanced
     COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --excited --single)
 set_tests_properties(native_machine_g5_7_balanced PROPERTIES

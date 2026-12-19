@@ -282,6 +282,19 @@ public:
     {
         return m_logicalView;
     }
+    /** An absolute rigid motion uses the member placements at capture time.
+     * A group belongs to one installation of the session's instanced mesh. */
+    class AssemblyGroup {
+        friend class AnalysisSession;
+        AssemblyGroup() = default;
+        std::uint64_t sessionId = 0;
+        std::uint64_t installation = 0;
+        std::map<std::size_t, mesh::RigidTransform2D> references;
+    };
+    AssemblyGroup assemblyGroup(const std::vector<std::size_t> &members) const;
+    /** Apply a world-space rotation and translation atomically. Identity
+     * restores the captured placements. Finish staged edits before use. */
+    void setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose);
     /** Stage one placement. Validate all staged welds together at the next
      * mesh preparation or synchronization, so a welded body can move as one. */
     void setInstanceTransform(std::size_t instance, const mesh::RigidTransform2D &transform);
@@ -378,6 +391,7 @@ private:
     std::uint64_t m_meshTopologyIdentity = 0;
     std::size_t m_meshGenerations = 0;
     std::optional<mesh::InstancedMesh> m_instanced;
+    std::uint64_t m_installation = 0;
     std::map<std::size_t, mesh::RigidTransform2D> m_pendingTransforms;
     mesh::MeshIdentities m_materializedKeys;
     bool m_nativeInstanced = false;
