@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace femm {
@@ -96,8 +97,12 @@ public:
 
     /** Diagnostic only. Assemble linear volume blocks and scatter them
      * into the ordinary full system. A null plan restores direct insertion. */
-    void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan) {
+    void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                    NativeBlockObserver observe = {}) {
+        if (observe && !plan)
+            throw std::invalid_argument("local block observer requires a partition");
         m_partition = std::move(plan);
+        m_observeBlock = std::move(observe);
     }
 
     struct NativeSolveReport {
@@ -150,6 +155,7 @@ private:
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
     std::shared_ptr<const mesh::ElementPartition> m_partition;
+    NativeBlockObserver m_observeBlock;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

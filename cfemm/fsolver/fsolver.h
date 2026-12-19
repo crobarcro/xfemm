@@ -51,6 +51,8 @@
 namespace femm {
 class FSolverAnalysisBackend;
 namespace mesh { class ElementPartition; }
+struct NativeLocalBlock;
+using NativeBlockObserver = std::function<void(std::size_t, const NativeLocalBlock &)>;
 class LuaInstance;
 
 struct NativeStaticSolveReport {
@@ -155,7 +157,8 @@ public:
                        bool checkNonlinearResidual = false,
                        const std::vector<double> *seed = nullptr,
                        bool cacheIsotropicStiffness = false, bool batchVolume = false,
-                       const femm::mesh::ElementPartition *partition = nullptr);
+                       const femm::mesh::ElementPartition *partition = nullptr,
+                       const femm::NativeBlockObserver &observe = {});
     /**
      * @brief WriteStatic2D
      * @param L

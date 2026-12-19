@@ -138,12 +138,15 @@ public:
     }
 
     template<typename Mapping>
-    void scatter(femm::LinearSystemBackend<double> &system, const Mapping &mapped) const
+    void scatter(femm::LinearSystemBackend<double> &system, const Mapping &mapped,
+                 const femm::NativeBlockObserver &observe) const
     {
         if (report.localElements + report.globalElements != view.elementCount())
             throw std::logic_error("incomplete local assembly");
         for (const auto &item : blocks) {
             const auto &block = item.second;
+            if (observe)
+                observe(item.first, block);
             for (std::size_t i = 0; i < block.rows.size(); ++i) {
                 const int row = mapped(block.nodes[i]);
                 system.rhs()[row] += block.rows[i].rhs;
@@ -301,12 +304,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             femm::NativeStaticSolveReport *diagnostics,
                             bool checkNonlinearResidual, const std::vector<double> *seed,
                             bool cacheIsotropicStiffness, bool batchVolume,
-                            const femm::mesh::ElementPartition *partition)
+                            const femm::mesh::ElementPartition *partition,
+                            const femm::NativeBlockObserver &observe)
 {
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
     report = {};
     report.status = NativeStatus::SetupFailure;
+    if (observe && !partition)
+        throw std::invalid_argument("local block observer requires a partition");
     if (ProblemType != femm::PLANAR)
         return 0;
     if (Frequency != 0)
@@ -1115,7 +1121,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 if (!blocks.accumulate(e, local))
                     scatterElement(L, elementNodes[e], local);
             });
-            blocks.scatter(L, mapped);
+            blocks.scatter(L, mapped, observe);
         } else {
             distribute([&](std::size_t e, const ElementContribution &local) {
                 scatterElement(L, elementNodes[e], local);
