@@ -195,6 +195,8 @@ void FSolverAnalysisBackend::synchronizeNative(
         m_mesh.reset();
         std::vector<int>().swap(m_materializedOrdering);
     }
+    if (m_blockCache && (topologyChanged || !m_nativeMode))
+        m_blockCache.emplace();
     if (topologyChanged || seedGeometryChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
         m_nativeSeed.clear();
     configure(model, parameters, prepared);
@@ -234,6 +236,8 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
     m_nativeMode = false;
+    if (m_blockCache)
+        m_blockCache.emplace();
     m_nativeSeed.clear();
     mesh::MeshIdentities keys = prepared.identities;
     // Direct adapters that supply only the original topology token are
@@ -509,7 +513,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     }
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
-                                 m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery) != 1)
+                                 m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery,
+                                 m_blockCache ? &*m_blockCache : nullptr) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

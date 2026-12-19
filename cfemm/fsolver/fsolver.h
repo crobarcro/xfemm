@@ -162,7 +162,8 @@ public:
                        const femm::mesh::ElementPartition *partition = nullptr,
                        const femm::NativeBlockObserver &observe = {},
                        femm::LinearSystemBackend<double> *retainedBackend = nullptr,
-                       femm::NativeRecovery recovery = femm::NativeRecovery::None);
+                       femm::NativeRecovery recovery = femm::NativeRecovery::None,
+                       femm::NativeBlockCache *blockCache = nullptr);
     /**
      * @brief WriteStatic2D
      * @param L

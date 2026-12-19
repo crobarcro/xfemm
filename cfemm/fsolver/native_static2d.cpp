@@ -348,8 +348,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const femm::mesh::ElementPartition *partition,
                             const femm::NativeBlockObserver &observe,
                             femm::LinearSystemBackend<double> *retainedBackend,
-                            femm::NativeRecovery recovery)
+                            femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache)
 {
+    if (blockCache && recovery != femm::NativeRecovery::KeepFactors)
+        throw std::invalid_argument("operator reuse requires kept factors");
     const bool recover = recovery != femm::NativeRecovery::None;
     if (recover && !retainedBackend)
         throw std::invalid_argument("recovery requires a retained backend");
@@ -645,7 +647,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (partition) {
             blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist, report);
             if (retainedBackend)
-                retained = std::make_unique<femm::NativeRetainedSystem>(nodeCount, blocks->retainedRows(mapped), recovery);
+                retained = std::make_unique<femm::NativeRetainedSystem>(
+                    nodeCount, blocks->retainedRows(mapped), recovery, blockCache);
         }
 
         // Air-gap element contributions.
@@ -1269,6 +1272,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 result.checkSeconds = std::chrono::duration<double>(Timer::now() - start).count();
                 if (!(result.fullResidual <= 1.e-5 && result.interiorResidual <= 1.e-8))
                     throw std::runtime_error("recovered field residual exceeds tolerance");
+                retained->commitReuse();
                 planarStatistics.assemblySeconds += result.assemblySeconds;
                 planarStatistics.linearSeconds += result.solveSeconds + result.recoverySeconds;
                 ++planarStatistics.linearSolves;

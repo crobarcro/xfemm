@@ -17,8 +17,9 @@ enum class BackendKind;
 /** AnalysisSession adapter for the legacy magnetic FSolver engine.
  *
  * The imported mesh and its Cuthill--McKee numbering are owned by this
- * backend. Coordinate and interface changes can reuse numbering. Linear-system
- * factorization is deliberately not cached yet.
+ * backend. Coordinate and interface changes can reuse numbering. The
+ * optional linear partition diagnostic can share exact local operators.
+ * Global linear systems are still rebuilt for every solve.
  */
 class FSolverAnalysisBackend final : public AnalysisSolverBackend {
 public:
@@ -98,14 +99,22 @@ public:
     /** Diagnostic only. Assemble linear volume blocks and scatter them
      * into the ordinary full system. Optionally solve the retained equations
      * alongside it, or recover the field instead of solving the full system.
-     * A null plan restores direct insertion. */
+     * With kept factors, opt into exact per-backend operator sharing.
+     * Installing a plan starts a fresh cache. A null plan restores direct insertion. */
     void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan,
                                     NativeBlockObserver observe = {}, bool solveRetained = false,
-                                    NativeRecovery recovery = NativeRecovery::None) {
+                                    NativeRecovery recovery = NativeRecovery::None,
+                                    bool reuseOperators = false) {
+        if (reuseOperators && recovery != NativeRecovery::KeepFactors)
+            throw std::invalid_argument("operator reuse requires kept factors");
         if (recovery != NativeRecovery::None && !solveRetained)
             throw std::invalid_argument("recovery requires a retained solve");
         if ((observe || solveRetained) && !plan)
             throw std::invalid_argument("local diagnostics require a partition");
+        if (reuseOperators)
+            m_blockCache.emplace();
+        else
+            m_blockCache.reset();
         m_recovery = recovery;
         m_solveRetained = solveRetained;
         m_partition = std::move(plan);
@@ -163,6 +172,7 @@ private:
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
     std::shared_ptr<const mesh::ElementPartition> m_partition;
     NativeBlockObserver m_observeBlock;
+    std::optional<NativeBlockCache> m_blockCache;
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
     bool m_batchVolume = false;

@@ -52,7 +52,7 @@ void checkFinite(const std::vector<double> &values)
 
 } // namespace
 
-void NativeLocalSchur::factor(std::size_t domain, const NativeLocalBlock &block)
+NativeLocalSchur::Factor::Factor(std::size_t domain, const NativeLocalBlock &block)
 {
     const auto n = block.interior;
     std::vector<double> diagonal(n);
@@ -104,6 +104,8 @@ void NativeLocalSchur::factor(std::size_t domain, const NativeLocalBlock &block)
 // Row-major panel, addressed by original local row throughout LDL^T.
 void NativeLocalSchur::solvePanel(std::vector<double> &values, std::size_t width) const
 {
+    const auto &pivots = numeric->pivots;
+    const auto &lower = numeric->lower;
     const auto end = [&](std::size_t k) {
         return k + 1 == pivots.size() ? lower.size() : pivots[k + 1].offset;
     };
@@ -128,7 +130,7 @@ void NativeLocalSchur::solvePanel(std::vector<double> &values, std::size_t width
 
 std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) const
 {
-    if (rhs.size() != pivots.size())
+    if (rhs.size() != numeric->pivots.size())
         throw std::invalid_argument("wrong local interior RHS size");
     solvePanel(rhs, 1);
     return rhs;
@@ -136,6 +138,33 @@ std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) con
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                                    std::size_t panelWidth)
+    : NativeLocalSchur(domain, block, panelWidth, nullptr)
+{}
+
+std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block) const
+{
+    const auto n = block.interior;
+    std::vector<double> q(n), load(traceSize);
+    for (std::size_t i = 0; i < block.rows.size(); ++i) {
+        const double value = block.rows[i].rhs;
+        if (!std::isfinite(value))
+            throw std::invalid_argument("non-finite local load");
+        (i < n ? q[i] : load[i - n]) = value;
+    }
+    if (n && traceSize) {
+        solvePanel(q, 1);
+        for (std::size_t i = 0; i < n; ++i)
+            for (const auto &entry : block.rows[i].upper)
+                if (entry.first >= n)
+                    load[entry.first - n] -= entry.second * q[i];
+        checkFinite(load);
+    }
+    return load;
+}
+
+NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
+                                   std::size_t panelWidth, std::shared_ptr<const Factor> existing)
+    : numeric(std::move(existing))
 {
     const auto n = block.interior;
     const auto count = block.rows.size();
@@ -145,14 +174,10 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
     if (b && b >= std::numeric_limits<std::size_t>::max() / b)
         throw std::length_error("local Schur block too large");
     packed.resize(offset(b));
-    reduced.resize(b);
-    std::vector<double> q(n);
+    traceSize = b;
     std::vector<std::vector<Entry>> coupling(b);
     for (std::size_t i = 0; i < count; ++i) {
         const auto &row = block.rows[i];
-        if (!std::isfinite(row.rhs))
-            throw std::invalid_argument("non-finite local load");
-        (i < n ? q[i] : reduced[i - n]) = row.rhs;
         for (const auto &entry : row.upper) {
             const auto j = entry.first;
             if (j < i || j >= count || !std::isfinite(entry.second))
@@ -164,16 +189,14 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         }
     }
 
-    const auto start = std::chrono::steady_clock::now();
-    factor(domain, block);
-    factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (!numeric) {
+        const auto start = std::chrono::steady_clock::now();
+        numeric = std::make_shared<Factor>(domain, block);
+        factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    }
+    reduced = condenseLoad(block);
     if (!n || !b)
         return;
-    solvePanel(q, 1);
-    for (std::size_t j = 0; j < b; ++j)
-        for (const auto &entry : coupling[j])
-            reduced[j] -= entry.second * q[entry.first];
-    checkFinite(reduced);
 
     // S = Kbb - Kib^T solve(Kii, Kib). Discard each solved panel.
     std::vector<double> work;
@@ -199,7 +222,7 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
 
 double NativeLocalSchur::coefficient(std::size_t i, std::size_t j) const
 {
-    if (i >= reduced.size() || j >= reduced.size())
+    if (i >= traceSize || j >= traceSize)
         throw std::out_of_range("invalid local trace index");
     return packed[offset(std::max(i, j)) + std::min(i, j)];
 }
