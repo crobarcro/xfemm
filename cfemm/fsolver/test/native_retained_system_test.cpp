@@ -1,4 +1,5 @@
 #include "NativeRetainedSystem.h"
+#include "mesh/ElementPartition.h"
 #include "linsolve/backend_factory.h"
 
 #include <cmath>
@@ -91,6 +92,79 @@ void reject(F operation)
         return;
     }
     throw std::runtime_error("invalid retained assembly accepted");
+}
+
+// Two cubic interior laws, one shared trace t and a prescribed d=1.25.
+// F = (2a+a^3-t-d-.75, 4t-a-b-4, 3b+b^3-t+5, 2(d-1.25)).
+// After imposing d the exact root is (1,1,-1,1.25).
+void analyticalNewton()
+{
+    const auto global = mesh::ElementPartition::Global;
+    std::vector<double> u{.5, -.25, .25, 0.};
+    for (int step = 0; step < 10; ++step) {
+        const double a = u[0], b = u[2];
+        const double aa = 2. + 3.*a*a, bb = 3. + 3.*b*b;
+        const double fa = .75 + 2.*a*a*a, fb = -5. + 2.*b*b*b;
+        const double t = (4. + (fa + 1.25)/aa + fb/bb) / (4. - 1./aa - 1./bb);
+        const std::vector<double> expected{(fa + 1.25 + t)/aa, t, (fb + t)/bb, 1.25};
+        auto next = u;
+        for (bool correction : {false, true}) {
+            auto field = create_backend<double>(default_backend_kind());
+            auto trace = create_backend<double>(default_backend_kind());
+            check(field && trace && field->create(4, 0));
+            field->set_precision(1.e-13);
+            field->put(aa, 0, 0);
+            field->put(-1., 0, 1);
+            field->put(-1., 0, 3);
+            field->put(4., 1, 1);
+            field->put(-1., 1, 2);
+            field->put(bb, 2, 2);
+            field->put(2., 3, 3);
+            auto &rhs = field->rhs();
+            rhs[0] = fa;
+            rhs[1] = 4.;
+            rhs[2] = fb;
+            field->set_value(3, 1.25);
+            if (correction) {
+                // Include the prescribed increment on the first iteration.
+                field->for_each_matrix_entry([&](int i, int j, double value) {
+                    rhs[i] -= value * u[j];
+                    if (i != j)
+                        rhs[j] -= value * u[i];
+                });
+                close(rhs[3], 2.*(1.25 - u[3]));
+            }
+            auto &x = field->solution();
+            const auto result = NativeRetainedSystem::solveNewtonStep(
+                *field, *trace, {7, global, 9, global}, 1.e-13);
+            check(result.recovered && result.reuse.factorBuilds == 2 &&
+                  !result.reuse.factorHits && result.residual < 1.e-11);
+            std::vector<double> recovered(x.begin(), x.end());
+            check(field->solve({}).converged);
+            for (int j = 0; j < 4; ++j) {
+                close(recovered[j], x[j]);
+                close(recovered[j], expected[j] - (correction ? u[j] : 0.));
+                const double raw = recovered[j] + (correction ? u[j] : 0.);
+                const double relaxed = step < 2 ? .5*(raw + u[j]) : raw;
+                if (correction)
+                    close(relaxed, next[j]);
+                else
+                    next[j] = relaxed;
+            }
+        }
+        u = next;
+    }
+    close(u[0], 1.);
+    close(u[1], 1.);
+    close(u[2], -1.);
+    close(u[3], 1.25);
+
+    auto field = create_backend<double>(default_backend_kind());
+    auto trace = create_backend<double>(default_backend_kind());
+    check(field && trace && field->create(3, 0));
+    field->put(-1., 0, 1);
+    reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, 2, global}, 1.e-12); });
+    reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, global}, 1.e-12); });
 }
 
 void implicitActions()
@@ -221,6 +295,7 @@ int main()
 {
     try {
         reuseOperators();
+        analyticalNewton();
         implicitActions();
         std::vector<double> x;
         for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor, NativeRecovery::Implicit}) {

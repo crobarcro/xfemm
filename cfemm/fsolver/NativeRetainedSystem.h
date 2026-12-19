@@ -85,6 +85,11 @@ public:
     std::vector<double> apply(const std::vector<double> &x) const;
     void prescribe(int row, double value);
     void constrain(int a, int b, bool anti);
+    // M1 diagnostic. Owners use full solver order and ElementPartition::Global.
+    // Recover the solution of the given RHS (field or increment) into field.
+    static NativeRetainedResult solveNewtonStep(
+        LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
+        const std::vector<std::size_t> &owners, double precision);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr);

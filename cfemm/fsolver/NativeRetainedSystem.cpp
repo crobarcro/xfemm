@@ -1,4 +1,5 @@
 #include "NativeRetainedSystem.h"
+#include "mesh/ElementPartition.h"
 
 #include <chrono>
 #include <cmath>
@@ -262,6 +263,76 @@ void NativeRetainedSystem::reserveSignedEdges()
         extend(std::get<0>(pair), std::get<1>(pair));
         extend(std::get<1>(pair), std::get<0>(pair));
     }
+}
+
+// Split the *current constrained equations*, including the actual RHS chosen
+// by Newton. All fixed, signed and AGE support rows are retained. The full
+// trace principal block and trace RHS enter once, globally. Local blocks
+// contribute only the interior elimination terms. This also handles a seam
+// that acquired a new neighbour during signed averaging.
+NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
+    LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
+    const std::vector<std::size_t> &owners, double precision)
+{
+    if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
+        throw std::invalid_argument("incomplete Newton row ownership");
+    constexpr auto global = mesh::ElementPartition::Global;
+    struct Domain {
+        NativeLocalBlock block;
+        std::vector<int> rows, boundary;
+        std::vector<std::tuple<std::size_t, int, double>> coupling;
+    };
+    std::map<std::size_t, Domain> domains;
+    std::vector<std::size_t> local(owners.size());
+    std::vector<int> retained;
+    for (int row = 0; row < field.dimension(); ++row) {
+        if (owners[row] == global) {
+            retained.push_back(row);
+        } else {
+            auto &d = domains[owners[row]];
+            local[row] = d.rows.size();
+            d.rows.push_back(row);
+            d.block.rows.push_back({field.rhs()[row], {}});
+        }
+    }
+    NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors);
+    for (int row : system.full)
+        system.addLoad(row, field.rhs()[row]);
+    field.for_each_matrix_entry([&](int i, int j, double value) {
+        if (value == 0.)
+            return;
+        if (owners[i] == global && owners[j] == global) {
+            system.add(i, j, value);
+            return;
+        }
+        if (owners[i] == global)
+            std::swap(i, j);
+        auto &d = domains.at(owners[i]);
+        if (owners[j] == global) {
+            d.boundary.push_back(j);
+            d.coupling.emplace_back(local[i], j, value);
+        } else {
+            if (owners[i] != owners[j])
+                throw std::invalid_argument("Newton edge joins two private domains");
+            d.block.rows[local[i]].upper.emplace_back(local[j], value);
+        }
+    });
+    for (auto &item : domains) {
+        auto &d = item.second;
+        auto &b = d.block;
+        std::sort(d.boundary.begin(), d.boundary.end());
+        d.boundary.erase(std::unique(d.boundary.begin(), d.boundary.end()), d.boundary.end());
+        b.interior = d.rows.size();
+        b.nodes.assign(d.rows.begin(), d.rows.end());
+        b.nodes.insert(b.nodes.end(), d.boundary.begin(), d.boundary.end());
+        b.rows.resize(b.nodes.size());
+        for (const auto &entry : d.coupling)
+            b.rows[std::get<0>(entry)].upper.emplace_back(
+                b.index(std::get<1>(entry), true), std::get<2>(entry));
+        system.addBlock(item.first, b, d.boundary, std::move(d.rows));
+        d = {};
+    }
+    return system.solve(trace, precision, &field);
 }
 
 NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
