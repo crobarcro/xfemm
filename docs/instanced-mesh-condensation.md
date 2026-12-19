@@ -38,6 +38,23 @@ a grouped subdomain can become private. A point source on a welded node
 still contributes once. Reject invalid ownership and unsupported constraints
 before factorisation. A subdomain with no interior contributes directly.
 
+### L2 native classification
+
+[NativeDofPartition](../cfemm/fsolver/NativeDofPartition.h) scans incidence
+in logical order and records a unique owner or a combination of retention
+reasons for every welded node. Both endpoints of a fixed side and each
+prescribed point stay global, including the existing gauge. A point current
+also stays global for single insertion. Mixed sides contribute locally.
+Reserve both AGE rings, the auxiliary node list and every quadrature index
+regardless of current weights. Recompute after a support or property change.
+Only the experiment allocates the owner and reason arrays. The classifier
+does not create a gauge, impose a symmetry or establish invertibility.
+
+The full-ring test repeats classification after an I4 rotation. In both
+placements it retains 1,440 AGE nodes and 360 prescribed rows. The unique
+totals match [L1](benchmarks/l1.md) at 6,120 rows for tiles and 3,504 for
+stator triples. Every private incidence belongs to its assigned domain.
+
 ## Local elimination
 
 For one subdomain omit its index and write $i$ for private and $b$ for

@@ -4,6 +4,7 @@
 #endif
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
+#include "NativeDofPartition.h"
 
 #include "CBlockLabel.h"
 #include "CBoundaryProp.h"
@@ -344,6 +345,115 @@ void testGroup(bool native)
     assert(std::abs(last.translationYMetres - .002) < 1.e-15);
 }
 
+void testPartitionSupport()
+{
+    using D = NativeDofPartition;
+    using P = ElementPartition;
+    InstancedMesh input;
+    input.templates.emplace_back();
+    input.instances.emplace_back();
+    auto &mesh = input.templates.front().localMesh;
+    mesh.nodes = {{0., 0.}, {1., 0.}, {0., 1.}, {-1., 0.}, {0., -1.}};
+    mesh.elements = {{{{0, 1, 2}}, 1}, {{{0, 2, 3}}, 1},
+                     {{{0, 3, 4}}, 1}, {{{0, 4, 1}}, 1}};
+    const auto build = [&] {
+        std::vector<MaterializationDiagnostic> errors;
+        auto view = LogicalMeshView::build(input, errors);
+        assert(view.valid());
+        return view;
+    };
+    const auto view = build();
+    // Owners 9 and 7 share only the centre vertex. One triangle is global.
+    const P split(view, {{0, 1, 9}, {1, 2, 8}, {2, 3, 7}, {3, 4, P::Global}});
+    const D cut(view, split, {}, {});
+    assert(cut.interiorCount() == 0 && cut.reasons(0) == (D::Shared | D::GlobalElement));
+    assert(cut.reasons(1) == D::GlobalElement && cut.reasons(4) == D::GlobalElement);
+    assert(cut.reasons(2) == D::Shared && cut.reasons(3) == D::Shared);
+    const auto whole = P::byInstance(view, {27});
+    const D uncut(view, whole, {}, {});
+    assert(uncut.owner(0) == 27 && uncut.interiorCount() == 5);
+
+    // Two triangles with no common edge still share a canonical row.
+    auto opposite = input;
+    auto &triangles = opposite.templates.front().localMesh.elements;
+    triangles = {mesh.elements[0], mesh.elements[2]};
+    std::vector<MaterializationDiagnostic> errors;
+    const auto corners = LogicalMeshView::build(opposite, errors);
+    const D touching(corners, P(corners, {{0, 1, 3}, {1, 2, 8}}), {}, {});
+    assert(touching.retainedCount() == 1 && touching.reasons(0) == D::Shared);
+
+    mesh.nodes[1].boundaryMarker = 2; // prescribed gauge
+    mesh.nodes[2].boundaryMarker = 3; // point current
+    mesh.edges.push_back({3, 4, -2});
+    std::vector<CMPointProp> points(2);
+    points[1].J = 3.;
+    std::vector<CMBoundaryProp> lines(1);
+    lines[0].BdryFormat = 0;
+    const auto marked = build();
+    const auto plan = P::byInstance(marked, {27});
+    rejects<std::invalid_argument>([&] { D stale(marked, whole, points, lines); });
+    rejects<std::invalid_argument>([&] { D missing(marked, plan, {}, lines); });
+    rejects<std::invalid_argument>([&] { D missing(marked, plan, points, {}); });
+    const D fixed(marked, plan, points, lines);
+    assert(fixed.interiorCount() == 1 && fixed.owner(0) == 27);
+    assert(fixed.reasons(1) == D::Prescribed && fixed.reasons(2) == D::PointSource);
+    assert(fixed.reasons(3) == D::Prescribed && fixed.reasons(4) == D::Prescribed);
+    lines[0].BdryFormat = 2;
+    const D mixed(marked, plan, points, lines);
+    assert(mixed.owner(3) == 27 && mixed.owner(4) == 27);
+    for (auto sign : {SolverMesh::Periodicity::Periodic, SolverMesh::Periodicity::Antiperiodic}) {
+        mesh.periodicConstraints = {{3, 4, sign}};
+        const D signedPair(build(), plan, points, lines);
+        assert(signedPair.reasons(3) == D::SignedPair && signedPair.reasons(4) == D::SignedPair);
+    }
+    mesh.periodicConstraints.clear();
+    // Deliberately disjoint sources of AGE support. Only the rings mention
+    // nodes 3 and 4, and the active quadrature has a zero-weight entry.
+    SolverMesh::AirGap gap;
+    gap.totalArcElements = 1;
+    gap.innerRing = {{3, 0., 1.}};
+    gap.outerRing = {{4, 0., 1.}};
+    gap.nodeIndices = {0};
+    gap.quadraturePoints.resize(2);
+    for (auto &q : gap.quadraturePoints) {
+        q.nodes = {{1, 1, 1, 2}};
+        q.weights = {{1., 1., 1., 0.}};
+    }
+    mesh.airGaps.push_back(gap);
+    const D moving(build(), plan, points, lines);
+    for (MeshIndex i = 0; i < 5; ++i)
+        assert(moving.reasons(i) & D::AirGap);
+}
+
+void checkMachinePartitions(const AnalysisSession &session)
+{
+    const auto &view = *session.logicalView();
+    std::vector<CMPointProp> points;
+    std::vector<CMBoundaryProp> lines;
+    for (const auto &point : session.model().problem().nodeproplist)
+        points.push_back(dynamic_cast<const CMPointProp &>(*point));
+    for (const auto &line : session.model().problem().lineproplist)
+        lines.push_back(dynamic_cast<const CMBoundaryProp &>(*line));
+    for (bool triples : {true, false}) {
+        std::vector<std::size_t> owners;
+        for (std::size_t i = 0; i < view.instanceCount(); ++i)
+            owners.push_back(!triples || i < 6 ? i : 6 + (i - 6) / 3);
+        const auto plan = ElementPartition::byInstance(view, owners);
+        const NativeDofPartition dofs(view, plan, points, lines);
+        assert(dofs.retainedCount() == (triples ? 3504 : 6120));
+        std::size_t age = 0, fixed = 0;
+        for (MeshIndex i = 0; i < view.nodeCount(); ++i) {
+            age += (dofs.reasons(i) & NativeDofPartition::AirGap) != 0;
+            fixed += (dofs.reasons(i) & NativeDofPartition::Prescribed) != 0;
+        }
+        assert(age == 1440 && fixed == 360);
+        for (const auto &range : plan.ranges())
+            for (auto e = range.first; e < range.end; ++e)
+                for (auto n : view.elementNodes(e))
+                    assert(dofs.owner(n) == range.owner || dofs.owner(n) == ElementPartition::Global);
+    }
+}
+
 void testFullRingGroup(const std::string &path)
 {
     auto session = AnalysisSession::fromTiledModelFile(path, std::make_shared<FSolverAnalysisBackend>());
@@ -351,11 +461,13 @@ void testFullRingGroup(const std::string &path)
     const auto count = session->prepareMesh();
     const auto original = session->logicalView();
     assert(original->instanceCount() == 42);
+    checkMachinePartitions(*session);
     const auto group = session->assemblyGroup({0, 1, 2, 3, 4, 5});
     session->setGroupTransform(group, {5.25});
     assert(session->prepareMesh() == count);
     const auto rotated = session->logicalView();
     assert(original != rotated);
+    checkMachinePartitions(*session);
     const auto incomplete = session->assemblyGroup({0, 1, 2, 3, 4});
     rejects<std::runtime_error>([&] { session->setGroupTransform(incomplete, {2.}); });
     assert(session->logicalView() == rotated);
@@ -372,6 +484,7 @@ int main(int argc, char **argv)
             testFullRingGroup(argv[1]);
             return 0;
         }
+        testPartitionSupport();
         testGroup(false);
         testGroup(true);
         if (!testIndependentDomainsAndSweep())

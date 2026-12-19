@@ -25,7 +25,7 @@ ordering and multigrid are separate options. See also the
 I3 and I5 support the [offline linear tile experiment](benchmarks/linear-tiles.md).
 I4 and I6 cover rigid group edits and ordinary element assembly.
 [I7](instanced-mesh-identities.md#i7-session-diagnostics) reports preparation work.
-L2 onwards and all of J, K and M–O remain open.
+L2 classifies logical field rows. L3 onwards and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -567,7 +567,7 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [L2](#milestone-l--linear-subdomain-condensation). Use the [rotor sweep](benchmarks/linear-sweep.md)
+1. Continue with [L3](#milestone-l--linear-subdomain-condensation). Use the [rotor sweep](benchmarks/linear-sweep.md)
    as an algebra control. It starts with fully assembled equations and
    cannot verify local assembly or production recovery.
 2. After I, take J and L as independent work streams. Demonstrate J7
@@ -664,7 +664,7 @@ A mapped AGE is outside this exit check.
 - [x] **L1** Measure feasibility. Depends on I1. Report interior and retained
   counts, estimated fill and explicit storage for rotor and stator tiles,
   groups and splits. Document which partitions to prototype and why.
-- [ ] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
+- [x] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
   Test shared corners, ordinary signed constraints, point conditions, gauge,
   uncondensed neighbours and the complete moving AGE stencil support.
 - [ ] **L3** Assemble local blocks and loads. Depends on L2. Scatter them
