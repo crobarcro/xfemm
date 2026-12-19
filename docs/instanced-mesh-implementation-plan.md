@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Local elimination verified through L4.**
+**Stage 7 shared contracts implemented. Retained solves verified through L5.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -593,9 +593,12 @@ actual preparation work independently of changed solver inputs.
 [L3](benchmarks/native-blocks.md) reproduce the retained counts and
 constrained system from native local blocks.
 [L4](benchmarks/native-schur.md) verifies local elimination on exact
-examples, a sector and the closed ring. The ordinary solve still uses
-all rows. Next assemble the L5 retained equations with each global
-contribution and constraint applied once. J1 can proceed independently.
+examples, a sector and the closed ring.
+[L5](benchmarks/native-retained.md) solves the retained system alongside
+the full control on periodic and antiperiodic sectors and the ring with
+an independent winding. L6 must recover and verify all private rows before
+changing which solve supplies the published field. J1 can proceed
+independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

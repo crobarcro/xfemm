@@ -28,7 +28,8 @@ I4 and I6 cover rigid group edits and ordinary element assembly.
 L2 classifies logical field rows and L3 verifies
 [local assembly](benchmarks/native-blocks.md) without elimination.
 [L4](benchmarks/native-schur.md) verifies the local Schur matrix and load.
-L5 onwards and all of J, K and M–O remain open.
+[L5](benchmarks/native-retained.md) solves the retained equations alongside
+the ordinary linear solve. L6 onwards and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -570,11 +571,12 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [L5](#milestone-l--linear-subdomain-condensation).
-   Check retained equations against a small constrained full system first.
-   Include global elements, signed pairs and AGE exactly once. Compare
-   stator triples and tiles with the [rotor sweep](benchmarks/linear-sweep.md)
-   as an independent algebra control.
+1. Continue with [L6](#milestone-l--linear-subdomain-condensation).
+   Recover the private rows on the two-domain and signed examples first.
+   Check full residuals before comparing machine fields, FPProc and
+   circuits. Measure the cost of retaining factors versus rebuilding
+   them and use the [rotor sweep](benchmarks/linear-sweep.md) as an
+   independent algebra control.
 2. Take J and L as independent work streams. Demonstrate J7
    without condensation and L6 without geometric distortion.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -678,7 +680,7 @@ A mapped AGE is outside this exit check.
 - [x] **L4** Factor the interior and form an explicit Schur complement.
   Depends on L3. Check the two-domain example, nonzero prescribed values,
   an empty interior and a singular block with a useful diagnostic.
-- [ ] **L5** Assemble and solve the retained system. Depends on L4. Include
+- [x] **L5** Assemble and solve the retained system. Depends on L4. Include
   global elements, AGE and constraints exactly once. Test periodic and
   antiperiodic sectors and a closed ring with independent sources.
 - [ ] **L6** Recover the full solution. Depends on L5. Check interior and
