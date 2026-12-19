@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -92,11 +93,69 @@ void reject(F operation)
     throw std::runtime_error("invalid retained assembly accepted");
 }
 
+void reuseOperators()
+{
+    NativeBlockCache cache;
+    const auto compare = [&](const NativeLocalBlock &a, const NativeLocalBlock &b,
+                             int factorMisses, int schurMisses, int within) {
+        std::vector<double> control, actual;
+        for (bool enabled : {false, true}) {
+            NativeRetainedSystem s(3, {2}, NativeRecovery::KeepFactors, enabled ? &cache : nullptr);
+            s.addBlock(3, a, {2}, {1});
+            s.addBlock(9, b, {2}, {0});
+            const auto result = solve(s, enabled ? actual : control, 3);
+            const auto &r = result.reuse;
+            check(r.loadBuilds == 2 && r.factorBuilds + r.factorHits == 2 &&
+                  r.schurBuilds + r.schurHits == 2);
+            if (enabled) {
+                check(int(r.factorBuilds) == factorMisses && int(r.schurBuilds) == schurMisses);
+                check(int(r.withinSolveHits) == within && r.keyBytes && r.factorBytes && r.schurBytes);
+                for (std::size_t i = 0; i < control.size(); ++i)
+                    close(actual[i], control[i]);
+                s.commitReuse();
+            } else
+                check(!r.factorHits && !r.schurHits && !r.keyBytes);
+        }
+    };
+    auto a = tile(2.), b = tile(0.);
+    b.nodes = {17, 31};
+    std::reverse(b.rows[0].upper.begin(), b.rows[0].upper.end());
+    compare(a, b, 1, 1, 1);
+    a.rows[0].rhs = -1.;
+    b.rows[1].rhs = 4.;
+    compare(a, b, 0, 0, 1);
+    // Changing just Kbb, then Kib, must keep the interior factor.
+    a.rows[1].upper.front().second += .5;
+    compare(a, b, 0, 1, 0);
+    a.rows[0].upper[1].second = -.75;
+    compare(a, b, 0, 1, 0);
+    // Even one representable increment is a miss. Nothing is rounded.
+    a.rows[0].upper[0].second = std::nextafter(2., 3.);
+    compare(a, b, 1, 1, 0);
+
+    // A failed generation must not replace the last successful one.
+    NativeRetainedSystem failed(3, {2}, NativeRecovery::KeepFactors, &cache);
+    failed.addBlock(3, tile(3.), {2}, {1});
+    auto invalid = b;
+    invalid.rows[0].rhs = std::numeric_limits<double>::infinity();
+    reject([&] { failed.addBlock(9, invalid, {2}, {0}); });
+    invalid = b;
+    invalid.rows[0].upper.front().second = std::numeric_limits<double>::quiet_NaN();
+    reject([&] { failed.addBlock(9, invalid, {2}, {0}); });
+    try {
+        failed.commitReuse();
+        throw std::runtime_error("published failed assembly");
+    } catch (const std::logic_error &) {}
+    compare(a, b, 0, 0, 0);
+    reject([&] { NativeRetainedSystem bad(2, {1}, NativeRecovery::Refactor, &cache); });
+}
+
 } // namespace
 
 int main()
 {
     try {
+        reuseOperators();
         std::vector<double> x;
         for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor}) {
             shared(false, policy);
