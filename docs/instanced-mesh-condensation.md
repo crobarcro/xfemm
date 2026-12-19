@@ -174,10 +174,41 @@ sources and prescribed values once, then impose signed constraints.
 
 The diagnostic rebuilds its maps and blocks for each assembly. They are
 temporary solver workspace and can scale with the full mesh. The default
-path allocates none of them. For L4, measure fill on the actual private
-rows and check empty and singular interiors before choosing sparse storage.
-A constrained full-system match alone cannot establish local invertibility
-or justify factor reuse.
+path allocates none of them.
+
+### L4 explicit local blocks
+
+The optional partition observer receives one read-only
+[NativeLocalBlock](../cfemm/fsolver/NativeLocalBlock.h) at a time before
+scatter. Its reference is valid only during the callback. The benchmark
+constructs a [NativeLocalSchur](../cfemm/fsolver/NativeLocalSchur.cpp) for
+each domain. Local trace index zero corresponds to `nodes[interior]`.
+`coefficient(i,j)` reads the packed symmetric matrix and `load()` gives
+the reduced load in that same order. Prescribed values remain trace
+unknowns. The global source, AGE and constraint operations stay outside
+the callback.
+
+The portable reference implementation assumes a real positive-definite
+interior. It chooses the active vertex of least degree, breaking ties by
+local row, and updates the sparse symmetric graph during LDLᵀ elimination.
+The triangular solves traverse pivot order while addressing the original
+rows. One factor serves the load and all coupling panels (32 columns by
+default). Only the upper triangle of S is formed. No inverse or full
+recovery map is stored. An empty interior passes through Kbb and fb.
+An empty trace still requires a valid factor.
+
+Reject a non-finite pivot or a pivot at most 64 machine epsilons times the
+absolute original diagonal. This conservative threshold may reject a
+poorly conditioned SPD block. The failure identifies the domain, logical
+pivot node and connected interior component in the original nonzero
+graph. No shift, repartition or alternate solver is attempted.
+
+The [analytical tests](../cfemm/fsolver/test/native_local_schur_test.cpp)
+precede the [sector and full-ring checks](benchmarks/native-schur.md).
+The diagnostic compares local reactions and private equations, discards
+the factor and S, then scatters the original rows for the ordinary solve.
+A reduced global solve and publication of a recovered field remain L5
+and L6 respectively. No factor or load is shared across domains or steps.
 
 ## Integration with xfemm
 
