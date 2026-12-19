@@ -10,9 +10,12 @@ namespace femm {
 using RetainedClock = std::chrono::steady_clock;
 
 NativeRetainedSystem::NativeRetainedSystem(std::size_t fieldCount, std::vector<int> retainedRows,
-                                           NativeRecovery recovery)
-    : policy(recovery), full(std::move(retainedRows)), compact(fieldCount, -1), upper(full.size()), load(full.size())
+                                           NativeRecovery recovery, NativeBlockCache *cache)
+    : policy(recovery), previous(cache), full(std::move(retainedRows)),
+      compact(fieldCount, -1), upper(full.size()), load(full.size())
 {
+    if (cache && policy != NativeRecovery::KeepFactors)
+        throw std::invalid_argument("numeric reuse requires kept factors");
     if (full.empty() || full.size() > std::numeric_limits<int>::max())
         throw std::invalid_argument("invalid retained system dimension");
     std::sort(full.begin(), full.end());
@@ -42,19 +45,126 @@ void NativeRetainedSystem::addLoad(int row, double value)
     load[index(row)] += value;
 }
 
+void NativeBlockCache::Key::finishRow()
+{
+    // Local row order is private then trace. Assembly insertion order is
+    // irrelevant, but every structural entry (including zero) is checked.
+    const auto first = entries.begin() + (ends.empty() ? 0 : ends.back());
+    std::sort(first, entries.end());
+    for (auto it = first; it != entries.end(); ++it)
+        if (it != first && (it - 1)->first == it->first)
+            throw std::invalid_argument("duplicate local coefficient");
+    ends.push_back(entries.size());
+}
+
+NativeBlockCache::Operator NativeBlockCache::acquire(
+    std::size_t domain, const NativeLocalBlock &block, const NativeBlockCache &previous,
+    NativeReuseStatistics &stats, std::vector<double> &load)
+{
+    Key interior, trace;
+    const auto n = block.interior;
+    const auto count = block.rows.size();
+    if (n > count || block.nodes.size() != count)
+        throw std::invalid_argument("invalid cached block dimensions");
+    interior.ends.reserve(n);
+    trace.ends.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        for (const auto &entry : block.rows[i].upper) {
+            if (entry.first < i || entry.first >= count || !std::isfinite(entry.second))
+                throw std::invalid_argument("invalid cached coefficient");
+            (entry.first < n ? interior : trace).entries.push_back(entry);
+        }
+        if (i < n)
+            interior.finishRow();
+        trace.finishRow();
+    }
+
+    // Search this assembly first, then the last successful assembly.
+    // Map equivalence compares the complete finite sparse rows exactly.
+    auto inserted = groups.emplace(std::move(interior), Traces{});
+    const auto &key = inserted.first->first;
+    auto &current = inserted.first->second;
+    const auto old = previous.groups.find(key);
+    Operator op;
+    const auto here = current.find(trace);
+    if (here != current.end()) {
+        op = here->second;
+        ++stats.withinSolveHits;
+    } else if (old != previous.groups.end()) {
+        const auto match = old->second.find(trace);
+        if (match != old->second.end())
+            op = match->second;
+    }
+
+    if (op) {
+        ++stats.factorHits;
+        ++stats.schurHits;
+        load = op->condenseLoad(block);
+    } else {
+        std::shared_ptr<const NativeLocalSchur::Factor> factor;
+        if (!current.empty())
+            factor = current.begin()->second->numeric;
+        else if (old != previous.groups.end() && !old->second.empty())
+            factor = old->second.begin()->second->numeric;
+        if (factor)
+            ++stats.factorHits;
+        else
+            ++stats.factorBuilds;
+        ++stats.schurBuilds;
+        auto built = std::shared_ptr<NativeLocalSchur>(
+            new NativeLocalSchur(domain, block, 32, std::move(factor)));
+        load.swap(built->reduced);
+        op = std::move(built);
+    }
+    if (inserted.second) {
+        stats.keyBytes += key.bytes();
+        stats.factorBytes += op->factorBytes();
+    }
+    if (here == current.end()) {
+        stats.keyBytes += trace.bytes();
+        stats.schurBytes += op->packedBytes();
+        current.emplace(std::move(trace), op);
+    }
+    return op;
+}
+
+void NativeRetainedSystem::commitReuse()
+{
+    if (previous) {
+        if (!recovered)
+            throw std::logic_error("cannot publish unverified local operators");
+        *previous = std::move(next);
+        previous = nullptr;
+    }
+}
+
 void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &block,
                                     const std::vector<int> &trace, std::vector<int> privateRows)
 {
     const auto start = RetainedClock::now();
-    NativeLocalSchur schur(domain, block);
-    if (trace.size() != schur.load().size())
+    if (block.interior > block.rows.size() || trace.size() != block.rows.size() - block.interior)
         throw std::invalid_argument("incomplete Schur trace");
     if (recovering() && privateRows.size() != block.interior)
         throw std::invalid_argument("incomplete private row map");
+    std::shared_ptr<const NativeLocalSchur> schur;
+    std::shared_ptr<NativeLocalSchur> fresh;
+    std::vector<double> projected;
+    if (previous && block.interior) {
+        schur = next.acquire(domain, block, *previous, reuse, projected);
+    } else {
+        fresh = std::make_shared<NativeLocalSchur>(domain, block);
+        schur = fresh;
+        if (block.interior) {
+            ++reuse.factorBuilds;
+            ++reuse.schurBuilds;
+        }
+    }
+    ++reuse.loadBuilds;
+    const auto &rhs = fresh ? fresh->load() : projected;
     for (std::size_t j = 0; j < trace.size(); ++j) {
-        addLoad(trace[j], schur.load()[j]);
+        addLoad(trace[j], rhs[j]);
         for (std::size_t i = 0; i <= j; ++i)
-            add(trace[i], trace[j], schur.coefficient(i, j));
+            add(trace[i], trace[j], schur->coefficient(i, j));
     }
     if (recovering() && block.interior) {
         RecoveryBlock saved;
@@ -62,8 +172,9 @@ void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &
         saved.rows = std::move(privateRows);
         const auto n = block.interior;
         if (policy == NativeRecovery::KeepFactors) {
-            schur.releaseTrace();
-            saved.factor = std::make_unique<NativeLocalSchur>(std::move(schur));
+            if (fresh)
+                fresh->releaseTrace();
+            saved.factor = std::move(schur);
         } else {
             // Store only Kii. Refactoring this trace-free block never
             // forms a second Schur complement or a dense recovery matrix.
@@ -189,6 +300,7 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
         backend.constrain_periodic(std::get<0>(pair), std::get<1>(pair), std::get<2>(pair));
 
     NativeRetainedResult result;
+    result.reuse = reuse;
     result.schurSeconds = schurSeconds;
     const auto start = RetainedClock::now();
     result.assemblySeconds = std::chrono::duration<double>(start - assemblyStart).count();
@@ -222,8 +334,10 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
     result.residual = std::sqrt(r2) / (b2 > 0. ? std::sqrt(b2) : 1.);
     if (!std::isfinite(b2) || !std::isfinite(result.residual) || result.residual > 1.e-5)
         throw std::runtime_error("retained equation residual exceeds tolerance");
-    if (field)
+    if (field) {
         recover(result, *field);
+        recovered = true;
+    }
     return result;
 }
 
@@ -247,7 +361,8 @@ void NativeRetainedSystem::recover(NativeRetainedResult &result,
         bytes += rhs.size() * sizeof(double) + block.rows.size() * sizeof(int)
                + block.coupling.size() * sizeof(RecoveryBlock::Coupling);
         if (block.factor) {
-            bytes += block.factor->factorBytes();
+            if (!previous)
+                bytes += block.factor->factorBytes();
             rhs = block.factor->solveInterior(std::move(rhs));
         } else {
             bytes += block.interior.nodes.size() * sizeof(mesh::MeshIndex);

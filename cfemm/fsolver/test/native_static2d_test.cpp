@@ -525,6 +525,162 @@ InstancedMesh makePeriodicSquare(bool antiperiodic)
     return instanced;
 }
 
+// Translated copies give exactly equal operators. A distinct material
+// record on the third occurrence lets us perturb one tile in isolation.
+bool testNumericReuse()
+{
+    const auto problem = [] {
+        auto p = makeProblem();
+        p->Precision = 1.e-12;
+        auto &first = dynamic_cast<CMMaterialProp &>(*p->blockproplist.front());
+        first.H_c = 10.;
+        auto second = std::make_unique<CMMaterialProp>(first);
+        second->BlockName = "other";
+        p->blockproplist.push_back(std::move(second));
+        auto boundary = std::make_unique<CMBoundaryProp>();
+        boundary->BdryFormat = 2;
+        boundary->c0 = 20.;
+        p->lineproplist.push_back(std::move(boundary));
+        return p;
+    };
+    auto mesh = makePeriodicSquare(false);
+    auto &square = mesh.templates.front().localMesh;
+    square.periodicConstraints.clear();
+    square.nodes[3].boundaryMarker = 2;
+    mesh.templates.push_back(mesh.templates.front());
+    CMBlockLabel label;
+    label.BlockType = 1;
+    label.BlockTypeName = "other";
+    label.InCircuit = 0;
+    label.Turns = 1;
+    mesh.templateLabels = {{}, {label}};
+    mesh.instances.resize(3);
+    mesh.instances[1].transform.translationXMetres = 2.;
+    mesh.instances[2].transform.translationXMetres = 4.;
+    mesh.instances[2].templateIndex = 1;
+    InstanceRegionOverride reversed;
+    reversed.currentScale = -1.;
+    mesh.instances[1].regionOverrides.push_back(reversed);
+
+    auto direct = std::make_shared<FSolverAnalysisBackend>();
+    auto cached = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession a(ModelDefinition(problem()), direct);
+    AnalysisSession b(ModelDefinition(problem()), cached);
+    const auto install = [&]() {
+        for (auto *session : {&a, &b}) {
+            session->setNativeInstanced(true);
+            session->setInstancedMesh(mesh);
+            session->prepareMesh();
+        }
+        auto plan = std::make_shared<ElementPartition>(
+            ElementPartition::byInstance(*b.logicalView(), {0, 1, 2}));
+        direct->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
+        cached->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
+    };
+    install();
+    const auto compare = [&](std::size_t builds, std::size_t shared) {
+        const auto x = a.solve(), y = b.solve();
+        REQUIRE(xfemm_test::compareNodalSolutions(x, y).passed);
+        const auto &z = cached->nativeSolveReport().first.retained;
+        REQUIRE(z.recovered && z.fullResidual < 1.e-8);
+        const auto &r = z.reuse;
+        REQUIRE(r.loadBuilds == 3 && r.schurBuilds == builds && r.schurHits == 3 - builds);
+        REQUIRE(r.withinSolveHits == shared);
+        REQUIRE(direct->nativeSolveReport().first.retained.reuse.schurBuilds == 3);
+        return true;
+    };
+    REQUIRE(compare(1, 2));
+    for (auto *session : {&a, &b})
+        session->setCircuitCurrent(CircuitId{0}, -3.);
+    REQUIRE(compare(0, 2));
+    for (auto *session : {&a, &b}) {
+        InstanceRegionOverride source;
+        source.magnetisationRotationDegrees = 37.;
+        session->addInstanceRegionOverride(0, source);
+    }
+    REQUIRE(compare(0, 2));
+    for (auto *session : {&a, &b})
+        session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 20.);
+    REQUIRE(compare(1, 1));
+    REQUIRE(compare(0, 1));
+    for (auto *session : {&a, &b})
+        session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 1000.);
+    REQUIRE(compare(0, 2));
+    REQUIRE(cached->nativeOrderingBuildCount() == 1);
+
+    // An edge-marker edit changes reference identity. The old partition
+    // must fail before either cache can be used. Reinstall to start cold.
+    mesh.templates[1].localMesh.edges[1].boundaryMarker = -2;
+    b.setInstancedMesh(mesh);
+    try {
+        b.solve();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    install();
+    REQUIRE(compare(2, 1));
+    REQUIRE(compare(0, 1));
+    return true;
+}
+
+bool testWeldedReuse()
+{
+    const auto problem = [] {
+        auto p = makeProblem();
+        p->Precision = 1.e-12;
+        dynamic_cast<CMMaterialProp &>(*p->blockproplist[0]).mu_x = 20.;
+        return p;
+    };
+    auto ring = makeRing(8);
+    auto direct = std::make_shared<FSolverAnalysisBackend>();
+    auto cached = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession a(ModelDefinition(problem()), direct);
+    AnalysisSession b(ModelDefinition(problem()), cached);
+    for (auto *session : {&a, &b}) {
+        session->setNativeInstanced(true);
+        session->setInstancedMesh(ring);
+        session->prepareMesh();
+    }
+    auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+        *b.logicalView(), {0, 0, 0, 0, 1, 1, 1, 1}));
+    direct->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
+    cached->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
+    const auto compare = [&](std::size_t misses) {
+        const auto x = a.solve(), y = b.solve();
+        REQUIRE(xfemm_test::compareNodalSolutions(x, y).passed);
+        const auto &r = cached->nativeSolveReport().first.retained.reuse;
+        REQUIRE(r.schurBuilds == misses && r.schurHits == 2 - misses);
+        REQUIRE(r.factorBuilds == misses && r.factorHits == 2 - misses);
+        return true;
+    };
+    REQUIRE(compare(2));
+    REQUIRE(compare(0));
+    // All corners of occurrence 7 are represented by earlier occurrences.
+    // A small rotation within the weld tolerance changes only its tensor.
+    std::vector<double> x, y, movedX, movedY;
+    b.logicalView()->allNodeCoordinates(x, y);
+    auto frame = ring.instances[7].transform;
+    frame.rotationDegrees += 1.e-6;
+    for (auto *session : {&a, &b})
+        session->setInstanceTransform(7, frame);
+    REQUIRE(compare(1));
+    b.logicalView()->allNodeCoordinates(movedX, movedY);
+    REQUIRE(x == movedX && y == movedY);
+    REQUIRE(compare(0));
+
+    // Moving a canonical weld representative inside the other domain
+    // changes its assembled geometry without changing ownership.
+    auto shifted = ring.instances[1].transform;
+    shifted.translationYMetres = 1.e-7;
+    for (auto *session : {&a, &b})
+        session->setInstanceTransform(1, shifted);
+    REQUIRE(compare(1));
+    b.logicalView()->allNodeCoordinates(movedX, movedY);
+    REQUIRE(y != movedY);
+    REQUIRE(compare(0));
+    REQUIRE(cached->nativeOrderingBuildCount() == 1);
+    return true;
+}
+
 bool retainedMatches(const FSolverAnalysisBackend &backend)
 {
     const auto &report = backend.nativeSolveReport().first;
@@ -696,7 +852,7 @@ bool testWeldedBlockLoad()
     local.prepareMesh();
     auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
         *local.logicalView(), {3, 3, ElementPartition::Global, 7, 7, 7}));
-    backend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
+    backend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
     const auto comparison = xfemm_test::compareMatrixFieldSessions(oracle, *flat, local, *backend);
     if (!comparison.passed)
         std::cerr << comparison.message << '\n';
@@ -711,6 +867,8 @@ bool testWeldedBlockLoad()
     REQUIRE(report.iiEntries && report.ibEntries && report.bbEntries);
     REQUIRE(local.materializationCount() == 0);
 
+    local.solve();
+    REQUIRE(backend->nativeSolveReport().first.retained.reuse.schurHits == 2);
     // A stale plan, nonlinear physics or expanded path must fail explicitly.
     input.instances.back().seamConnections.clear();
     local.setInstancedMesh(input);
@@ -1181,6 +1339,8 @@ int main()
         {"L3-mixed-blocks", [] { return testElementContributions(true); }},
         {"L3-welded-load", testWeldedBlockLoad},
         {"L5-signed-sector", testRetainedSector},
+        {"L7-numeric-reuse", testNumericReuse},
+        {"L7-welded-reuse", testWeldedReuse},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
         {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},
         {"H2-with-H1", [] { return compareOptimizedAssembly(true, true); }},

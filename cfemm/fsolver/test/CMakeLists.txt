@@ -415,6 +415,33 @@ foreach(policy keep refactor)
         PASS_REGULAR_EXPRESSION "recovery_check nodes=40329 policy=${policy} drive=moved partition=tiles")
 endforeach()
 
+# Paired L6/L7 comparisons share the same mesh and alternate solve order.
+foreach(sweep loads positions)
+    if(sweep STREQUAL "loads")
+        set(plan tiles)
+    else()
+        set(plan triples)
+    endif()
+    add_test(NAME instanced_linear_reuse_${sweep}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --reuse-sweep ${sweep} ${plan})
+    set_tests_properties(instanced_linear_reuse_${sweep} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine;L7" TIMEOUT 480)
+    if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
+        foreach(partition tiles triples)
+            add_test(NAME native_reuse_ring_${sweep}_${partition}
+                COMMAND instanced_solver_benchmark --method native --template-ordering
+                    --tiled "${radial_machine_tiled_fixture}" --reuse-sweep ${sweep} ${partition})
+            set_tests_properties(native_reuse_ring_${sweep}_${partition} PROPERTIES
+                ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+                LABELS "magnetics;solver;instanced;native;AGE;machine;L7;extended-machine"
+                TIMEOUT 4200 RUN_SERIAL TRUE)
+        endforeach()
+    endif()
+endforeach()
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"
