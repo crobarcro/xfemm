@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation qualified through L9.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M1.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -615,7 +615,14 @@ PETSc GAMG. Exact numerical reuse pays on repeated linear ring solves.
 Keep both partitions for subsequent comparisons and keep the sector
 recommendation limited to changing loads. The benefits depend on the
 workload and require extra memory relative to packed PCG. Retain the
-current defaults. J1 and M1 can proceed independently.
+current defaults.
+
+[M1](benchmarks/native-newton.md) checks full and incremental Newton
+systems on analytical examples, signed sectors and the nonlinear machine
+sector. It uses the complete constrained tangent as the source for local
+blocks and rebuilds every factor. Use this reference for M2. Compare the
+tangents of independently driven occurrences at a common iterate before
+attempting reuse. J1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

@@ -507,6 +507,52 @@ previous field. Apply existing relaxation to the full iterate. Re-evaluate
 the original nonlinear residual and stopping tests. A converged reduced
 linear solve alone cannot certify nonlinear equilibrium.
 
+### M1 constrained Newton equations
+
+The [M1 diagnostic](benchmarks/native-newton.md) uses
+`FSolverAnalysisBackend::setNativeNewtonPartition(plan, verifySteps)`.
+Supply a plan over the current native logical view. A null plan returns
+to ordinary insertion. The diagnostic requires cold planar magnetostatics,
+checked isotropic B-H curves and both private and retained rows. It rejects
+warm or prescribed initial state, linear qualification and linear recovery
+options. The ordinary path and its stopping rule are unchanged.
+
+1. Map [L2 ownership](#l2-native-classification) into solver order once
+   per solve. Assemble the ordinary tangent and load, including sources,
+   AGE, prescribed values and signed pairs. Form the residual against
+   this complete assembly. Select the full-field RHS or subtract the
+   current matrix times the old field **before** splitting the system.
+2. [Extract the upper triangle](../cfemm/fsolver/NativeRetainedSystem.cpp)
+   on each iteration. Insert the retained block and its load globally
+   once. For each domain collect the interior block, private load and
+   actual couplings to retained columns. In this diagnostic the block
+   node IDs are sorted solver rows within each part. Reject any nonzero between
+   private domains. Use the L4 block with zero local retained block and
+   load, so its only contributions are $-J_{bi}J_{ii}^{-1}J_{ib}$ and
+   $-J_{bi}J_{ii}^{-1}b_i$. Do not reapply constraints.
+3. Create a fresh explicit trace solver of the requested backend kind.
+   Recover all private rows with that step's factors. Check the original
+   equations for this RHS, add any increment exactly once, and pass the
+   full candidate through the ordinary update and relaxation code.
+   Only a fresh assembly at the accepted field can certify convergence.
+   The cold limit is 100 assemblies.
+4. With `verifySteps`, also solve each identical full system and compare
+   every unknown before and after relaxation. Only the recovered update
+   drives the next tangent. The [sector check](benchmarks/native-newton.md)
+   separately converges a cold ordinary session at each operating point.
+
+This deliberately retains the full sparse matrix for M1. Splitting after
+constraints handles signed-pair fill and nonzero prescribed increments
+without a second implementation of nonlinear assembly or boundary
+elimination. It costs an extra matrix traversal and full storage. Use
+this path as a reference for later local assembly. L7 operator sharing
+is disabled. All factors and trace matrices are new even if successive
+tangents happen to agree. Existing H1/H2 optimisations remain available.
+With H3, ordinary full solves keep the existing attempt lifetime while
+the trace hierarchy is rebuilt each step.
+
+### Subsequent nonlinear work
+
 Store constitutive data by occurrence and element. Rebuild changed
 tangents every Newton step even when geometry is fixed. Compare this
 path with eliminating only linear islands and retaining nonlinear steel,

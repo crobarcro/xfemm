@@ -37,7 +37,9 @@ fresh L6 solves. [L8](benchmarks/native-implicit.md) verifies implicit
 actions, recovery and storage against the explicit partitions.
 [L9](benchmarks/native-qualification.md) completes linear qualification
 with isolated memory and cumulative costs against both ordinary solvers.
-J, K and M–O remain open.
+[M1](benchmarks/native-newton.md) verifies reconstructed fields, increments,
+relaxation and nonlinear residuals through the machine sector.
+J, K, M2–M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -579,10 +581,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M1](#milestone-m--nonlinear-and-hybrid-solves) with small
-   analytical Newton updates. Check the reconstructed field and correction
-   equations before moving to the sector. Use the [L9 linear results](benchmarks/native-qualification.md)
-   as controls. Never assume numerical reuse after a tangent change.
+1. Start [M2](#milestone-m--nonlinear-and-hybrid-solves) with a localised
+   excitation that saturates one repeated tooth. Compare its tangent and
+   its neighbours with independent assembly at the same field. Keep the
+   [M1 checks](benchmarks/native-newton.md) and force fresh factors.
 2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -709,7 +711,7 @@ implementation for tests and revisit the partition or solver.
 
 ## Milestone M — Nonlinear and hybrid solves
 
-- [ ] **M1** Condense each current Newton system. Depends on L6. Check
+- [x] **M1** Condense each current Newton system. Depends on L6. Check
   both full-field and correction right-hand sides, recovery, relaxation
   and the full nonlinear residual against ordinary assembly.
 - [ ] **M2** Keep constitutive state per occurrence and element. Depends
