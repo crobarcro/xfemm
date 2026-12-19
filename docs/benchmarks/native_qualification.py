@@ -1,14 +1,14 @@
 """Validate isolated linear series before comparing end-to-end prefix costs.
 
-Usage: python3 native_qualification.py RESULTS OUTPUT_DIRECTORY
+Usage: python3 native_qualification.py RESULTS OUTPUT_DIRECTORY [--sector-runs N]
 Requires NumPy and SciPy. The field files are native double arrays from one build.
 """
 
+import argparse
 import csv
 import math
 from pathlib import Path
 from statistics import median
-import sys
 
 import numpy as np
 
@@ -135,11 +135,11 @@ def measure(root, divisor, sweep, run):
         yield points, result
 
 
-def main(root, output):
+def main(root, output, sector_runs):
     rows, summaries = [], []
     for divisor in (6, 1):
         for sweep in ("loads", "positions"):
-            for run in (1, 2):
+            for run in range(1, 1 + (sector_runs if divisor == 6 else 2)):
                 for points, summary in measure(root, divisor, sweep, run):
                     rows.extend(points)
                     summaries.append(summary)
@@ -152,4 +152,9 @@ def main(root, output):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--sector-runs", type=int, choices=(2, 4), default=2)
+    args = parser.parse_args()
+    main(args.root, args.output, args.sector_runs)

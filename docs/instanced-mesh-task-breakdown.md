@@ -34,8 +34,10 @@ the recovered linear field and circuit results using both materialised
 and ordinary native controls. [L7](benchmarks/native-reuse.md) checks
 exact operator sharing and compares repeated drives and positions with
 fresh L6 solves. [L8](benchmarks/native-implicit.md) verifies implicit
-actions, recovery and storage against the explicit partitions. L9 and
-all of J, K and M–O remain open.
+actions, recovery and storage against the explicit partitions.
+[L9](benchmarks/native-qualification.md) completes linear qualification
+with isolated memory and cumulative costs against both ordinary solvers.
+J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -577,13 +579,11 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [L9](#milestone-l--linear-subdomain-condensation).
-   Use the [L8 comparisons](benchmarks/native-implicit.md) to select
-   explicit triples and tiles on the ring and implicit tiles on the
-   sector. Compare with ordinary packed PCG and PETSc including eligible
-   warm starts. Include verification, recovery, isolated peak storage and
-   post-processing costs in the break-even study.
-2. Take J and L as independent work streams. Demonstrate J7 without
+1. Start [M1](#milestone-m--nonlinear-and-hybrid-solves) with small
+   analytical Newton updates. Check the reconstructed field and correction
+   equations before moving to the sector. Use the [L9 linear results](benchmarks/native-qualification.md)
+   as controls. Never assume numerical reuse after a tangent change.
+2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
    A combined linear demonstration can precede the nonlinear work.
@@ -698,7 +698,7 @@ A mapped AGE is outside this exit check.
 - [x] **L8** Apply the Schur operator implicitly. Depends on L6. Compare
   actions on basis and test vectors, reconstructed solutions and memory
   with L4–L6. Include local solves in the cost.
-- [ ] **L9** Qualify the linear path. Depends on L7 and L8. Publish cold
+- [x] **L9** Qualify the linear path. Depends on L7 and L8. Publish cold
   and repeated-load costs, factor fill, peak memory and break-even count
   for the best partitions against both current backends.
 

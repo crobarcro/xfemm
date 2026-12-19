@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation verified through L8.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -609,9 +609,13 @@ all local loads and the global interface system.
 [L8](benchmarks/native-implicit.md) verifies implicit actions and recovered
 fields against both explicit partitions. Implicit application reduced
 trace storage. It was faster on the sector and slower on the ring.
-Use L9 to compare these candidates with ordinary solvers on complete
-workloads before recommending a performance mode. J1 can proceed
-independently.
+[L9](benchmarks/native-qualification.md) compares both explicit ring
+partitions and implicit sector tiles against ordinary packed PCG and
+PETSc GAMG. Exact numerical reuse pays on repeated linear ring solves.
+Keep both partitions for subsequent comparisons and keep the sector
+recommendation limited to changing loads. The benefits depend on the
+workload and require extra memory relative to packed PCG. Retain the
+current defaults. J1 and M1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

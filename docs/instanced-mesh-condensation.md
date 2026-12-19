@@ -402,6 +402,46 @@ setup, solves, operator applications and recovery. L8 keeps the full
 verification matrix and the cost of assembling it. The time and memory
 of a production solver without that matrix remain unmeasured.
 
+### L9 linear qualification
+
+The [isolated benchmark](benchmarks/native-qualification.md) compares
+ordinary packed PCG and PETSc GAMG with the two explicit ring partitions
+and implicit sector tiles. It includes mesh preparation, validation,
+ordering, solve, reconstruction and FPProc in each cumulative comparison.
+Keep the independent L6 physical reference. A comparison on a single
+tiled mesh cannot independently validate its winding or geometry.
+
+The session normally caches a seed only after a checked nonlinear solve.
+For this experiment, `setNativeLinearQualification(true)` on the native
+analysis backend adds a true residual check on the original linear
+equations. It requires linear materials and either an ordinary solve or
+full recovery. This switch by itself never requests a seed. With
+`setNativeWarmStart(true)` on the session, a successful solve can also
+save its **full** field in internal units and solver order.
+
+1. Use the normal backend, view, preparation and initial-state
+   invalidation rules. Changing the linear diagnostic or installing a
+   new partition clears the diagnostic seed. Excitation and AGE angle
+   changes can reuse a compatible field. Numerical operator reuse is a
+   separate choice.
+2. Start the ordinary solver with the full vector. For explicit recovery,
+   gather the prior field at retained rows in compact order. For implicit
+   recovery, select one representative per free coordinate and apply the
+   current signed injection and prescriptions. Form the residual against
+   the current load and operator. The initial application counts towards
+   implicit local solves.
+3. Check the original equations before converting units or publishing a
+   new field. Keep the L6 trace and private checks. A failed seeded solve
+   may retry once with a fresh system, reset drive state, the same backend
+   and no seed. Unverified factors never replace the last successful
+   generation. Report seed use and any retry. Linear qualification never
+   evaluates a nonlinear tangent from the seed.
+
+The L4 minimum-degree algorithm interleaves symbolic updates and numeric
+elimination. Report that combined time and the number of stored diagonal
+and lower factor entries relative to the assembled interior upper slots.
+No separate symbolic timing or cross-point symbolic cache is inferred.
+
 ## Integration with xfemm
 
 1. In [native_static2d.cpp](../cfemm/fsolver/native_static2d.cpp) resolve

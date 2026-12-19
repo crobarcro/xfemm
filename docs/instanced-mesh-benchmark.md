@@ -302,10 +302,11 @@ including mixed materials, alternating signed turns and magnet directions.
 
 ## Extension benchmarks
 
-[I1 measurements](benchmarks/i1.md) and [L1 feasibility](benchmarks/l1.md)
+[I1 measurements](benchmarks/i1.md), [L1 feasibility](benchmarks/l1.md)
+and [L9 linear qualification](benchmarks/native-qualification.md)
 include commands, measured data, estimates and limitations. Continue with
-[L9, M7 and N6](instanced-mesh-task-breakdown.md#next-work).
-No distorted or condensed timings have been collected here. Use the
+[M7 and N6](instanced-mesh-task-breakdown.md#next-work) as their inputs
+become available. Distorted workloads remain unmeasured. Use the
 [serial machine study](benchmarks/serial-machine.md), [PETSc convergence
 check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
 to choose controls. Time them again in the same build and on the same input
@@ -367,8 +368,10 @@ implicit application or a different partition for the full ring.
 
 The [offline sweep](benchmarks/linear-sweep.md) compares cumulative times
 with full sparse refactorisation on 17 matched AGE systems. Use its field
-and residual checks during L2–L6. L9 requires end-to-end timings including
-assembly, both production controls, reuse disabled and implicit application.
+and residual checks during L2–L6. [L9](benchmarks/native-qualification.md)
+measures the native workflows including assembly, recovery, verification,
+FPProc and isolated peak RSS. It compares both ordinary controls, warm
+starts and fresh elimination against cached explicit and implicit solves.
 
 ### Qualification runs
 
