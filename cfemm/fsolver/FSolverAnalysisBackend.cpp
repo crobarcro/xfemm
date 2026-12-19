@@ -349,7 +349,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         if (!solved)
             throw std::runtime_error("native compressed solve failed");
         const auto &successful = retry.status == NativeStaticSolveReport::Status::Converged ? retry : first;
-        if (successful.finalNonlinearResidual >= 0.) {
+        if (successful.finalNonlinearResidual >= 0. || (enabled && successful.linearResidual >= 0.)) {
             const auto &field = m_lastSystem->solution();
             m_nativeSeed.assign(field.begin(), field.end());
             m_nativeSeedBackend = kind;
@@ -516,7 +516,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
                                  m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery,
-                                 m_blockCache ? &*m_blockCache : nullptr) != 1)
+                                 m_blockCache ? &*m_blockCache : nullptr, m_linearQualification) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

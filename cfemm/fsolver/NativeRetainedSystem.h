@@ -15,7 +15,8 @@ enum class NativeRecovery { None, KeepFactors, Refactor, Implicit };
 struct NativeReuseStatistics {
     std::size_t factorBuilds = 0, factorHits = 0;
     std::size_t schurBuilds = 0, schurHits = 0, withinSolveHits = 0;
-    std::size_t loadBuilds = 0;
+    std::size_t loadBuilds = 0, factorEntries = 0;
+    double factorSeconds = 0.;
     std::size_t keyBytes = 0, factorBytes = 0, schurBytes = 0;
 };
 
@@ -85,7 +86,8 @@ public:
     void prescribe(int row, double value);
     void constrain(int a, int b, bool anti);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
-                               LinearSystemBackend<double> *field = nullptr);
+                               LinearSystemBackend<double> *field = nullptr,
+                               const std::vector<double> *fullSeed = nullptr);
 
 private:
     struct RecoveryBlock {
@@ -112,7 +114,7 @@ private:
     void reserveSignedEdges();
     void multiply(const std::vector<double> &x, std::vector<double> &y,
                   NativeImplicitStatistics &stats) const;
-    NativeRetainedResult solveImplicit(double precision) const;
+    NativeRetainedResult solveImplicit(double precision, const std::vector<double> *fullSeed) const;
     std::vector<int> full, compact;
     std::vector<std::vector<std::pair<int, double>>> upper;
     std::vector<double> load;

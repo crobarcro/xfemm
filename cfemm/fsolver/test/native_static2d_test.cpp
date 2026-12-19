@@ -745,6 +745,35 @@ bool testRetainedSector()
             for (std::size_t i = 0; i < expected.size(); ++i)
                 REQUIRE(std::abs(x[i] - expected[i]) < 1.e-8);
         }
+        // Ordinary linear solves do not seed unless both switches are on.
+        backend->setNativeAssemblyPartition(nullptr);
+        session.setNativeWarmStart(true);
+        session.solve();
+        session.solve();
+        REQUIRE(!backend->nativeSolveReport().first.seedUsed);
+        backend->setNativeLinearQualification(true);
+        for (auto policy : {NativeRecovery::None, NativeRecovery::KeepFactors, NativeRecovery::Implicit}) {
+            if (policy != NativeRecovery::None)
+                backend->setNativeAssemblyPartition(plan, {}, true, policy, true);
+            const auto cold = session.solve();
+            REQUIRE(!backend->nativeSolveReport().first.seedUsed);
+            const auto warm = session.solve();
+            const auto &attempt = backend->nativeSolveReport();
+            REQUIRE(attempt.first.seedUsed && attempt.first.linearResidual < 1.e-9);
+            REQUIRE(attempt.coldRetry.status == NativeStaticSolveReport::Status::NotRun);
+            REQUIRE(attempt.first.linearIterations == 0);
+            REQUIRE(xfemm_test::compareNodalSolutions(cold, warm).passed);
+            session.setCircuitCurrent(session.model().circuit("phase"), -3.);
+            const auto changed = session.solve();
+            REQUIRE(attempt.first.seedUsed && attempt.first.linearIterations > 0);
+            REQUIRE(attempt.coldRetry.status == NativeStaticSolveReport::Status::NotRun);
+            session.setInitialState(nullptr);
+            const auto fresh = session.solve();
+            REQUIRE(!attempt.first.seedUsed);
+            REQUIRE(xfemm_test::compareNodalSolutions(changed, fresh).passed);
+            session.setCircuitCurrent(session.model().circuit("phase"), 1.);
+        }
+        backend->setNativeLinearQualification(false);
         try {
             backend->setNativeAssemblyPartition(plan, {}, false, NativeRecovery::Refactor);
             REQUIRE(false);

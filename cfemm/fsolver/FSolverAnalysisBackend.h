@@ -90,6 +90,14 @@ public:
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
     std::size_t nativeOrderingBuildCount() const { return m_nativeOrderingBuilds; }
 
+    /** Test-only linear qualification. Check the original equations and
+     * allow compatible full seeds when native warm starts are requested. */
+    void setNativeLinearQualification(bool enabled) {
+        if (enabled != m_linearQualification)
+            m_nativeSeed.clear();
+        m_linearQualification = enabled;
+    }
+
     /** Opt into solve-local reuse of rotation-invariant planar element stiffness. */
     void setNativeStiffnessCache(bool enabled) { m_cacheStiffness = enabled; }
 
@@ -115,6 +123,8 @@ public:
             m_blockCache.emplace();
         else
             m_blockCache.reset();
+        if (m_linearQualification)
+            m_nativeSeed.clear();
         m_recovery = recovery;
         m_solveRetained = solveRetained;
         m_partition = std::move(plan);
@@ -175,6 +185,7 @@ private:
     std::optional<NativeBlockCache> m_blockCache;
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
+    bool m_linearQualification = false;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

@@ -348,7 +348,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const femm::mesh::ElementPartition *partition,
                             const femm::NativeBlockObserver &observe,
                             femm::LinearSystemBackend<double> *retainedBackend,
-                            femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache)
+                            femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache,
+                            bool qualifyLinear)
 {
     if (blockCache && recovery != femm::NativeRecovery::KeepFactors && recovery != femm::NativeRecovery::Implicit)
         throw std::invalid_argument("operator reuse requires kept factors");
@@ -476,6 +477,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
     }
 
+    if (qualifyLinear && (nonlinear || PrevType != 0 || (partition && !recover)))
+        throw std::invalid_argument("linear qualification requires a linear full or recovered solve");
     if (partition && nonlinear)
         throw std::invalid_argument("partition verification requires linear materials");
 
@@ -612,9 +615,17 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     const bool verifyResidual = checkNonlinearResidual && PrevType == 0 &&
                                 nonlinear && isotropicNonlinear;
     const bool seeded = verifyResidual && seed && seed->size() == nodeCount;
-    if (seeded)
+    // Linear qualification uses the existing seed lifetime, but never
+    // enters nonlinear tangent evaluation or the nonlinear stopping test.
+    const bool linearSeed = qualifyLinear && checkNonlinearResidual && seed && seed->size() == nodeCount;
+    report.seedUsed = seeded || linearSeed;
+    if (report.seedUsed) {
+        if (linearSeed && !std::all_of(seed->begin(), seed->end(), [](double x) { return std::isfinite(x); })) {
+            report.status = NativeStatus::NonFinite;
+            return 0;
+        }
         std::copy(seed->begin(), seed->end(), L.solution().begin());
-    report.seedUsed = seeded;
+    }
     // Bound the warm attempt so a stalled Newton iteration can restart cold.
     constexpr int warmAssemblyLimit = 25;
     constexpr int coldAssemblyLimit = 100;
@@ -1262,16 +1273,33 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             staticAssemblyObserver(L);
         if (retained) {
             auto &result = report.retained;
-            result = retained->solve(*retainedBackend, std::min(Precision, L.precision()),
-                                     recover ? &L : nullptr);
+            try {
+                result = retained->solve(*retainedBackend, std::min(Precision, L.precision()),
+                                         recover ? &L : nullptr, linearSeed ? seed : nullptr);
+            } catch (const std::runtime_error &) {
+                // Only a seeded attempt may retry. A cold failure propagates.
+                if (!linearSeed)
+                    throw;
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
             if (recover) {
                 // Check the original constrained equations before the common
                 // conversion from solver unknowns to physical vector potential.
                 const auto start = Timer::now();
                 result.fullResidual = relativeEquationResidual(L, correctionRhs, &result);
                 result.checkSeconds = std::chrono::duration<double>(Timer::now() - start).count();
-                if (!(result.fullResidual <= 1.e-5 && result.interiorResidual <= 1.e-8))
+                if (!(result.fullResidual <= 1.e-5 && result.interiorResidual <= 1.e-8)) {
+                    if (linearSeed) {
+                        report.status = NativeStatus::LinearFailure;
+                        return 0;
+                    }
                     throw std::runtime_error("recovered field residual exceeds tolerance");
+                }
+                if (qualifyLinear) {
+                    report.linearResidual = result.fullResidual;
+                    report.linearCheckSeconds = result.checkSeconds;
+                }
                 retained->commitReuse();
                 planarStatistics.assemblySeconds += result.assemblySeconds;
                 planarStatistics.linearSeconds += result.solveSeconds + result.recoverySeconds;
@@ -1301,7 +1329,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         std::copy(L.solution().begin(), L.solution().end(), vOld.begin());
         femm::SolveOptions options;
-        options.warm_start = !solveCorrection && (iteration > 0 || seeded);
+        options.warm_start = !solveCorrection && (iteration > 0 || report.seedUsed);
         if (solveCorrection) {
             // Finish against the residual itself once the full-field updates
             // are small. A small residual relative to the full Newton RHS can
@@ -1319,6 +1347,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (!linear.converged) {
             report.status = NativeStatus::LinearFailure;
             return 0;
+        }
+        if (qualifyLinear) {
+            const auto start = Timer::now();
+            report.linearResidual = relativeEquationResidual(L, correctionRhs);
+            report.linearCheckSeconds = std::chrono::duration<double>(Timer::now() - start).count();
+            if (!(report.linearResidual <= 1.e-5)) {
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
         }
         if (solveCorrection)
             for (std::size_t j = 0; j < nodeCount; ++j)

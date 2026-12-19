@@ -121,12 +121,14 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
             ++stats.schurBuilds;
         auto built = std::shared_ptr<NativeLocalSchur>(
             new NativeLocalSchur(domain, block, 32, std::move(factor), implicit));
+        stats.factorSeconds += built->factorSeconds();
         load.swap(built->reduced);
         op = std::move(built);
     }
     if (inserted.second) {
         stats.keyBytes += key.bytes();
         stats.factorBytes += op->factorBytes();
+        stats.factorEntries += op->factorEntries();
     }
     if (here == current.end()) {
         stats.keyBytes += trace.bytes();
@@ -165,6 +167,8 @@ void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &
         schur = fresh;
         if (block.interior) {
             ++reuse.factorBuilds;
+            reuse.factorEntries += fresh->factorEntries();
+            reuse.factorSeconds += fresh->factorSeconds();
             if (!implicit)
                 ++reuse.schurBuilds;
         }
@@ -262,8 +266,12 @@ void NativeRetainedSystem::reserveSignedEdges()
 
 NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
                                                   double precision,
-                                                  LinearSystemBackend<double> *field)
+                                                  LinearSystemBackend<double> *field,
+                                                  const std::vector<double> *fullSeed)
 {
+    if (fullSeed && (!field || fullSeed->size() != compact.size() ||
+        !std::all_of(fullSeed->begin(), fullSeed->end(), [](double v) { return std::isfinite(v); })))
+        throw std::invalid_argument("invalid full seed for retained solve");
     if (recovering() != bool(field) || field == &backend)
         throw std::invalid_argument("recovery needs a separate full system");
     const auto assemblyStart = RetainedClock::now();
@@ -298,7 +306,7 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
     };
     if (policy == NativeRecovery::Implicit) {
         const auto start = RetainedClock::now();
-        auto result = solveImplicit(precision);
+        auto result = solveImplicit(precision, fullSeed);
         result.upperBytes = upperBytes();
         result.assemblySeconds = std::chrono::duration<double>(start - assemblyStart).count();
         recover(result, *field);
@@ -336,7 +344,13 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
     result.schurSeconds = schurSeconds;
     const auto start = RetainedClock::now();
     result.assemblySeconds = std::chrono::duration<double>(start - assemblyStart).count();
-    const auto report = backend.solve({});
+    SolveOptions options;
+    if (fullSeed) {
+        options.warm_start = true;
+        for (std::size_t i = 0; i < full.size(); ++i)
+            backend.solution()[i] = (*fullSeed)[full[i]];
+    }
+    const auto report = backend.solve(options);
     result.solveSeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
     if (!report.converged)
         throw std::runtime_error("retained linear solve failed");
@@ -419,7 +433,8 @@ void NativeRetainedSystem::multiply(const std::vector<double> &x, std::vector<do
 // Diagnostic PCG for the real SPD path only. Use a sparse factor of the
 // uncondensed trace principal submatrix as a preconditioner. No backend
 // matrix entries or Schur columns are requested by this solver.
-NativeRetainedResult NativeRetainedSystem::solveImplicit(double precision) const
+NativeRetainedResult NativeRetainedSystem::solveImplicit(double precision,
+                                                           const std::vector<double> *fullSeed) const
 {
     if (!(precision > 0. && precision < 1.))
         throw std::invalid_argument("invalid implicit solve precision");
@@ -511,6 +526,16 @@ NativeRetainedResult NativeRetainedSystem::solveImplicit(double precision) const
     project(action, rhs);
     Vector residual = rhs;
     const double b2 = dot(rhs, rhs);
+    // Gather one representative per free coordinate. Prescriptions and
+    // signed copies are always reconstructed from the current equations.
+    if (fullSeed && b2 > 0.) {
+        for (int i = 0; i < n; ++i)
+            if (parent[i] == i && column[i] >= 0)
+                x[column[i]] = (*fullSeed)[full[i]];
+        applyFree(x);
+        for (int i = 0; i < m; ++i)
+            residual[i] -= product[i];
+    }
     double previousDot = 0.;
     while (dot(residual, residual) > precision * precision * b2) {
         if (result.iterations >= 10000)

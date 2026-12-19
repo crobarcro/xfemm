@@ -60,6 +60,7 @@ struct NativeStaticSolveReport {
     enum class Status { NotRun, SetupFailure, LinearFailure, NonFinite, IterationLimit, Converged };
     Status status = Status::NotRun;
     bool seedUsed = false;
+    double linearResidual = -1., linearCheckSeconds = 0.;
     std::size_t stiffnessEntries = 0;
     std::size_t stiffnessReuses = 0;
     std::size_t volumeBatches = 0;
@@ -163,7 +164,8 @@ public:
                        const femm::NativeBlockObserver &observe = {},
                        femm::LinearSystemBackend<double> *retainedBackend = nullptr,
                        femm::NativeRecovery recovery = femm::NativeRecovery::None,
-                       femm::NativeBlockCache *blockCache = nullptr);
+                       femm::NativeBlockCache *blockCache = nullptr,
+                       bool qualifyLinear = false);
     /**
      * @brief WriteStatic2D
      * @param L
