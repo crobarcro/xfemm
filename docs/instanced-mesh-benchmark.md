@@ -363,6 +363,13 @@ A small retained dimension alone cannot predict time or memory. If dense
 storage exceeds the case budget, use a small explicit reference and evaluate
 implicit application or a different partition for the full ring.
 
+### Linear rotor sweep
+
+The [offline sweep](benchmarks/linear-sweep.md) compares cumulative times
+with full sparse refactorisation on 17 matched AGE systems. Use its field
+and residual checks during L2–L6. L9 requires end-to-end timings including
+assembly, both production controls, reuse disabled and implicit application.
+
 ### Qualification runs
 
 | Workload | Vary | Compare |

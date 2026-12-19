@@ -567,8 +567,9 @@ Enabling an optimisation by default requires separate performance evidence.
 ## Next work
 
 1. Continue with [I7](#milestone-i--shared-geometry-and-solver-state)
-   diagnostics before L2. The offline prototype starts with fully assembled
-   equations and cannot verify local assembly or production recovery.
+   diagnostics before L2. Use the [rotor sweep](benchmarks/linear-sweep.md)
+   as an algebra control. It starts with fully assembled equations and
+   cannot verify local assembly or production recovery.
 2. After I, take J and L as independent work streams. Demonstrate J7
    without condensation and L6 without geometric distortion.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
