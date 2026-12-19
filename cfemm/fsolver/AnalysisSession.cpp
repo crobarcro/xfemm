@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <atomic>
 #include <fstream>
 #include <sstream>
@@ -289,7 +290,14 @@ void AnalysisSession::setRotationalInstances(double centerX, double centerY,
     setInstancedMesh(std::move(*result.instancedTemplates));
 }
 
-static std::shared_ptr<const mesh::LogicalMeshView> validatePlacement(const mesh::InstancedMesh &mesh)
+using SessionClock = std::chrono::steady_clock;
+
+static double secondsSince(SessionClock::time_point start)
+{
+    return std::chrono::duration<double>(SessionClock::now() - start).count();
+}
+
+static std::shared_ptr<const mesh::LogicalMeshView> checkedPlacement(const mesh::InstancedMesh &mesh)
 {
     std::vector<mesh::MaterializationDiagnostic> errors;
     auto view = std::make_shared<mesh::LogicalMeshView>(mesh::LogicalMeshView::build(mesh, errors));
@@ -306,6 +314,22 @@ static std::shared_ptr<const mesh::LogicalMeshView> validatePlacement(const mesh
             throw std::runtime_error("invalid placed triangle " + std::to_string(i));
     }
     return view;
+}
+
+std::shared_ptr<const mesh::LogicalMeshView> AnalysisSession::validatePlacement(
+    const mesh::InstancedMesh &mesh)
+{
+    const auto start = SessionClock::now();
+    try {
+        auto view = checkedPlacement(mesh);
+        m_diagnostics.validationSeconds = secondsSince(start);
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::Committed;
+        return view;
+    } catch (...) {
+        m_diagnostics.validationSeconds = secondsSince(start);
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+        throw;
+    }
 }
 
 void AnalysisSession::meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated)
@@ -336,6 +360,10 @@ void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
     // Initial installation stays lazy. Check replacements before discarding
     // the active mesh, accepted revision or postprocessing geometry.
     auto validated = m_instanced || m_mesh ? validatePlacement(instanced) : nullptr;
+    if (!validated) {
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::None;
+        m_diagnostics.validationSeconds = 0.;
+    }
     m_instanced = std::move(instanced);
     ++m_installation;
     meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames, std::move(validated));
@@ -376,6 +404,8 @@ AnalysisSession::AssemblyGroup AnalysisSession::assemblyGroup(
 
 void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose)
 {
+    m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+    m_diagnostics.validationSeconds = 0.;
     if (!m_pendingTransforms.empty())
         throw std::logic_error("finish staged placements before moving a group");
     if (!m_instanced || group.sessionId != m_sessionId || group.installation != m_installation ||
@@ -407,6 +437,8 @@ void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::
         if (!samePlacement(member.transform, placed))
             edits.emplace(entry.first, placed);
     }
+    if (edits.empty())
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::Unchanged;
     m_pendingTransforms.swap(edits);
     commitTransforms();
 }
@@ -423,6 +455,10 @@ void AnalysisSession::setInstanceTransform(std::size_t instance,
         m_pendingTransforms.erase(instance);
     else
         m_pendingTransforms[instance] = transform;
+    if (m_pendingTransforms.empty()) {
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::Unchanged;
+        m_diagnostics.validationSeconds = 0.;
+    }
     m_backend->setGeometryPending(!m_pendingTransforms.empty());
 }
 
@@ -1007,7 +1043,67 @@ void AnalysisSession::prepareIdentities(PreparedAnalysis &candidate,
     static_cast<mesh::MeshIdentities &>(state) = keys;
 }
 
+static std::size_t solverMeshBytes(const femm::mesh::SolverMesh &mesh)
+{
+    std::size_t bytes = sizeof(femm::mesh::SolverMesh);
+    bytes += mesh.nodes.size() * sizeof(femm::mesh::SolverMesh::Node);
+    bytes += mesh.elements.size() * sizeof(femm::mesh::SolverMesh::Element);
+    bytes += mesh.edges.size() * sizeof(femm::mesh::SolverMesh::Edge);
+    bytes += mesh.periodicConstraints.size() * sizeof(femm::mesh::SolverMesh::PeriodicConstraint);
+    for (const auto &gap : mesh.airGaps) {
+        bytes += sizeof(femm::mesh::SolverMesh::AirGap);
+        bytes += gap.quadraturePoints.size() * sizeof(femm::mesh::SolverMesh::AirGapQuadraturePoint);
+        bytes += gap.innerRing.size() * sizeof(femm::mesh::SolverMesh::AirGapRingPoint);
+        bytes += gap.outerRing.size() * sizeof(femm::mesh::SolverMesh::AirGapRingPoint);
+        bytes += gap.nodeIndices.size() * sizeof(femm::mesh::MeshIndex);
+    }
+    return bytes;
+}
+
+AnalysisDiagnostics AnalysisSession::diagnostics(bool includeExpanded) const
+{
+    auto result = m_diagnostics;
+    result.views = m_viewGenerations;
+    result.materializations = m_materializationCount;
+    if (m_nativeInstanced && m_logicalView) {
+        result.storedBytes = m_logicalView->storedByteCount();
+        if (includeExpanded)
+            result.expandedBytes = m_logicalView->expandedByteCount();
+    } else if (m_mesh) {
+        result.storedBytes = result.expandedBytes = solverMeshBytes(*m_mesh);
+    }
+    return result;
+}
+
 void AnalysisSession::synchronize()
+{
+    using Path = AnalysisDiagnostics::Path;
+    const auto before = m_prepared.identities;
+    const auto work = m_backend->preparationWork();
+    AnalysisDiagnostics::Synchronization sync;
+    sync.requested = dirty();
+    sync.path = !m_instanced ? Path::Conventional : m_nativeInstanced ? Path::Native : Path::Materialized;
+    const auto start = SessionClock::now();
+    synchronizeInputs();
+    sync.seconds = secondsSince(start);
+    const auto after = m_backend->preparationWork();
+    sync.work = {after.orderings - work.orderings, after.imports - work.imports,
+                 after.coordinateRefreshes - work.coordinateRefreshes,
+                 after.orderingSeconds - work.orderingSeconds};
+    const auto &keys = m_prepared.identities;
+    sync.reference = keys.reference != before.reference;
+    sync.layout = keys.layout != before.layout;
+    sync.geometry = keys.geometry != before.geometry;
+    sync.frames = keys.frames != before.frames;
+    sync.interfaceTopology = keys.interfaceTopology != before.interfaceTopology;
+    sync.coupling = keys.coupling != before.coupling;
+    sync.coefficients = keys.coefficients != before.coefficients;
+    sync.system = keys.system != before.system;
+    sync.load = keys.load != before.load;
+    m_diagnostics.sync = sync;
+}
+
+void AnalysisSession::synchronizeInputs()
 {
     commitTransforms();
     if (m_dirty == Dirty::None || m_dirty == Dirty::SolveState)
@@ -1055,7 +1151,11 @@ void AnalysisSession::synchronize()
 TrialSolution AnalysisSession::solve()
 {
     synchronize();
+    const auto start = SessionClock::now();
     TrialSolution result = m_backend->solve(m_model, m_parameters, m_prepared);
+    m_diagnostics.solveSeconds = secondsSince(start);
+    m_diagnostics.lastSolve = m_diagnostics.sync.path;
+    ++m_diagnostics.solves;
     result.id = m_nextSolutionId++;
     result.sessionId = m_sessionId;
     result.modelRevision = m_modelRevision;

@@ -25,6 +25,10 @@ public:
     ~FSolverAnalysisBackend() override;
     void setGeometryPending(bool pending) override { m_geometryPending = pending; }
     void invalidateResult() override;
+    PreparationWork preparationWork() const override {
+        return {m_orderings + m_nativeOrderingBuilds, m_topologyImports,
+                m_coordinateRefreshes, m_orderingSeconds};
+    }
 
     void synchronize(const ModelDefinition &, const SolveParameters &,
                      const PreparedAnalysis &, std::shared_ptr<const mesh::SolverMesh>,
@@ -90,6 +94,12 @@ public:
     /** Group volume elements by template and resolved source physics. */
     void setNativeVolumeBatching(bool enabled) { m_batchVolume = enabled; }
 
+    /** Diagnostic only. Assemble linear volume blocks and scatter them
+     * into the ordinary full system. A null plan restores direct insertion. */
+    void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan) {
+        m_partition = std::move(plan);
+    }
+
     struct NativeSolveReport {
         NativeStaticSolveReport first;
         NativeStaticSolveReport coldRetry;
@@ -139,6 +149,7 @@ private:
     std::unique_ptr<FSolver> m_solver;
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
+    std::shared_ptr<const mesh::ElementPartition> m_partition;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 in progress following #128.**
+**Stage 7 shared contracts implemented. Linear assembly verified through L3.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -585,9 +585,15 @@ The [offline experiment](benchmarks/linear-tiles.md) and
 and stator triples with full sparse refactorisation. They eliminate blocks
 **after** ordinary global assembly.
 [I6](instanced-mesh-condensation.md#native-element-contributions) now
-separates triangle equations from ordinary global insertion. The production
-milestones still require I7 diagnostics and the classifier and scatter checks
-in L2–L3.
+separates triangle equations from ordinary global insertion. The
+[I7 diagnostics](instanced-mesh-identities.md#i7-session-diagnostics) report
+actual preparation work independently of changed solver inputs.
+
+[L2](instanced-mesh-condensation.md#l2-native-classification) and
+[L3](benchmarks/native-blocks.md) reproduce the retained counts and
+constrained system from native local blocks. No interior is eliminated.
+Next check L4 factorisation and explicit updates on the smallest exact
+examples before attempting the machine. J1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

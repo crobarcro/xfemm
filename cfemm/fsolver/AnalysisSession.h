@@ -192,10 +192,45 @@ struct TrialSolution {
     std::string backendState;
 };
 
+/** Cumulative backend work. Optional for non-FSolver adapters. */
+struct PreparationWork {
+    std::size_t orderings = 0;
+    std::size_t imports = 0;
+    std::size_t coordinateRefreshes = 0;
+    double orderingSeconds = 0.;
+};
+
+/** Current mesh storage and last completed operations. A synchronization
+ * can reuse all preparation even though the next solve still assembles. */
+struct AnalysisDiagnostics {
+    enum class Path { None, Conventional, Materialized, Native };
+    enum class Placement { None, Unchanged, Committed, Rejected };
+    Placement placement = Placement::None;
+    double validationSeconds = 0.;
+    std::size_t storedBytes = 0;
+    std::size_t expandedBytes = 0;
+    std::size_t views = 0;
+    std::size_t materializations = 0;
+
+    struct Synchronization {
+        Path path = Path::None;
+        Dirty requested = Dirty::None;
+        bool reference = false, layout = false, geometry = false, frames = false;
+        bool interfaceTopology = false, coupling = false, coefficients = false;
+        bool system = false, load = false;
+        PreparationWork work; // deltas for this synchronization only
+        double seconds = 0.;
+    } sync;
+    Path lastSolve = Path::None;
+    double solveSeconds = 0.; // backend call only
+    std::size_t solves = 0;
+};
+
 /** Adapter implemented by a concrete field solver; it never receives mutable model state. */
 class AnalysisSolverBackend {
 public:
     virtual ~AnalysisSolverBackend() = default;
+    virtual PreparationWork preparationWork() const { return {}; }
     // A pending placement temporarily hides a solved result. Failed validation
     // restores access. Committed edits permanently invalidate the old field.
     virtual void setGeometryPending(bool) {}
@@ -355,6 +390,9 @@ public:
     /** Apply several changes atomically and coalesce their invalidations. */
     void updateSolveParameters(const std::function<void(SolveParameters &)> &update);
 
+    /** Native expandedBytes is zero unless requested. Counting all unique
+     * edges requires a temporary set proportional to the logical mesh. */
+    AnalysisDiagnostics diagnostics(bool includeExpanded = false) const;
     void synchronize();
     TrialSolution solve();
     std::shared_ptr<const AcceptedState> acceptSolution(const TrialSolution &solution);
@@ -363,6 +401,9 @@ private:
     void requireCircuit(CircuitId id) const;
     void requireAirGap(AirGapId id) const;
     void invalidate(Dirty dirty);
+    AnalysisDiagnostics m_diagnostics;
+    void synchronizeInputs();
+    std::shared_ptr<const mesh::LogicalMeshView> validatePlacement(const mesh::InstancedMesh &mesh);
     void commitTransforms();
     void meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated = {});
     void prepareIdentities(PreparedAnalysis &, const mesh::MeshIdentities &, Dirty) const;

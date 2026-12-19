@@ -324,7 +324,7 @@ set_tests_properties(native_static2d PROPERTIES
     LABELS "magnetics;solver;instanced;native;unit")
 
 add_executable(instanced_solver_benchmark instanced_solver_benchmark.cpp)
-target_link_libraries(instanced_solver_benchmark PRIVATE fsolver)
+target_link_libraries(instanced_solver_benchmark PRIVATE native_equivalence)
 add_test(NAME instanced_benchmark_native_path
     COMMAND instanced_solver_benchmark --method native --instance-divisor 36 --repeats 2
         --tiled "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/tiled_ring.json")
@@ -352,6 +352,15 @@ add_test(NAME instanced_partition_export
         --partition-input "${CMAKE_CURRENT_BINARY_DIR}/partition-sector.txt")
 set_tests_properties(instanced_partition_export PROPERTIES
     LABELS "magnetics;solver;instanced;benchmark" TIMEOUT 60)
+
+add_test(NAME instanced_linear_scatter
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/scatter-sector" --verify-local)
+set_tests_properties(instanced_linear_scatter PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "local_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
 
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6

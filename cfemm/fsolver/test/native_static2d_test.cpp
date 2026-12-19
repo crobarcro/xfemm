@@ -12,6 +12,7 @@
 #include "CMaterialProp.h"
 #include "CPointProp.h"
 #include "mesh/LogicalMeshView.h"
+#include "mesh/ElementPartition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -526,10 +528,12 @@ InstancedMesh makePeriodicSquare(bool antiperiodic)
 // Compare against independent materialised assembly under both signed
 // constraints. Include a mixed edge term, a point current and a fixed value
 // so omitted or double-scattered loads cannot hide behind a zero solution.
-bool testElementContributions()
+bool testElementContributions(bool partitioned)
 {
-    const auto problem = [] {
+    const auto problem = [partitioned] {
         auto model = makeProblem();
+        if (partitioned)
+            dynamic_cast<CMPointProp &>(*model->nodeproplist[0]).A = .0001;
         auto mixed = std::make_unique<CMBoundaryProp>();
         mixed->BdryFormat = 2;
         mixed->c0 = 20.;
@@ -558,6 +562,12 @@ bool testElementContributions()
                 oracle.setInstancedMesh(input);
                 candidate.setInstancedMesh(input);
                 candidate.setNativeInstanced(true);
+                if (partitioned) {
+                    candidate.prepareMesh();
+                    compressed->setNativeAssemblyPartition(std::make_shared<ElementPartition>(
+                        *candidate.logicalView(), std::vector<ElementPartition::Range>{
+                            {0, 1, 42}, {1, 2, ElementPartition::Global}}));
+                }
                 const auto comparison = xfemm_test::compareMatrixFieldSessions(
                     oracle, *flat, candidate, *compressed);
                 if (!comparison.passed)
@@ -567,10 +577,84 @@ bool testElementContributions()
                 const auto &report = compressed->nativeSolveReport().first;
                 REQUIRE(report.stiffnessEntries == (cache ? 2u : 0u));
                 REQUIRE(report.volumeBatches == (batch ? 1u : 0u));
+                REQUIRE(report.domains == (partitioned ? 1u : 0u));
+                REQUIRE(report.globalElements == (partitioned ? 1u : 0u));
+                REQUIRE(!report.iiEntries && !report.ibEntries);
+                REQUIRE(report.bbEntries == (partitioned ? 6u : 0u));
                 REQUIRE(candidate.materializationCount() == 0);
             }
         }
     }
+    return true;
+}
+
+// Two incident tiles mark the same outer node. All other loads vanish.
+// A local source inserted once per tile would double the measured RHS.
+bool testWeldedBlockLoad()
+{
+    const auto model = [] {
+        auto p = makeProblem();
+        dynamic_cast<CMCircuit &>(*p->circproplist[0]).Amps = 0.;
+        auto source = std::make_unique<CMPointProp>();
+        source->PointName = "weld";
+        source->J = 3.;
+        p->nodeproplist.push_back(std::move(source));
+        return p;
+    };
+    auto input = makeRing(6);
+    input.templates.push_back(makeWedgeTemplate(1., 2., 60.));
+    input.templates.push_back(makeWedgeTemplate(1., 2., 60.));
+    input.instances[0].templateIndex = 1;
+    input.instances[5].templateIndex = 2;
+    input.templates[1].localMesh.nodes[1].boundaryMarker = 3;
+    input.templates[2].localMesh.nodes[3].boundaryMarker = 3;
+    auto flat = std::make_shared<FSolverAnalysisBackend>();
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession oracle(ModelDefinition(model()), flat);
+    AnalysisSession local(ModelDefinition(model()), backend);
+    oracle.setInstancedMesh(input);
+    local.setNativeInstanced(true);
+    local.setInstancedMesh(input);
+    local.prepareMesh();
+    auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+        *local.logicalView(), {3, 3, ElementPartition::Global, 7, 7, 7}));
+    backend->setNativeAssemblyPartition(plan);
+    const auto comparison = xfemm_test::compareMatrixFieldSessions(oracle, *flat, local, *backend);
+    if (!comparison.passed)
+        std::cerr << comparison.message << '\n';
+    REQUIRE(comparison.passed && comparison.comparedElements == 12);
+    const auto &rhs = backend->staticAssemblySnapshot().rhs;
+    REQUIRE(std::abs(std::accumulate(rhs.begin(), rhs.end(), 0.) - .03) < 1.e-14);
+    const auto &report = backend->nativeSolveReport().first;
+    REQUIRE(report.domains == 2 && report.retainedDofs == 9);
+    REQUIRE(report.localElements == 10 && report.globalElements == 2);
+    REQUIRE(report.iiEntries && report.ibEntries && report.bbEntries);
+    REQUIRE(local.materializationCount() == 0);
+
+    // A stale plan, nonlinear physics or expanded path must fail explicitly.
+    input.instances.back().seamConnections.clear();
+    local.setInstancedMesh(input);
+    try {
+        local.solve();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    flat->setNativeAssemblyPartition(plan);
+    try {
+        oracle.solve();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    auto nonlinear = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession steel(ModelDefinition(makeNonlinearProblem()), nonlinear);
+    steel.setNativeInstanced(true);
+    steel.setInstancedMesh(makeRing(6));
+    steel.prepareMesh();
+    nonlinear->setNativeAssemblyPartition(std::make_shared<ElementPartition>(
+        ElementPartition::byInstance(*steel.logicalView(), {0, 1, 2, 3, 4, 5})));
+    try {
+        steel.solve();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    REQUIRE(nonlinear->nativeSolveCount() == 0);
     return true;
 }
 
@@ -681,6 +765,9 @@ bool testGeometryRefresh(bool native)
 
     session.prepareMesh();
     const auto result = session.solve();
+    const auto work = session.diagnostics().sync.work;
+    REQUIRE(work.coordinateRefreshes == (native ? 0u : 1u));
+    REQUIRE(!work.imports && !work.orderings);
     const auto translated = session.prepared().identities;
     REQUIRE(translated.geometry != base.geometry);
     REQUIRE(translated.reference == base.reference);
@@ -780,6 +867,9 @@ bool testWeldAndClosure(bool native)
     ring.periodicClosures.push_back({5, 1, 0, 0});
     session.setInstancedMesh(ring);
     session.synchronize();
+    const auto update = session.diagnostics().sync;
+    REQUIRE(update.interfaceTopology && update.coupling && !update.layout);
+    REQUIRE(!update.work.orderings && update.work.imports == (native ? 0u : 1u));
     const auto closed = session.prepared().identities;
     REQUIRE(closed.layout == open.layout);
     REQUIRE(closed.interfaceTopology != open.interfaceTopology);
@@ -1002,7 +1092,9 @@ int main()
         {"circuit-options", testCircuitOptions},
         {"H5-reflection", testH5Reflection},
         {"H4-rotated-tensor", testH4TensorRotation},
-        {"I6-element-contributions", testElementContributions},
+        {"I6-element-contributions", [] { return testElementContributions(false); }},
+        {"L3-mixed-blocks", [] { return testElementContributions(true); }},
+        {"L3-welded-load", testWeldedBlockLoad},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
         {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},
         {"H2-with-H1", [] { return compareOptimizedAssembly(true, true); }},

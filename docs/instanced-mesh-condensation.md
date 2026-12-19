@@ -38,6 +38,23 @@ a grouped subdomain can become private. A point source on a welded node
 still contributes once. Reject invalid ownership and unsupported constraints
 before factorisation. A subdomain with no interior contributes directly.
 
+### L2 native classification
+
+[NativeDofPartition](../cfemm/fsolver/NativeDofPartition.h) scans incidence
+in logical order and records a unique owner or a combination of retention
+reasons for every welded node. Both endpoints of a fixed side and each
+prescribed point stay global, including the existing gauge. A point current
+also stays global for single insertion. Mixed sides contribute locally.
+Reserve both AGE rings, the auxiliary node list and every quadrature index
+regardless of current weights. Recompute after a support or property change.
+Only the experiment allocates the owner and reason arrays. The classifier
+does not create a gauge, impose a symmetry or establish invertibility.
+
+The full-ring test repeats classification after an I4 rotation. In both
+placements it retains 1,440 AGE nodes and 360 prescribed rows. The unique
+totals match [L1](benchmarks/l1.md) at 6,120 rows for tiles and 3,504 for
+stator triples. Every private incidence belongs to its assigned domain.
+
 ## Local elimination
 
 For one subdomain omit its index and write $i$ for private and $b$ for
@@ -135,7 +152,32 @@ replay. No new arrays scale with the expanded element count.
 [Native tests](../cfemm/fsolver/test/native_static2d_test.cpp) compare
 the constrained matrix, load and A/B/H against materialised assembly
 for all four switch combinations, both periodic signs, a mixed edge and
-a point source. L3 still needs an independent scatter from local blocks.
+a point source.
+
+### L3 local assembly and full scatter
+
+The opt-in C++ diagnostic `FSolverAnalysisBackend::setNativeAssemblyPartition`
+takes a shared immutable I5 plan. A null plan restores direct insertion.
+A stale volume plan, a materialised session or nonlinear material in use
+causes an explicit error. There is no automatic substitution of another
+assembly path. The [machine comparisons](benchmarks/native-blocks.md)
+exercise both tiles and stator triples.
+
+Each domain has distinct logical node IDs sorted within its interior and
+trace. A shared node has a local entry in each incident domain and one
+global equation. The I6 evaluator fills sparse upper rows for Kii, Kib
+and Kbb and the corresponding local RHS. The trace can contain every row
+of a domain. Explicit global elements go directly into the full system.
+Scatter each accumulated block through the existing solver permutation.
+Keep the AGE contribution already in the system, apply canonical point
+sources and prescribed values once, then impose signed constraints.
+
+The diagnostic rebuilds its maps and blocks for each assembly. They are
+temporary solver workspace and can scale with the full mesh. The default
+path allocates none of them. For L4, measure fill on the actual private
+rows and check empty and singular interiors before choosing sparse storage.
+A constrained full-system match alone cannot establish local invertibility
+or justify factor reuse.
 
 ## Integration with xfemm
 

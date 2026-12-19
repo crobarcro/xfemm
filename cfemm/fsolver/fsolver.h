@@ -50,6 +50,7 @@
 
 namespace femm {
 class FSolverAnalysisBackend;
+namespace mesh { class ElementPartition; }
 class LuaInstance;
 
 struct NativeStaticSolveReport {
@@ -60,6 +61,10 @@ struct NativeStaticSolveReport {
     std::size_t stiffnessReuses = 0;
     std::size_t volumeBatches = 0;
     double volumeAssemblySeconds = 0.;
+    // Linear partition verification only. Entries count structural upper slots.
+    std::size_t domains = 0, retainedDofs = 0;
+    std::size_t localElements = 0, globalElements = 0;
+    std::size_t iiEntries = 0, ibEntries = 0, bbEntries = 0;
     std::size_t assemblies = 0;
     std::size_t linearIterations = 0;
     // Norm of the constrained nonlinear residual relative to that assembly's
@@ -149,7 +154,8 @@ public:
                        femm::NativeStaticSolveReport *report = nullptr,
                        bool checkNonlinearResidual = false,
                        const std::vector<double> *seed = nullptr,
-                       bool cacheIsotropicStiffness = false, bool batchVolume = false);
+                       bool cacheIsotropicStiffness = false, bool batchVolume = false,
+                       const femm::mesh::ElementPartition *partition = nullptr);
     /**
      * @brief WriteStatic2D
      * @param L

@@ -17,6 +17,7 @@
 
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
+#include "NativeMatrixFieldEquivalence.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
 #include "TiledModel.h"
@@ -36,6 +37,7 @@
 #include <iostream>
 #include <iomanip>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -54,6 +56,7 @@ struct Options {
     std::string partitionInput;
     std::string linearExperiment;
     bool sweep = false;
+    bool verifyLocal = false;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -95,23 +98,6 @@ long peakRssKb()
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     return usage.ru_maxrss; // KiB on Linux
-}
-
-std::size_t solverMeshBytes(const femm::mesh::SolverMesh &mesh)
-{
-    std::size_t bytes = sizeof(femm::mesh::SolverMesh);
-    bytes += mesh.nodes.size() * sizeof(femm::mesh::SolverMesh::Node);
-    bytes += mesh.elements.size() * sizeof(femm::mesh::SolverMesh::Element);
-    bytes += mesh.edges.size() * sizeof(femm::mesh::SolverMesh::Edge);
-    bytes += mesh.periodicConstraints.size() * sizeof(femm::mesh::SolverMesh::PeriodicConstraint);
-    for (const auto &gap : mesh.airGaps) {
-        bytes += sizeof(femm::mesh::SolverMesh::AirGap);
-        bytes += gap.quadraturePoints.size() * sizeof(femm::mesh::SolverMesh::AirGapQuadraturePoint);
-        bytes += gap.innerRing.size() * sizeof(femm::mesh::SolverMesh::AirGapRingPoint);
-        bytes += gap.outerRing.size() * sizeof(femm::mesh::SolverMesh::AirGapRingPoint);
-        bytes += gap.nodeIndices.size() * sizeof(femm::mesh::MeshIndex);
-    }
-    return bytes;
 }
 
 double fieldChecksum(const TrialSolution &trial)
@@ -278,11 +264,58 @@ void writePartitionInput(const std::string &path, const AnalysisSession &session
     out.close();
 }
 
+// Compare the same ordering before and after local assembly. Keep the
+// ordinary full-system capture as the independent control for both plans.
+void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backend,
+                         const TrialSolution &control, const std::vector<std::size_t> &tiles,
+                         const std::vector<std::size_t> &triples, double angle, double current)
+{
+    using Partition = femm::mesh::ElementPartition;
+    const auto view = session.logicalView();
+    const auto reference = backend.staticAssemblySnapshot();
+    const auto values = backend.solvedSystem().solution();
+    const std::vector<double> field(values.begin(), values.end());
+    std::vector<std::size_t> identity(view->nodeCount());
+    std::iota(identity.begin(), identity.end(), 0);
+    const bool ring = view->instanceCount() == 42;
+    for (bool grouped : {true, false}) {
+        backend.setNativeAssemblyPartition(std::make_shared<Partition>(
+            Partition::byInstance(*view, grouped ? triples : tiles)));
+        const auto trial = session.solve();
+        const auto &report = backend.nativeSolveReport().first;
+        const auto &actual = backend.staticAssemblySnapshot();
+        const auto x = backend.solvedSystem().solution();
+        const auto retained = grouped ? (ring ? 3504u : 762u) : (ring ? 6120u : 1198u);
+        if (report.domains != (grouped ? view->instanceCount() * 3 / 7 : view->instanceCount()) ||
+            report.retainedDofs != retained || report.localElements != view->elementCount() ||
+            report.globalElements || !report.iiEntries || !report.ibEntries || !report.bbEntries ||
+            session.logicalView() != view || session.materializationCount() || backend.topologyImportCount() ||
+            backend.nativeOrderingBuildCount() != 1 || actual.capturedIterations != 1)
+            throw std::runtime_error("unexpected machine partition or assembly path");
+        const auto matrix = xfemm_test::compareAssemblySnapshots(
+            reference, actual, identity, field, std::vector<double>(x.begin(), x.end()));
+        if (!matrix.passed)
+            throw std::runtime_error(matrix.message);
+        const auto potential = xfemm_test::compareNodalSolutions(control, trial);
+        if (!potential.passed)
+            throw std::runtime_error(potential.message);
+        std::cout << std::setprecision(17) << "local_check nodes=" << view->nodeCount()
+                  << " current_A=" << current << " inner_deg=" << angle
+                  << " partition=" << (grouped ? "triples" : "tiles")
+                  << " domains=" << report.domains << " retained=" << report.retainedDofs
+                  << " ii=" << report.iiEntries << " ib=" << report.ibEntries
+                  << " bb=" << report.bbEntries << " max_K=" << matrix.maximumMatrixDifference
+                  << " max_rhs=" << matrix.maximumRhsDifference << " max_A=" << potential.maxAbsoluteError
+                  << " residual=" << matrix.nativeRelativeResidual << std::endl;
+    }
+    backend.setNativeAssemblyPartition(nullptr);
+}
+
 // Test-only capture of the full constrained equations, before any elimination.
 // Keep the independent native field and solver numbering for recovery checks.
 void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
                             FSolverAnalysisBackend &backend, const femm::tiled::TiledModel &model,
-                            bool sweep)
+                            bool sweep, bool verifyLocal)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto snapshot = session.logicalView();
@@ -374,6 +407,8 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
         std::cout << "linear_experiment current_A=" << current << " inner_deg=" << step.innerDegrees
                   << " nodes=" << view.nodeCount()
                   << " native_s=" << seconds << " stored_bytes=" << view.storedByteCount() << '\n';
+        if (verifyLocal)
+            verifyLocalAssembly(session, backend, trial, tiles, triples, step.innerDegrees, current);
     }
 }
 
@@ -473,7 +508,7 @@ Report runTiled(const Options &options, const std::string &method)
     report.setupSeconds = elapsed(setupStart);
 
     if (!options.linearExperiment.empty()) {
-        exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep);
+        exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep, options.verifyLocal);
         return report;
     }
     if (!options.partitionInput.empty()) {
@@ -492,17 +527,16 @@ Report runTiled(const Options &options, const std::string &method)
             throw std::runtime_error("benchmark did not run exclusively on the compressed native path");
         report.nodes = view ? view->nodeCount() : 0;
         report.elements = view ? view->elementCount() : 0;
-        report.storedBytes = view ? view->storedByteCount() : 0;
-        report.expandedBytes = view ? view->expandedByteCount() : 0;
         report.bandwidth = static_cast<std::size_t>(solver->nativeBandwidth());
     } else {
         const auto mesh = session.mesh();
         report.nodes = mesh ? mesh->nodes.size() : 0;
         report.elements = mesh ? mesh->elements.size() : 0;
-        report.storedBytes = mesh ? solverMeshBytes(*mesh) : 0;
-        report.expandedBytes = report.storedBytes;
         report.bandwidth = static_cast<std::size_t>(solver->solvedSolver().BandWidth);
     }
+    const auto diagnostics = session.diagnostics(true);
+    report.storedBytes = diagnostics.storedBytes;
+    report.expandedBytes = diagnostics.expandedBytes;
     if (options.details)
         std::cout << "mesh_s=" << report.meshSeconds << " setup_s=" << report.setupSeconds
                   << " stored_bytes=" << report.storedBytes << " expanded_bytes=" << report.expandedBytes
@@ -524,7 +558,7 @@ Report runConventional(const Options &options)
     report.meshSeconds = elapsed(meshStart);
     report.nodes = mesh->nodes.size();
     report.elements = mesh->elements.size();
-    report.storedBytes = solverMeshBytes(*mesh);
+    report.storedBytes = session.diagnostics().storedBytes;
     report.expandedBytes = report.storedBytes;
 
     if (options.setAngle) {
@@ -572,7 +606,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -594,6 +628,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--verify-local")
+            options.verifyLocal = true;
         else if (argument == "--linear-experiment" || argument == "--linear-sweep") {
             if (!options.linearExperiment.empty() || i + 1 >= argc || !*argv[i + 1]) {
                 std::cerr << "Specify one linear experiment with a file prefix\n";
@@ -638,6 +674,10 @@ int main(int argc, char **argv)
             printUsage(argv[0]);
             return 2;
         }
+    }
+    if (options.verifyLocal && (options.sweep || options.linearExperiment.empty())) {
+        std::cerr << "--verify-local requires --linear-experiment\n";
+        return 2;
     }
     if (options.batchVolume && options.stiffnessCache.empty())
         options.stiffnessCache = "off";

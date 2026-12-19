@@ -20,11 +20,14 @@ validation. H1–H6 below list the supported scope. Warm starts, template
 ordering and multigrid are separate options. See also the
 [full-ring electrical checks](circuit-verification.md).
 
-**Stage 7 has started.** See the [I1 controls](benchmarks/i1.md),
+**Shared contracts I1–I7 are implemented.** See the [I1 controls](benchmarks/i1.md),
 [I2 dependency audit](instanced-mesh-identities.md) and [L1 results](benchmarks/l1.md).
 I3 and I5 support the [offline linear tile experiment](benchmarks/linear-tiles.md).
 I4 and I6 cover rigid group edits and ordinary element assembly.
-I7, L2 onwards and all of J, K and M–O remain open.
+[I7](instanced-mesh-identities.md#i7-session-diagnostics) reports preparation work.
+L2 classifies logical field rows and L3 verifies
+[local assembly](benchmarks/native-blocks.md) without elimination.
+L4 onwards and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -566,11 +569,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [I7](#milestone-i--shared-geometry-and-solver-state)
-   diagnostics before L2. Use the [rotor sweep](benchmarks/linear-sweep.md)
-   as an algebra control. It starts with fully assembled equations and
-   cannot verify local assembly or production recovery.
-2. After I, take J and L as independent work streams. Demonstrate J7
+1. Continue with [L4](#milestone-l--linear-subdomain-condensation).
+   Check empty and singular blocks before using the [rotor sweep](benchmarks/linear-sweep.md)
+   as an algebra control. Start with stator triples and compare tiles.
+2. Take J and L as independent work streams. Demonstrate J7
    without condensation and L6 without geometric distortion.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
    A combined linear demonstration can precede the nonlinear work.
@@ -603,7 +605,7 @@ for the performance decisions.
 - [x] **I6** Separate element contributions from matrix insertion. Depends
   on I3. Reproduce constrained matrix, load and fields through ordinary
   assembly with H1 and H2 independently enabled and disabled.
-- [ ] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
+- [x] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
   storage, solve path and timings on no-op, valid and rejected edits.
 
 **Exit check.** Existing results and compression checks still pass. An
@@ -664,10 +666,10 @@ A mapped AGE is outside this exit check.
 - [x] **L1** Measure feasibility. Depends on I1. Report interior and retained
   counts, estimated fill and explicit storage for rotor and stator tiles,
   groups and splits. Document which partitions to prototype and why.
-- [ ] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
+- [x] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
   Test shared corners, ordinary signed constraints, point conditions, gauge,
   uncondensed neighbours and the complete moving AGE stencil support.
-- [ ] **L3** Assemble local blocks and loads. Depends on L2. Scatter them
+- [x] **L3** Assemble local blocks and loads. Depends on L2. Scatter them
   back without elimination and recover the original system, including
   boundary terms and a source on a welded node.
 - [ ] **L4** Factor the interior and form an explicit Schur complement.
