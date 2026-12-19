@@ -291,7 +291,7 @@ are 1e-5 for the full system and 1e-8 for the private rows, in addition
 to the L5 retained check. Failure aborts the attempt without a full solve.
 The common native exit leaves solver units in `solution()` and writes
 $4\pi\,10^{-5}u$ in Wb/m to `rhs()`. The trial and FPProc consume the
-ordinary full-size vectors. No private state survives the solve.
+ordinary full-size vectors. With either L6 policy alone, no private state survives the solve.
 
 **Verification cost.** This still assembles and stores the full matrix
 for the residual, observers and equivalence checks. Neither its solution
@@ -299,6 +299,63 @@ nor a captured control field enters the back substitution. A production
 implementation will need a residual action without the full matrix and
 an explicit decision about consumers of `solvedSystem()`. See the
 [measurements and commands](benchmarks/native-recovery.md).
+
+### L7 exact local reuse
+
+For the opt-in linear diagnostic call
+`setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true)`.
+Omit the final flag to force fresh L6 operators. Reuse requires a retained
+solve, a partition and kept factors. An ordinary solve, the L5 diagnostic
+and L6 refactor mode do not use the cache.
+
+[NativeBlockCache](../cfemm/fsolver/NativeRetainedSystem.cpp) belongs to
+one analysis backend. Installing a partition starts a new cache. A change
+of ordering topology or a switch to materialised assembly releases the
+generation. A stale partition still fails the ownership checks. With
+unchanged connectivity, reassemble the actual elements on every solve.
+This deliberately pays for material, frame, geometry, weld, side,
+magnetisation and circuit evaluation before comparing operators.
+
+1. Use the L3 local numbering, with private rows and then trace rows
+   sorted by logical ID. Compare row lengths and sorted local column/value
+   pairs of the symmetric upper triangle. Preserve structural zeros.
+   Reject duplicate columns and non-finite values. The ordered map
+   compares the complete keys, with exact floating-point equality. Local
+   row numbers may map to different global rows. Each occurrence uses
+   its own gather and scatter maps. We do not search for an equivalent
+   permutation or round a coefficient to create a hit.
+2. Match $K_{ii}$ to share the immutable LDLᵀ factor. Within this group,
+   require $K_{ib}$ and $K_{bb}$ to match as well to share the packed
+   Schur matrix. A trace-only change can therefore rebuild the Schur
+   block with an existing interior factor. The diagnostic uses a single
+   fixed factorisation and panel policy. A future choice of precision,
+   pivot policy or algorithm must become part of this key.
+3. Search the current assembly and the preceding successful one. Build
+   a new generation with only the distinct operators needed now.
+   Shared pointers retain the immutable numerics. Replace the previous
+   generation only after the retained, private and original full
+   equations pass. A failed attempt discards its pending entries. No
+   history of earlier angles or current values accumulates.
+4. Compute $g=f_b-K_{ib}^T K_{ii}^{-1}f_i$ for every occurrence and
+   every point, even when the source appears unchanged. Rebuild global
+   contributions, AGE weights, prescribed values, signed constraints and
+   the interface system. Recover each interior with its own current RHS.
+   No reduced loads, recovered fields, interface matrices, preconditioners
+   or warm seeds are cached by L7.
+
+The retained report counts builds and hits separately for interior
+factors and packed blocks. A within-solve hit is a Schur hit from an
+earlier occurrence in the current assembly. Blocks with no private rows
+only count towards loads. Cache payload counts each exact key, factor
+and Schur block once. With sharing enabled, `recoveryPayloadBytes`
+counts the remaining per-solve recovery data. The two generations can
+overlap during assembly. These payloads exclude spare capacity, map and
+allocator overhead, full matrices and temporary work.
+
+[Paired sweeps](benchmarks/native-reuse.md) compare both partitions
+against forced L6 rebuilding. The repeated machine operators match
+between solves. The rotated occurrences did not match one another
+exactly in these measurements. Continue to budget a factor per domain.
 
 ## Integration with xfemm
 
