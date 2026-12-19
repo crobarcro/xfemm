@@ -19,6 +19,7 @@
 #include "TiledModelJson.h"
 #include "TiledModelMesher.h"
 #include "mesh/LogicalMeshView.h"
+#include "mesh/ElementPartition.h"
 
 #include "CBoundaryProp.h"
 
@@ -581,7 +582,9 @@ void selectFullRingRotor(FPProc &post, const std::string &gap)
         if (std::hypot(label.x, label.y) >= innerRadius)
             continue;
         const auto &material = post.blockproplist.at(label.BlockType);
-        label.IsSelected = material.H_c != 0. || material.BHpoints > 0;
+        // Include rotor steel also in the constant-permeability control.
+        label.IsSelected = material.H_c != 0. || material.BHpoints > 0. ||
+                           material.BlockName == "1117 Steel";
         rotor += label.IsSelected;
     }
     check(rotor > 0, "full-ring rotor selection is empty");
@@ -1554,7 +1557,29 @@ struct NativeMachineOptions {
     bool multigrid = false;
     bool templateOrdering = false;
     bool tightPrecision = false;
+    bool recoverLinear = false;
 };
+
+// Set the same constant law in the solver and in every FPProc input.
+// Check the original laws before changing either drawing.
+template<class Materials>
+void linearizeSteel(Materials &materials)
+{
+    unsigned changed = 0;
+    for (auto &item : materials) {
+        auto &m = dynamic_cast<CMMaterialProp &>(*item);
+        if (m.BlockName != "1117 Steel")
+            continue;
+        check(m.BHpoints > 0 && m.mu_x == 1777. && m.mu_y == 1777.,
+              "unexpected steel law in linear qualification");
+        m.BHpoints = 0;
+        m.Bdata.clear();
+        m.Hdata.clear();
+        m.slope.clear();
+        ++changed;
+    }
+    check(changed == 1, "expected one 1117 Steel material");
+}
 
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
@@ -1572,7 +1597,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
     // Different SSOR orderings can stop at slightly different nonlinear
     // states at fixture precision. Tighten both solves when comparing the
     // last assembled RHS entry by entry. Keep all comparison limits fixed.
-    if (nativeOptions.tightPrecision)
+    const bool recover = nativeOptions.recoverLinear;
+    if (nativeOptions.tightPrecision || recover)
         model.precision = 1.e-12;
     check(model.tiles.size() == 2, "expected rotor and stator machine tiles");
     check(model.circuitProps.size() == 3, "expected three machine phase circuits");
@@ -1627,6 +1653,14 @@ void runMachine(const std::string &path, const std::string &originalPath,
     }
     if (!full && !excited)
         refineCoggingTileMesh(model, conventional->MinAngle);
+    if (recover) {
+        linearizeSteel(model.materialProps);
+        if (conventional) {
+            linearizeSteel(conventional->blockproplist);
+            conventional->Precision = model.precision;
+            checkConventionalMaterialLaws(*conventional, model);
+        }
+    }
     // Same deterministic 60-degree reduction as instanced_solver_benchmark.
     sectorise(model, full ? 1u : 6u);
     const auto validation = tiled::validateTiledModel(model);
@@ -1689,6 +1723,16 @@ void runMachine(const std::string &path, const std::string &originalPath,
     const auto expanded = fixture.reference.mesh();
     const auto logical = fixture.native.logicalView();
     check(expanded && logical && logical->valid(), "missing machine reference/native mesh");
+    if (recover) {
+        std::vector<std::size_t> owners;
+        for (std::size_t i = 0; i < logical->instanceCount(); ++i)
+            owners.push_back(i);
+        auto plan = std::make_shared<mesh::ElementPartition>(
+            mesh::ElementPartition::byInstance(*logical, owners));
+        fixture.nativeBackend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
+        std::cout << "L6 constant_mu=1777 partition=tiles policy=keep nodes="
+                  << logical->nodeCount() << std::endl;
+    }
     check(expanded->nodes.size() == logical->nodeCount() &&
           expanded->elements.size() == logical->elementCount(),
           "machine topology counts mismatch before solve");
@@ -1947,6 +1991,21 @@ void runMachine(const std::string &path, const std::string &originalPath,
                              " degrees: " + result.message);
 
         const auto &field = result.baseline.baseline;
+        if (recover) {
+            const auto &report = fixture.nativeBackend->nativeSolveReport().first;
+            const auto &z = report.retained;
+            check(z.recovered && report.domains == expectedInstances &&
+                  report.linearIterations == static_cast<std::size_t>(z.iterations) &&
+                  z.fullRows.size() < logical->nodeCount(), "missing native recovery");
+            std::cout << "L6 position=" << position << " angle_deg=" << state.angle
+                      << " retained=" << z.fullRows.size() << " iterations=" << z.iterations
+                      << " trace_residual=" << z.residual << " full_residual=" << z.fullResidual
+                      << " interior_residual=" << z.interiorResidual
+                      << " recovery_s=" << z.recoverySeconds << " payload_bytes=" << z.recoveryPayloadBytes
+                      << " materialized_s=" << field.referenceSolveSeconds << " native_s=" << field.nativeSolveSeconds
+                      << " energy_delta_J=" << result.baseline.energyDifference
+                      << " coenergy_delta_J=" << result.baseline.coenergyDifference << std::endl;
+        }
         check(field.comparedElements == expanded->elements.size() &&
               field.matrix.numericNonzeros > 0 &&
               field.nodal.matchedNodes == expanded->nodes.size(),
@@ -2059,7 +2118,8 @@ void runMachine(const std::string &path, const std::string &originalPath,
         }
         // Complement generic G5.2 B with element H evaluated using the
         // actual Lua magnetisation and constitutive laws.
-        const bool recordSteel = excited && !asymmetric && !onePosition && !electrical && (position == 0 || position == 2 || position == 3);
+        const bool recordSteel = !recover && excited && !asymmetric && !onePosition &&
+                                 !electrical && (position == 0 || position == 2 || position == 3);
         std::vector<CComplex> steelB;
         double rmsHError = 0.;
         const double maximumHError = compareMachineH(
@@ -2067,7 +2127,7 @@ void runMachine(const std::string &path, const std::string &originalPath,
             fixture.nativeBackend->solvedSolver(), referenceTrial, nativeTrial,
             options.baseline.field.nodal.coordinateTolerance, &rmsHError,
             recordSteel ? &steelB : nullptr);
-        if (excited && !asymmetric && !onePosition && !electrical) {
+        if (recordSteel) {
             if (position == 0) zeroSteel = std::move(steelB);
             if (position == 2) loadedSteel = std::move(steelB);
             if (position == 3) checkSaturation(zeroSteel, loadedSteel, steelB, stressPeak / loadPeak);
@@ -2109,15 +2169,17 @@ void runMachine(const std::string &path, const std::string &originalPath,
                         return std::sqrt(sum2 / before.size());
                     };
                     const auto localDelta = coilChange(0), witnessDelta = coilChange(1);
-                    const auto localMu = steelChange(0), witnessMu = steelChange(1);
+                    const auto localMu = recover ? 0. : steelChange(0);
+                    const auto witnessMu = recover ? 0. : steelChange(1);
                     std::cout << "G5.7b local_max_delta_B_T=" << localDelta
                               << " witness_max_delta_B_T=" << witnessDelta
                               << " local_rms_delta_relative_mu=" << localMu
                               << " witness_rms_delta_relative_mu=" << witnessMu << std::endl;
                     check(localDelta > 1e-3 && localDelta > 2. * witnessDelta,
                           "independent drive did not produce a local electromagnetic response");
-                    check(localMu > 1. && localMu > 2. * witnessMu,
-                          "independent drive did not change the local nonlinear steel state");
+                    if (!recover)
+                        check(localMu > 1. && localMu > 2. * witnessMu,
+                              "independent drive did not change the local nonlinear steel state");
                 }
             }
         }
@@ -2303,7 +2365,8 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc >= 3 && std::string(argv[2]) == "--independent-full") {
+    if (argc >= 3 && (std::string(argv[2]) == "--independent-full" ||
+                      std::string(argv[2]) == "--recover-independent")) {
         try {
             check(argc == 4 || (argc >= 6 && argc <= 10),
                   "expected full.fem, optional arc/diameter and independent refinement options");
@@ -2328,7 +2391,9 @@ int main(int argc, char **argv)
                                 std::isfinite(diameterCap) && diameterCap > 0.),
                   "refinement caps must be finite and positive");
             std::cout << std::setprecision(12);
-            runMachine(argv[1], argv[3], true, false, true, {}, nullptr, true, true,
+            NativeMachineOptions options;
+            options.recoverLinear = options.templateOrdering = std::string(argv[2]) == "--recover-independent";
+            runMachine(argv[1], argv[3], true, false, true, options, nullptr, true, true,
                        arcCap, diameterCap, coggingOnly, preserveMinAngle, statorAirDiameter);
             return 0;
         } catch (const std::exception &e) {
@@ -2365,6 +2430,22 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.6 FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (argc == 3 && (std::string(argv[2]) == "--recover-electrical" ||
+                      std::string(argv[2]) == "--recover-balanced" ||
+                      std::string(argv[2]) == "--recover-sector")) {
+        try {
+            NativeMachineOptions options;
+            options.recoverLinear = options.templateOrdering = true;
+            options.electrical = std::string(argv[2]) == "--recover-electrical";
+            const bool sector = std::string(argv[2]) == "--recover-sector";
+            std::cout << std::setprecision(12);
+            runMachine(argv[1], {}, !sector, sector, true, options);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "L6 FAILED: " << e.what() << "\n";
             return 1;
         }
     }
