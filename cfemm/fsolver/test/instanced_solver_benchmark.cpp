@@ -17,6 +17,7 @@
 
 #include "AnalysisSession.h"
 #include "femmconstants.h"
+#include "fpproc.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeMatrixFieldEquivalence.h"
 #include "NativeLocalSchur.h"
@@ -52,7 +53,21 @@ using femm::FSolverAnalysisBackend;
 using femm::ModelDefinition;
 using femm::TrialSolution;
 
-enum class Verification { None, Local, Schur, Retained };
+enum class Verification { None, Local, Schur, Retained, Recover, Refactor };
+
+femm::NativeRecovery recoveryPolicy(Verification verify)
+{
+    if (verify == Verification::Recover)
+        return femm::NativeRecovery::KeepFactors;
+    if (verify == Verification::Refactor)
+        return femm::NativeRecovery::Refactor;
+    return femm::NativeRecovery::None;
+}
+
+bool retainedSolve(Verification verify)
+{
+    return verify == Verification::Retained || recoveryPolicy(verify) != femm::NativeRecovery::None;
+}
 
 struct Options {
     std::string method = "all";
@@ -352,6 +367,27 @@ struct SchurChecks {
     }
 };
 
+struct CircuitOutput {
+    std::string name;
+    CComplex current, flux, voltage;
+};
+
+// Exercise the public postprocessor on each native solution before the
+// next solve replaces it. TrialSolution does not calculate linkage.
+std::vector<CircuitOutput> nativeCircuits(const AnalysisSession &session,
+                                          const FSolverAnalysisBackend &backend)
+{
+    FPProc post;
+    if (!post.OpenNativeDocument(session.model().problem(), backend) || post.circproplist.empty())
+        throw std::runtime_error("cannot open native machine circuits");
+    std::vector<CircuitOutput> result;
+    for (std::size_t i = 0; i < post.circproplist.size(); ++i) {
+        const auto &c = post.circproplist[i];
+        result.push_back({c.CircName, c.Amps, post.GetFluxLinkage(i), post.GetVoltageDrop(i)});
+    }
+    return result;
+}
+
 // Compare the same ordering before and after local assembly. Keep the
 // ordinary full-system capture as the independent control for both plans.
 void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backend,
@@ -368,6 +404,9 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
     std::vector<std::size_t> identity(view->nodeCount());
     std::iota(identity.begin(), identity.end(), 0);
     const bool ring = view->instanceCount() == 42;
+    std::vector<CircuitOutput> referenceCircuits;
+    if (recoveryPolicy(verify) != femm::NativeRecovery::None)
+        referenceCircuits = nativeCircuits(session, backend);
     for (bool grouped : {true, false}) {
         SchurChecks checks;
         femm::NativeBlockObserver observe;
@@ -377,12 +416,14 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
             };
         backend.setNativeAssemblyPartition(std::make_shared<Partition>(
             Partition::byInstance(*view, grouped ? triples : tiles)), std::move(observe),
-            verify == Verification::Retained);
+            retainedSolve(verify), recoveryPolicy(verify));
         struct ResetPartition {
             FSolverAnalysisBackend &backend;
             ~ResetPartition() { backend.setNativeAssemblyPartition(nullptr); }
         } reset{backend};
+        const auto start = Clock::now();
         const auto trial = session.solve();
+        const auto solveSeconds = elapsed(start);
         const auto &report = backend.nativeSolveReport().first;
         const auto &actual = backend.staticAssemblySnapshot();
         const auto x = backend.solvedSystem().solution();
@@ -408,7 +449,7 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                   << " bb=" << report.bbEntries << " max_K=" << matrix.maximumMatrixDifference
                   << " max_rhs=" << matrix.maximumRhsDifference << " max_A=" << potential.maxAbsoluteError
                   << " residual=" << matrix.nativeRelativeResidual << std::endl;
-        if (verify == Verification::Retained) {
+        if (retainedSolve(verify)) {
             const auto &z = report.retained;
             if (z.fullRows.size() != retained || z.values.size() != retained || !z.upperEntries)
                 throw std::runtime_error("incomplete retained solve");
@@ -437,6 +478,39 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                       << " solve_s=" << z.solveSeconds
                       << " residual=" << z.residual << " max_A=" << error << std::endl;
         }
+        if (recoveryPolicy(verify) != femm::NativeRecovery::None) {
+            const auto &z = report.retained;
+            if (!z.recovered || !z.recoveryPayloadBytes || report.linearIterations !=
+                static_cast<std::size_t>(z.iterations))
+                throw std::runtime_error("expected only a retained solve and back substitution");
+            const auto &a = trial.real.value().nodal.magneticVectorPotential;
+            for (std::size_t i = 0; i < x.size(); ++i)
+                if (a.at(i) != x[i] * (PI * 4.e-05))
+                    throw std::runtime_error("recovered physical units or row order differ");
+            const auto circuits = nativeCircuits(session, backend);
+            if (circuits.size() != referenceCircuits.size())
+                throw std::runtime_error("recovered circuit count differs");
+            double fluxError = 0., voltageError = 0.;
+            for (std::size_t k = 0; k < circuits.size(); ++k) {
+                const auto &ref = referenceCircuits[k];
+                const auto &c = circuits[k];
+                const auto df = abs(c.flux - ref.flux), dv = abs(c.voltage - ref.voltage);
+                if (c.name != ref.name || !(abs(c.current - ref.current) < 1.e-12 &&
+                    df < 1.e-8 + 1.e-4 * abs(ref.flux) && dv < 1.e-10 + 1.e-6 * abs(ref.voltage)))
+                    throw std::runtime_error("recovered native circuit differs from direct solve");
+                fluxError = std::max(fluxError, df);
+                voltageError = std::max(voltageError, dv);
+            }
+            std::cout << "recovery_check nodes=" << view->nodeCount()
+                      << " policy=" << (verify == Verification::Recover ? "keep" : "refactor")
+                      << " drive=" << drive << " partition=" << (grouped ? "triples" : "tiles")
+                      << " retained=" << retained << " payload_bytes=" << z.recoveryPayloadBytes
+                      << " recovery_s=" << z.recoverySeconds << " check_s=" << z.checkSeconds
+                      << " session_s=" << solveSeconds << " interior_residual=" << z.interiorResidual
+                      << " full_residual=" << z.fullResidual << " max_A=" << potential.maxAbsoluteError
+                      << " max_flux_Wb=" << fluxError << " max_voltage_V=" << voltageError
+                      << std::endl;
+        }
         if (verify == Verification::Schur) {
             if (checks.domains != report.domains)
                 throw std::runtime_error("incomplete local Schur verification");
@@ -462,7 +536,7 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
     const auto snapshot = session.logicalView();
     const auto &view = *snapshot;
     const auto rotors = model.tiles.at(0).repeat.count;
-    const bool independent = verify == Verification::Retained && rotors == 6;
+    const bool independent = retainedSolve(verify) && rotors == 6;
     if (independent && !view.periodicConstraints().empty())
         throw std::runtime_error("independent ring drive requires a closed ring");
     if ((rotors != 1 && rotors != 6) || view.instanceCount() != 7 * rotors ||
@@ -618,7 +692,7 @@ Report runTiled(const Options &options, const std::string &method)
 
     // G5.7 independent winding. Keep both sides of slot 0 on their own
     // series circuit, leaving every other slot on its original phase.
-    if (options.verify == Verification::Retained && model.tiles.at(0).repeat.count == 6) {
+    if (retainedSolve(options.verify) && model.tiles.at(0).repeat.count == 6) {
         auto local = std::make_unique<femm::CMCircuit>();
         local->CircName = "local_slot0";
         local->CircType = 1;
@@ -794,7 +868,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained [--tight-precision]] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -819,13 +893,20 @@ int main(int argc, char **argv)
         else if (argument == "--tight-precision")
             options.tightPrecision = true;
         else if (argument == "--verify-schur" || argument == "--verify-local" ||
-                 argument == "--verify-retained") {
+                 argument == "--verify-retained" || argument == "--verify-recovery") {
             if (options.verify != Verification::None) {
                 std::cerr << "Select one linear verification mode\n";
                 return 2;
             }
-            options.verify = argument == "--verify-schur" ? Verification::Schur :
-                             argument == "--verify-local" ? Verification::Local : Verification::Retained;
+            if (argument == "--verify-recovery") {
+                const auto mode = next("--verify-recovery");
+                if (mode != "keep" && mode != "refactor")
+                    throw std::runtime_error("expected --verify-recovery keep or refactor");
+                options.verify = mode == "keep" ? Verification::Recover : Verification::Refactor;
+            } else {
+                options.verify = argument == "--verify-schur" ? Verification::Schur :
+                                 argument == "--verify-local" ? Verification::Local : Verification::Retained;
+            }
         } else if (argument == "--linear-experiment" || argument == "--linear-sweep") {
             if (!options.linearExperiment.empty() || i + 1 >= argc || !*argv[i + 1]) {
                 std::cerr << "Specify one linear experiment with a file prefix\n";
@@ -871,8 +952,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (options.tightPrecision && options.verify != Verification::Retained) {
-        std::cerr << "--tight-precision requires --verify-retained\n";
+    if (options.tightPrecision && !retainedSolve(options.verify)) {
+        std::cerr << "--tight-precision requires --verify-retained or --verify-recovery\n";
         return 2;
     }
     if (options.verify != Verification::None && (options.sweep || options.linearExperiment.empty())) {

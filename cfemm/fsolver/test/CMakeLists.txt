@@ -382,6 +382,19 @@ set_tests_properties(instanced_linear_retained PROPERTIES
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "retained_check nodes=40329 drive=moved current_A=1.25 inner_deg=5.25 partition=tiles")
 
+foreach(policy keep refactor)
+    add_test(NAME instanced_linear_recovery_${policy}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/recovery-${policy}"
+            --verify-recovery ${policy} --tight-precision)
+    set_tests_properties(instanced_linear_recovery_${policy} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "recovery_check nodes=40329 policy=${policy} drive=moved partition=tiles")
+endforeach()
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"
