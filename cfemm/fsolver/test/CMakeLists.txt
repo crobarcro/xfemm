@@ -479,6 +479,18 @@ set_tests_properties(instanced_newton_sector PROPERTIES
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=0 nodes=40329 retained=1198")
 
+# M2 reverses a winding around one tooth and verifies the steel tangent
+# at the actual iterate before scatter, including the final assembly.
+add_test(NAME instanced_newton_tooth
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --verify-newton tiles tooth)
+set_tests_properties(instanced_newton_tooth PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine;M2" TIMEOUT 900
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"

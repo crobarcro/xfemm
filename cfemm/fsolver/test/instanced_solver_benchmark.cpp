@@ -20,6 +20,7 @@
 #include "fpproc.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeMatrixFieldEquivalence.h"
+#include "NativeTangentCheck.h"
 #include "NativeLocalSchur.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
@@ -34,6 +35,7 @@
 #include <sys/resource.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -689,7 +691,7 @@ std::shared_ptr<femm::mesh::ElementPartition> machinePartition(
     const auto rotors = model.tiles.at(0).repeat.count;
     const bool ring = rotors == 6;
     if ((!ring && rotors != 1) || view->instanceCount() != 7 * rotors ||
-        model.circuitProps.size() != (ring ? 4u : 3u) || (ring && !view->periodicConstraints().empty()))
+        model.circuitProps.size() != (ring || options.newton == "tooth" ? 4u : 3u) || (ring && !view->periodicConstraints().empty()))
         throw std::runtime_error("reuse sweep requires the radial machine sector or ring");
     std::vector<std::size_t> owners;
     for (std::size_t i = 0; i < view->instanceCount(); ++i)
@@ -732,6 +734,113 @@ void driveMachine(AnalysisSession &path, const std::vector<Step> &steps,
     }
 }
 
+// Test-only coverage map. Each nonlinear element must be seen exactly once
+// per B-H assembly, even when H2 processes occurrences out of logical order.
+struct ToothSurvey {
+    const femm::mesh::LogicalMeshView &view;
+    const femm::PreparedAnalysis &prepared;
+    const std::vector<std::size_t> bases;
+    std::vector<int> visits;
+    int iteration = 0;
+    double matrixError = 0., loadError = 0., muError = 0.;
+    struct Tooth {
+        std::size_t count = 0;
+        double area = 0., flux = 0., incremental = 0.;
+        double distance = 1., diagonal = 0.;
+        std::size_t local = 0;
+    };
+    std::array<Tooth, 3> teeth{};
+
+    explicit ToothSurvey(const AnalysisSession &session)
+        : view(*session.logicalView()), prepared(session.prepared()), bases(session.instanceLabelBases()),
+          visits(view.elementCount()) {}
+
+    const femm::CMMaterialProp &material(std::size_t e) const
+    {
+        const auto label = bases.at(view.elementInstance(e)) + view.elementRegionAttribute(e) - 1;
+        return prepared.materials.at(prepared.labels.at(label).BlockType);
+    }
+
+    void observe(const femm::NativeTangentSample &s)
+    {
+        if (++visits.at(s.element) != s.iteration || s.iteration < iteration)
+            throw std::runtime_error("missing or repeated tooth tangent");
+        if (iteration != s.iteration) {
+            iteration = s.iteration;
+            teeth = {};
+        }
+        const auto check = xfemm_test::checkTangent(view, s, material(s.element));
+        matrixError = std::max(matrixError, check.matrixError);
+        loadError = std::max(loadError, check.loadError);
+        muError = std::max(muError, check.muError);
+
+        // The teeth straddle tile seams. Combine both halves of the
+        // shank, excluding shoe and back iron, at 10, 20 and 30 degrees.
+        double x[3], y[3];
+        view.elementCoordinates(s.element, x, y);
+        const double cx = (x[0]+x[1]+x[2])/3., cy = (y[0]+y[1]+y[2])/3.;
+        const double r = std::hypot(cx, cy);
+        const int tooth = static_cast<int>(std::round(std::atan2(cy, cx)*18./PI));
+        if (r < .063 || r > .075 || tooth < 1 || tooth > 3)
+            return;
+        const double area = .5*((x[1]-x[0])*(y[2]-y[0]) - (x[2]-x[0])*(y[1]-y[0]));
+        auto &t = teeth[tooth-1];
+        ++t.count;
+        t.area += area;
+        t.flux += area*check.fluxDensity;
+        t.incremental += area*check.incrementalMu;
+        // Match one template triangle per tooth near r = 69 mm, one
+        // degree past each seam. Keep just its diagonal as a witness.
+        const double angle = (10.*tooth + 1.)*DEG;
+        const double distance = std::hypot(cx - .069*std::cos(angle), cy - .069*std::sin(angle));
+        if (distance < t.distance) {
+            t.distance = distance;
+            t.local = view.elementProvenance(s.element).localElement;
+            t.diagonal = s.upper[0];
+        }
+    }
+
+    void finish(std::size_t assemblies, const std::string &plan, double current) const
+    {
+        std::size_t steel = 0;
+        for (std::size_t e = 0; e < visits.size(); ++e) {
+            const bool nonlinear = material(e).BHpoints > 0;
+            if (visits[e] != (nonlinear ? iteration : 0))
+                throw std::runtime_error("incomplete steel coverage");
+            steel += nonlinear;
+        }
+        if (!steel || iteration + 1 != static_cast<int>(assemblies))
+            throw std::runtime_error("missing final tangent assembly");
+        std::cout << std::setprecision(17) << "tooth_check plan=" << plan << " current=" << current
+                  << " steel=" << steel << " evaluations=" << steel*iteration
+                  << " matrix_error=" << matrixError << " load_error=" << loadError << " mu_error=" << muError;
+        for (std::size_t k = 0; k < teeth.size(); ++k) {
+            const auto &t = teeth[k];
+            if (!t.count || t.count != teeth[1].count || !(t.area > 0.) || t.local != teeth[1].local)
+                throw std::runtime_error("unequal tooth samples");
+            std::cout << " count" << k << "=" << t.count << " B" << k << "=" << t.flux/t.area
+                      << " mu_inc" << k << "=" << t.incremental/t.area
+                      << " K00_" << k << "=" << t.diagonal;
+        }
+        std::cout << " local=" << teeth[1].local << std::endl;
+        if (std::max({matrixError, loadError, muError}) > 1.e-8)
+            throw std::runtime_error("independent tangent comparison failed");
+        // Fixture-specific contrast gates. A strong drive that saturates
+        // all three teeth would not exercise occurrence isolation.
+        const auto &target = teeth[1];
+        if (current < 0.) {
+            if (!(target.flux/target.area > 1.9 && target.incremental/target.area < 10.))
+                throw std::runtime_error("driven tooth did not saturate");
+            for (const auto &t : {teeth[0], teeth[2]})
+                if (!(t.flux/t.area < 1. && t.incremental/t.area > 500. &&
+                      target.diagonal > 10.*t.diagonal))
+                    throw std::runtime_error("insufficient tangent contrast to neighbouring tooth");
+        } else if (!(target.flux/target.area < 1. && target.incremental/target.area > 1000.)) {
+            throw std::runtime_error("missing unsaturated tooth control");
+        }
+    }
+};
+
 // M1 compares at two levels. A full solve of each current tangent checks
 // the raw equation and relaxation. A separate session takes its own Newton
 // trajectory and supplies the converged field and physical control.
@@ -740,11 +849,15 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
 {
     const auto view = session.logicalView();
     const auto plan = machinePartition(session, model, options);
-    backend.setNativeNewtonPartition(plan, true);
+    const bool tooth = options.newton == "tooth";
+    if (!tooth)
+        backend.setNativeNewtonPartition(plan, true);
     const auto gap = airGapBoundaryName(model);
     const auto loads = machineSteps(options, false);
     std::vector<Step> steps{loads.at(2)};
-    if (options.newton == "series")
+    if (tooth)
+        steps = {{5.25, 0., 0., 0., 5.}, {5.25, 0., 0., 0., -5.}};
+    else if (options.newton == "series")
         steps = {loads.at(0), loads.at(2), loads.at(4), loads.at(3), {8., 1.25, -.625, -.625, 1.25}};
     for (std::size_t i = 0; i < steps.size(); ++i) {
         auto direct = std::make_shared<FSolverAnalysisBackend>();
@@ -761,8 +874,16 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
             path->setCircuitCurrent(femm::CircuitId{0}, CComplex(steps[i].a));
             path->setCircuitCurrent(femm::CircuitId{1}, CComplex(steps[i].b));
             path->setCircuitCurrent(femm::CircuitId{2}, CComplex(steps[i].c));
+            if (tooth)
+                path->setCircuitCurrent(femm::CircuitId{3}, CComplex(steps[i].slot));
         }
         const auto reference = control.solve();
+        std::shared_ptr<ToothSurvey> survey;
+        if (tooth) {
+            survey = std::make_shared<ToothSurvey>(session);
+            backend.setNativeNewtonPartition(plan, true,
+                [survey](const femm::NativeTangentSample &s) { survey->observe(s); });
+        }
         const auto candidate = session.solve();
         const auto field = xfemm_test::compareNodalSolutions(reference, candidate);
         if (!field.passed)
@@ -797,6 +918,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                       << " interior=" << s.interiorResidual << " equation_error=" << s.equationError
                       << " update_error=" << s.updateError << '\n';
         }
+        if (survey)
+            survey->finish(report.assemblies, options.reusePartition, steps[i].slot);
         std::cout << "newton_check plan=" << options.reusePartition << " point=" << i
                   << " nodes=" << view->nodeCount() << " retained=" << report.retainedDofs
                   << " angle_deg=" << steps[i].angle << " A=" << steps[i].a
@@ -1086,6 +1209,26 @@ Report runTiled(const Options &options, const std::string &method)
     if (options.tightPrecision || !options.reuseSweep.empty() || !options.newton.empty())
         model.precision = std::min(model.precision, 1.e-12);
 
+    // M2 test winding: the +200 turn side of slot 1 and the -200
+    // turn side of slot 2 surround the tooth centred on the 20 degree
+    // seam. The three original phases are unenergised.
+    if (options.newton == "tooth") {
+        auto coil = std::make_unique<femm::CMCircuit>();
+        coil->CircName = "test_tooth";
+        coil->CircType = 1;
+        coil->Amps = 0.;
+        unsigned sides = 0;
+        for (auto &entry : model.overrides) {
+            if (entry.tile != "stator" || (entry.label != "coil1" && entry.label != "coil2"))
+                continue;
+            entry.circuit.at(entry.label == "coil1" ? 1 : 2) = static_cast<int>(model.circuitProps.size());
+            ++sides;
+        }
+        if (sides != 2)
+            throw std::runtime_error("missing test winding sides");
+        model.circuitProps.push_back(std::move(coil));
+    }
+
     // G5.7 independent winding. Keep both sides of slot 0 on their own
     // series circuit, leaving every other slot on its original phase.
     if ((retainedSolve(options.verify) || !options.reuseSweep.empty()) && model.tiles.at(0).repeat.count == 6) {
@@ -1269,7 +1412,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--verify-newton tiles|triples loaded|series | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series|tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1297,7 +1440,7 @@ int main(int argc, char **argv)
             options.reusePartition = next("--verify-newton");
             options.newton = next("--verify-newton");
             if ((options.reusePartition != "tiles" && options.reusePartition != "triples") ||
-                (options.newton != "loaded" && options.newton != "series"))
+                (options.newton != "loaded" && options.newton != "series" && options.newton != "tooth"))
                 return 2;
         }
         else if (argument == "--qualify") {
