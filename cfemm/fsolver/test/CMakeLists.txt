@@ -147,6 +147,12 @@ set_tests_properties(native_machine_warm_start PROPERTIES
     TIMEOUT 480
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;regression")
 
+add_test(NAME native_recovery_sector COMMAND native_machine_g5_5_test
+    "${radial_machine_tiled_fixture}" --recover-sector)
+set_tests_properties(native_recovery_sector PROPERTIES TIMEOUT 300
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    LABELS "magnetics;solver;postprocessor;instanced;native;AGE;machine;circuit")
+
 option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
     "Register the opt-in full-ring RNFoundry machine validation" OFF)
 option(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY
@@ -198,6 +204,20 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_8_independent_full PROPERTIES
         FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 7200 RUN_SERIAL TRUE
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
+    # Separate linear controls. Keep the nonlinear qualification above intact.
+    add_test(NAME native_recovery_independent
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --recover-independent
+          "${g58_prepared_fixture}" 0.125 0.0004 --keep-tiled-min-angle
+          --stator-air-diameter-m "${g58_stator_diameter}")
+    set_tests_properties(native_recovery_independent PROPERTIES FIXTURES_REQUIRED g58_independent_fixture)
+    foreach(drive electrical balanced)
+        add_test(NAME native_recovery_${drive}
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --recover-${drive})
+    endforeach()
+    set_tests_properties(native_recovery_independent native_recovery_electrical native_recovery_balanced
+        PROPERTIES TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;circuit;L6;extended-machine")
     if(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY)
         add_test(NAME native_machine_g5_8_independent_as_authored
             COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
@@ -381,6 +401,19 @@ set_tests_properties(instanced_linear_retained PROPERTIES
     LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "retained_check nodes=40329 drive=moved current_A=1.25 inner_deg=5.25 partition=tiles")
+
+foreach(policy keep refactor)
+    add_test(NAME instanced_linear_recovery_${policy}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/recovery-${policy}"
+            --verify-recovery ${policy} --tight-precision)
+    set_tests_properties(instanced_linear_recovery_${policy} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "recovery_check nodes=40329 policy=${policy} drive=moved partition=tiles")
+endforeach()
 
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6

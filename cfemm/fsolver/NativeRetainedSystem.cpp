@@ -1,5 +1,4 @@
 #include "NativeRetainedSystem.h"
-#include "NativeLocalSchur.h"
 
 #include <chrono>
 #include <cmath>
@@ -10,8 +9,9 @@ namespace femm {
 
 using RetainedClock = std::chrono::steady_clock;
 
-NativeRetainedSystem::NativeRetainedSystem(std::size_t fieldCount, std::vector<int> retainedRows)
-    : full(std::move(retainedRows)), compact(fieldCount, -1), upper(full.size()), load(full.size())
+NativeRetainedSystem::NativeRetainedSystem(std::size_t fieldCount, std::vector<int> retainedRows,
+                                           NativeRecovery recovery)
+    : policy(recovery), full(std::move(retainedRows)), compact(fieldCount, -1), upper(full.size()), load(full.size())
 {
     if (full.empty() || full.size() > std::numeric_limits<int>::max())
         throw std::invalid_argument("invalid retained system dimension");
@@ -43,16 +43,45 @@ void NativeRetainedSystem::addLoad(int row, double value)
 }
 
 void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &block,
-                                    const std::vector<int> &trace)
+                                    const std::vector<int> &trace, std::vector<int> privateRows)
 {
     const auto start = RetainedClock::now();
-    const NativeLocalSchur schur(domain, block);
+    NativeLocalSchur schur(domain, block);
     if (trace.size() != schur.load().size())
         throw std::invalid_argument("incomplete Schur trace");
+    if (recovering() && privateRows.size() != block.interior)
+        throw std::invalid_argument("incomplete private row map");
     for (std::size_t j = 0; j < trace.size(); ++j) {
         addLoad(trace[j], schur.load()[j]);
         for (std::size_t i = 0; i <= j; ++i)
             add(trace[i], trace[j], schur.coefficient(i, j));
+    }
+    if (recovering() && block.interior) {
+        RecoveryBlock saved;
+        saved.domain = domain;
+        saved.rows = std::move(privateRows);
+        const auto n = block.interior;
+        if (policy == NativeRecovery::KeepFactors) {
+            schur.releaseTrace();
+            saved.factor = std::make_unique<NativeLocalSchur>(std::move(schur));
+        } else {
+            // Store only Kii. Refactoring this trace-free block never
+            // forms a second Schur complement or a dense recovery matrix.
+            saved.interior.interior = n;
+            saved.interior.nodes.assign(block.nodes.begin(), block.nodes.begin() + n);
+            saved.interior.rows.resize(n);
+        }
+        saved.rhs.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            saved.rhs.push_back(block.rows[i].rhs);
+            for (const auto &entry : block.rows[i].upper) {
+                if (entry.first >= n)
+                    saved.coupling.push_back({i, trace[entry.first - n], entry.second});
+                else if (!saved.factor)
+                    saved.interior.rows[i].upper.push_back(entry);
+            }
+        }
+        recoveryBlocks.push_back(std::move(saved));
     }
     schurSeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
 }
@@ -106,8 +135,11 @@ void NativeRetainedSystem::reserveSignedEdges()
 }
 
 NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
-                                                  double precision)
+                                                  double precision,
+                                                  LinearSystemBackend<double> *field)
 {
+    if (recovering() != bool(field) || field == &backend)
+        throw std::invalid_argument("recovery needs a separate full system");
     const auto assemblyStart = RetainedClock::now();
     reserveSignedEdges();
     // Coalesce overlaps in insertion order. Count each symmetric partner
@@ -190,7 +222,54 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
     result.residual = std::sqrt(r2) / (b2 > 0. ? std::sqrt(b2) : 1.);
     if (!std::isfinite(b2) || !std::isfinite(result.residual) || result.residual > 1.e-5)
         throw std::runtime_error("retained equation residual exceeds tolerance");
+    if (field)
+        recover(result, *field);
     return result;
+}
+
+void NativeRetainedSystem::recover(NativeRetainedResult &result,
+                                   LinearSystemBackend<double> &field) const
+{
+    const auto start = RetainedClock::now();
+    auto &x = field.solution();
+    if (x.size() != compact.size())
+        throw std::invalid_argument("wrong full field dimension");
+    std::vector<bool> assigned(x.size());
+    for (std::size_t i = 0; i < full.size(); ++i) {
+        x[full[i]] = result.values[i];
+        assigned[full[i]] = true;
+    }
+    for (const auto &block : recoveryBlocks) {
+        auto rhs = block.rhs;
+        for (const auto &entry : block.coupling)
+            rhs[entry.local] -= entry.value * x[entry.traceRow];
+        auto &bytes = result.recoveryPayloadBytes;
+        bytes += rhs.size() * sizeof(double) + block.rows.size() * sizeof(int)
+               + block.coupling.size() * sizeof(RecoveryBlock::Coupling);
+        if (block.factor) {
+            bytes += block.factor->factorBytes();
+            rhs = block.factor->solveInterior(std::move(rhs));
+        } else {
+            bytes += block.interior.nodes.size() * sizeof(mesh::MeshIndex);
+            for (const auto &row : block.interior.rows)
+                bytes += sizeof(row) + row.upper.size() * sizeof(row.upper.front());
+            NativeLocalSchur factor(block.domain, block.interior);
+            rhs = factor.solveInterior(std::move(rhs));
+        }
+        for (std::size_t i = 0; i < rhs.size(); ++i) {
+            const int r = block.rows[i];
+            if (r < 0 || static_cast<std::size_t>(r) >= x.size() || assigned[r])
+                throw std::invalid_argument("invalid or multiply owned private row");
+            if (!std::isfinite(rhs[i]))
+                throw std::runtime_error("non-finite recovered field");
+            x[r] = rhs[i];
+            assigned[r] = true;
+        }
+    }
+    if (std::find(assigned.begin(), assigned.end(), false) != assigned.end())
+        throw std::invalid_argument("incomplete recovered field");
+    result.recovered = true;
+    result.recoverySeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
 }
 
 } // namespace femm

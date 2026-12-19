@@ -509,7 +509,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     }
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
-                                 m_batchVolume, m_partition.get(), m_observeBlock, retained.get()) != 1)
+                                 m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

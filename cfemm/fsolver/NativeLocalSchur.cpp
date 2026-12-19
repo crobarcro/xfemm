@@ -167,7 +167,7 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
     const auto start = std::chrono::steady_clock::now();
     factor(domain, block);
     factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    if (!n)
+    if (!n || !b)
         return;
     solvePanel(q, 1);
     for (std::size_t j = 0; j < b; ++j)

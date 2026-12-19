@@ -576,6 +576,23 @@ bool testRetainedSector()
         const auto &report = backend->nativeSolveReport().first;
         REQUIRE(report.iiEntries && report.ibEntries && report.retainedDofs == 10);
         REQUIRE(backend->solvedSystem().dimension() == 14);
+        REQUIRE(!report.retained.recovered);
+        const auto full = backend->solvedSystem().solution();
+        const std::vector<double> expected(full.begin(), full.end());
+        for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor}) {
+            backend->setNativeAssemblyPartition(plan, {}, true, policy);
+            session.solve();
+            REQUIRE(retainedMatches(*backend));
+            const auto &z = backend->nativeSolveReport().first.retained;
+            REQUIRE(z.recovered && z.fullResidual < 1.e-9 && z.interiorResidual < 1.e-10);
+            const auto x = backend->solvedSystem().solution();
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                REQUIRE(std::abs(x[i] - expected[i]) < 1.e-8);
+        }
+        try {
+            backend->setNativeAssemblyPartition(plan, {}, false, NativeRecovery::Refactor);
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
         backend->setNativeAssemblyPartition(nullptr);
         session.solve();
         REQUIRE(backend->nativeSolveReport().first.retained.values.empty());
@@ -624,7 +641,8 @@ bool testElementContributions(bool partitioned)
                     candidate.prepareMesh();
                     compressed->setNativeAssemblyPartition(std::make_shared<ElementPartition>(
                         *candidate.logicalView(), std::vector<ElementPartition::Range>{
-                            {0, 1, 42}, {1, 2, ElementPartition::Global}}), {}, true);
+                            {0, 1, 42}, {1, 2, ElementPartition::Global}}), {}, true,
+                        NativeRecovery::Refactor);
                 }
                 const auto comparison = xfemm_test::compareMatrixFieldSessions(
                     oracle, *flat, candidate, *compressed);
@@ -678,7 +696,7 @@ bool testWeldedBlockLoad()
     local.prepareMesh();
     auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
         *local.logicalView(), {3, 3, ElementPartition::Global, 7, 7, 7}));
-    backend->setNativeAssemblyPartition(plan, {}, true);
+    backend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
     const auto comparison = xfemm_test::compareMatrixFieldSessions(oracle, *flat, local, *backend);
     if (!comparison.passed)
         std::cerr << comparison.message << '\n';
@@ -687,6 +705,7 @@ bool testWeldedBlockLoad()
     REQUIRE(std::abs(std::accumulate(rhs.begin(), rhs.end(), 0.) - .03) < 1.e-14);
     const auto &report = backend->nativeSolveReport().first;
     REQUIRE(report.domains == 2 && report.retainedDofs == 9);
+    REQUIRE(report.retained.recovered);
     REQUIRE(retainedMatches(*backend));
     REQUIRE(report.localElements == 10 && report.globalElements == 2);
     REQUIRE(report.iiEntries && report.ibEntries && report.bbEntries);
@@ -699,6 +718,10 @@ bool testWeldedBlockLoad()
         local.solve();
         REQUIRE(false);
     } catch (const std::invalid_argument &) {}
+    try {
+        backend->solvedSystem();
+        REQUIRE(false);
+    } catch (const std::logic_error &) {}
     flat->setNativeAssemblyPartition(plan);
     try {
         oracle.solve();
@@ -710,7 +733,8 @@ bool testWeldedBlockLoad()
     steel.setInstancedMesh(makeRing(6));
     steel.prepareMesh();
     nonlinear->setNativeAssemblyPartition(std::make_shared<ElementPartition>(
-        ElementPartition::byInstance(*steel.logicalView(), {0, 1, 2, 3, 4, 5})));
+        ElementPartition::byInstance(*steel.logicalView(), {0, 1, 2, 3, 4, 5})), {},
+        true, NativeRecovery::KeepFactors);
     try {
         steel.solve();
         REQUIRE(false);

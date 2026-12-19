@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Retained solves verified through L5.**
+**Stage 7 shared contracts implemented. Linear field recovery verified through L6.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -596,9 +596,13 @@ constrained system from native local blocks.
 examples, a sector and the closed ring.
 [L5](benchmarks/native-retained.md) solves the retained system alongside
 the full control on periodic and antiperiodic sectors and the ring with
-an independent winding. L6 must recover and verify all private rows before
-changing which solve supplies the published field. J1 can proceed
-independently.
+an independent winding.
+[L6](benchmarks/native-recovery.md) publishes the verified recovered
+field in a separate linear diagnostic. The independent full-ring redraw
+and electrical tests pass on that path and on the original nonlinear
+controls. L7 should compare numerical reuse with fresh factors under
+identical loads and positions. L8 can use the explicit recovery path as
+its reference. J1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

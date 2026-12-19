@@ -24,30 +24,38 @@ void close(double a, double b)
     check(std::abs(a - b) < 1.e-11);
 }
 
-NativeRetainedResult solve(NativeRetainedSystem &system)
+NativeRetainedResult solve(NativeRetainedSystem &system, std::vector<double> &x, int dimension)
 {
     auto backend = create_backend<double>(default_backend_kind());
     check(bool(backend));
-    auto result = system.solve(*backend, 1.e-13);
-    check(result.residual < 1.e-11);
+    auto field = create_backend<double>(default_backend_kind());
+    check(field && field->create(dimension, 0));
+    auto result = system.solve(*backend, 1.e-13, field.get());
+    x.assign(field->solution().begin(), field->solution().end());
+    check(result.recovered && result.residual < 1.e-11);
     return result;
 }
 
-void shared(bool swap)
+void shared(bool swap, NativeRecovery policy)
 {
-    NativeRetainedSystem system(3, {2});
-    system.addBlock(5, tile(swap ? 0. : 2.), {2});
-    system.addBlock(9, tile(swap ? 2. : 0.), {2});
-    const auto result = solve(system);
+    NativeRetainedSystem system(3, {2}, policy);
+    system.addBlock(5, tile(swap ? 0. : 2.), {2}, {0});
+    system.addBlock(9, tile(swap ? 2. : 0.), {2}, {1});
+    std::vector<double> x;
+    const auto result = solve(system, x, 3);
+    check(result.recoveryPayloadBytes > 0);
+    close(x[swap ? 1 : 0], 7. / 6.);
+    close(x[swap ? 0 : 1], 1. / 6.);
+    close(x[2], 1. / 3.);
     check(result.fullRows == std::vector<int>{2} && result.upperEntries == 1);
     close(result.values.at(0), 1. / 3.);
 }
 
-void signedPair(bool anti)
+void signedPair(bool anti, NativeRecovery policy)
 {
-    NativeRetainedSystem system(5, {3, 0, 2});
-    system.addBlock(5, tile(2.), {3});
-    system.addBlock(9, tile(0.), {0});
+    NativeRetainedSystem system(5, {3, 0, 2}, policy);
+    system.addBlock(5, tile(2.), {3}, {4});
+    system.addBlock(9, tile(0.), {0}, {1});
     // Global element touching the prescribed node. A second coupling
     // joins the two signed endpoints directly. Add a canonical point load.
     system.add(2, 2, 1.);
@@ -60,7 +68,11 @@ void signedPair(bool anti)
     system.prescribe(2, 2.);
     system.prescribe(2, 2.);
     system.constrain(3, 0, anti);
-    const auto result = solve(system);
+    std::vector<double> x;
+    const auto result = solve(system, x, 5);
+    close(x[4], anti ? 1.2 : 1.5);
+    close(x[1], anti ? -.2 : .5);
+    close(x[2], 2.);
     check(result.fullRows == std::vector<int>({0, 2, 3}));
     // Substitute x0 = sign*x3 in the original five equations. Summing
     // the two free equations with this sign gives (4.5 - sign/2)x3 = 3 + sign.
@@ -85,16 +97,38 @@ void reject(F operation)
 int main()
 {
     try {
-        shared(false);
-        shared(true);
-        signedPair(false);
-        signedPair(true);
-        NativeRetainedSystem anchor(2, {1});
+        std::vector<double> x;
+        for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor}) {
+            shared(false, policy);
+            shared(true, policy);
+            signedPair(false, policy);
+            signedPair(true, policy);
+            NativeRetainedSystem isolated(2, {0}, policy);
+            isolated.addBlock(0, {1, {1}, {{6., {{0, 2.}}}}}, {}, {1});
+            isolated.add(0, 0, 1.);
+            isolated.addLoad(0, 1.);
+            solve(isolated, x, 2);
+            close(x[1], 3.);
+            reject([&] { solve(isolated, x, 3); });
+            reject([&] { isolated.addBlock(4, tile(0.), {0}); });
+            for (int row : {-1, 0, 1, 3}) {
+                NativeRetainedSystem bad(3, {0}, policy);
+                bad.addBlock(0, tile(1.), {0}, {1});
+                bad.addBlock(1, tile(1.), {0}, {row});
+                reject([&] { solve(bad, x, 3); });
+            }
+        }
+        NativeRetainedSystem missing(3, {0}, NativeRecovery::KeepFactors);
+        missing.addBlock(0, tile(1.), {0}, {1});
+        reject([&] { solve(missing, x, 3); });
+        NativeRetainedSystem anchor(2, {1}, NativeRecovery::KeepFactors);
         auto floating = tile(0.);
         floating.rows[0].upper[0].second = floating.rows[1].upper[0].second = 1.;
-        anchor.addBlock(3, floating, {1});
+        anchor.addBlock(3, floating, {1}, {0});
         anchor.prescribe(1, 3.);
-        close(solve(anchor).values.at(0), 3.);
+        close(solve(anchor, x, 2).values.at(0), 3.);
+        close(x[0], 3.);
+        reject([&] { solve(anchor, x, 3); });
         reject([] { NativeRetainedSystem bad(2, {1, 1}); });
         reject([&] { anchor.add(0, 1, 2.); });
         reject([&] { anchor.constrain(1, 0, false); });

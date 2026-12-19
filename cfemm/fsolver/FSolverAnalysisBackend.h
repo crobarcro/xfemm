@@ -97,11 +97,16 @@ public:
 
     /** Diagnostic only. Assemble linear volume blocks and scatter them
      * into the ordinary full system. Optionally solve the retained equations
-     * alongside it. A null plan restores direct insertion. */
+     * alongside it, or recover the field instead of solving the full system.
+     * A null plan restores direct insertion. */
     void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan,
-                                    NativeBlockObserver observe = {}, bool solveRetained = false) {
+                                    NativeBlockObserver observe = {}, bool solveRetained = false,
+                                    NativeRecovery recovery = NativeRecovery::None) {
+        if (recovery != NativeRecovery::None && !solveRetained)
+            throw std::invalid_argument("recovery requires a retained solve");
         if ((observe || solveRetained) && !plan)
             throw std::invalid_argument("local diagnostics require a partition");
+        m_recovery = recovery;
         m_solveRetained = solveRetained;
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -158,6 +163,7 @@ private:
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
     std::shared_ptr<const mesh::ElementPartition> m_partition;
     NativeBlockObserver m_observeBlock;
+    NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;

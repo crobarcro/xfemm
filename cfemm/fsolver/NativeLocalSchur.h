@@ -16,6 +16,14 @@ public:
     const std::vector<double> &load() const { return reduced; }
     std::vector<double> solveInterior(std::vector<double> rhs) const;
 
+    // After scattering S and g, only the triangular solve is needed.
+    void releaseTrace() {
+        std::vector<double>().swap(packed);
+        std::vector<double>().swap(reduced);
+    }
+    std::size_t factorBytes() const {
+        return pivots.size() * sizeof(Pivot) + lower.size() * sizeof(Entry);
+    }
     std::size_t factorEntries() const { return pivots.size() + lower.size(); }
     std::size_t packedBytes() const { return packed.size() * sizeof(double); }
     std::size_t panelBytes() const { return panelSize * sizeof(double); }

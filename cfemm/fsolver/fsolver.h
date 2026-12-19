@@ -161,7 +161,8 @@ public:
                        bool cacheIsotropicStiffness = false, bool batchVolume = false,
                        const femm::mesh::ElementPartition *partition = nullptr,
                        const femm::NativeBlockObserver &observe = {},
-                       femm::LinearSystemBackend<double> *retainedBackend = nullptr);
+                       femm::LinearSystemBackend<double> *retainedBackend = nullptr,
+                       femm::NativeRecovery recovery = femm::NativeRecovery::None);
     /**
      * @brief WriteStatic2D
      * @param L
