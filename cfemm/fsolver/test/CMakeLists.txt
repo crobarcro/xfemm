@@ -317,6 +317,11 @@ add_test(NAME native_age_relative_angles COMMAND tiled_model_airgap_test --relat
 set_tests_properties(native_age_relative_angles
     PROPERTIES TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;R1")
 
+add_executable(native_local_schur_test native_local_schur_test.cpp)
+target_link_libraries(native_local_schur_test PRIVATE fsolver)
+add_test(NAME native_local_schur COMMAND native_local_schur_test)
+set_tests_properties(native_local_schur PROPERTIES LABELS "magnetics;solver;instanced")
+
 add_executable(native_static2d_test native_static2d_test.cpp)
 target_link_libraries(native_static2d_test PRIVATE native_equivalence)
 add_test(NAME native_static2d COMMAND native_static2d_test)
@@ -356,11 +361,11 @@ set_tests_properties(instanced_partition_export PROPERTIES
 add_test(NAME instanced_linear_scatter
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
-        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/scatter-sector" --verify-local)
+        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/scatter-sector" --verify-schur)
 set_tests_properties(instanced_linear_scatter PROPERTIES
     LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "local_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
+    PASS_REGULAR_EXPRESSION "schur_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
 
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6

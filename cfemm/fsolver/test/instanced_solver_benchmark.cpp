@@ -18,6 +18,7 @@
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeMatrixFieldEquivalence.h"
+#include "NativeLocalSchur.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
 #include "TiledModel.h"
@@ -57,6 +58,7 @@ struct Options {
     std::string linearExperiment;
     bool sweep = false;
     bool verifyLocal = false;
+    bool verifySchur = false;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -264,11 +266,95 @@ void writePartitionInput(const std::string &path, const AnalysisSession &session
     out.close();
 }
 
+// Compare [0, S*z-g] with the unmodified local equations. The retained
+// rows generally have nonzero reactions (neighbours and AGE are absent).
+double actionError(const femm::NativeLocalBlock &block, const femm::NativeLocalSchur &s,
+                   const std::vector<double> &x)
+{
+    const auto n = block.interior;
+    std::vector<double> error(x.size()), scale(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        error[i] = -block.rows[i].rhs;
+        scale[i] = std::abs(error[i]);
+    }
+    const auto add = [&](std::size_t i, double term) {
+        error[i] += term;
+        scale[i] += std::abs(term);
+    };
+    for (std::size_t i = 0; i < x.size(); ++i)
+        for (const auto &entry : block.rows[i].upper) {
+            add(i, entry.second * x[entry.first]);
+            if (entry.first != i)
+                add(entry.first, entry.second * x[i]);
+        }
+    for (std::size_t i = n; i < x.size(); ++i) {
+        error[i] += s.load()[i - n];
+        for (std::size_t j = n; j < x.size(); ++j)
+            error[i] -= s.coefficient(i - n, j - n) * x[j];
+    }
+    double worst = 0., norm = 0.;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (!std::isfinite(error[i]) || !std::isfinite(scale[i]))
+            throw std::runtime_error("non-finite Schur action");
+        worst = std::max(worst, std::abs(error[i]));
+        norm = std::max(norm, scale[i]);
+    }
+    return worst / std::max(norm, 1.e-30);
+}
+
+struct SchurChecks {
+    std::size_t domains = 0, entries = 0, packed = 0, peakPanel = 0;
+    double factor = 0., form = 0., control = 0., probe = 0.;
+
+    void verify(std::size_t domain, const femm::NativeLocalBlock &block,
+                const std::vector<std::size_t> &ordering, const std::vector<double> &field)
+    {
+        const auto start = Clock::now();
+        const femm::NativeLocalSchur s(domain, block);
+        form += std::chrono::duration<double>(Clock::now() - start).count() - s.factorSeconds();
+        factor += s.factorSeconds();
+        ++domains;
+        entries += s.factorEntries();
+        packed += s.packedBytes();
+        peakPanel = std::max(peakPanel, s.panelBytes());
+
+        std::vector<double> x;
+        for (auto node : block.nodes)
+            x.push_back(field.at(ordering.at(node)));
+        control = std::max(control, actionError(block, s, x));
+
+        // Zero trace isolates g. A second trace excites modes absent in
+        // the machine solution. Substitute independently using sparse Kib.
+        const auto n = block.interior;
+        for (bool zero : {true, false}) {
+            for (std::size_t i = n; i < x.size(); ++i)
+                x[i] = zero ? 0. : std::sin(1.7 * (block.nodes[i] + 1));
+            std::vector<double> rhs(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                rhs[i] = block.rows[i].rhs;
+                for (const auto &entry : block.rows[i].upper)
+                    if (entry.first >= n)
+                        rhs[i] -= entry.second * x[entry.first];
+            }
+            const auto interior = s.solveInterior(std::move(rhs));
+            std::copy(interior.begin(), interior.end(), x.begin());
+            probe = std::max(probe, actionError(block, s, x));
+        }
+        if (probe > 1.e-10 || control > 1.e-6) {
+            std::ostringstream message;
+            message << "Schur action failed in domain " << domain
+                    << " probe=" << probe << " control=" << control;
+            throw std::runtime_error(message.str());
+        }
+    }
+};
+
 // Compare the same ordering before and after local assembly. Keep the
 // ordinary full-system capture as the independent control for both plans.
 void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backend,
                          const TrialSolution &control, const std::vector<std::size_t> &tiles,
-                         const std::vector<std::size_t> &triples, double angle, double current)
+                         const std::vector<std::size_t> &triples, double angle, double current,
+                         const std::vector<std::size_t> &ordering, bool verifySchur)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto view = session.logicalView();
@@ -279,8 +365,18 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
     std::iota(identity.begin(), identity.end(), 0);
     const bool ring = view->instanceCount() == 42;
     for (bool grouped : {true, false}) {
+        SchurChecks checks;
+        femm::NativeBlockObserver observe;
+        if (verifySchur)
+            observe = [&](std::size_t domain, const femm::NativeLocalBlock &block) {
+                checks.verify(domain, block, ordering, field);
+            };
         backend.setNativeAssemblyPartition(std::make_shared<Partition>(
-            Partition::byInstance(*view, grouped ? triples : tiles)));
+            Partition::byInstance(*view, grouped ? triples : tiles)), std::move(observe));
+        struct ResetPartition {
+            FSolverAnalysisBackend &backend;
+            ~ResetPartition() { backend.setNativeAssemblyPartition(nullptr); }
+        } reset{backend};
         const auto trial = session.solve();
         const auto &report = backend.nativeSolveReport().first;
         const auto &actual = backend.staticAssemblySnapshot();
@@ -307,15 +403,26 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                   << " bb=" << report.bbEntries << " max_K=" << matrix.maximumMatrixDifference
                   << " max_rhs=" << matrix.maximumRhsDifference << " max_A=" << potential.maxAbsoluteError
                   << " residual=" << matrix.nativeRelativeResidual << std::endl;
+        if (verifySchur) {
+            if (checks.domains != report.domains)
+                throw std::runtime_error("incomplete local Schur verification");
+            std::cout << "schur_check nodes=" << view->nodeCount()
+                      << " current_A=" << current << " inner_deg=" << angle
+                      << " partition=" << (grouped ? "triples" : "tiles")
+                      << " domains=" << checks.domains << " retained=" << report.retainedDofs
+                      << " factor_nnz=" << checks.entries << " packed_bytes=" << checks.packed
+                      << " peak_panel_bytes=" << checks.peakPanel << " factor_s=" << checks.factor
+                      << " form_s=" << checks.form << " probe_error=" << checks.probe
+                      << " control_error=" << checks.control << std::endl;
+        }
     }
-    backend.setNativeAssemblyPartition(nullptr);
 }
 
 // Test-only capture of the full constrained equations, before any elimination.
 // Keep the independent native field and solver numbering for recovery checks.
 void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
                             FSolverAnalysisBackend &backend, const femm::tiled::TiledModel &model,
-                            bool sweep, bool verifyLocal)
+                            bool sweep, bool verifyLocal, bool verifySchur)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto snapshot = session.logicalView();
@@ -408,7 +515,8 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
                   << " nodes=" << view.nodeCount()
                   << " native_s=" << seconds << " stored_bytes=" << view.storedByteCount() << '\n';
         if (verifyLocal)
-            verifyLocalAssembly(session, backend, trial, tiles, triples, step.innerDegrees, current);
+            verifyLocalAssembly(session, backend, trial, tiles, triples, step.innerDegrees, current,
+                                ordering, verifySchur);
     }
 }
 
@@ -508,7 +616,8 @@ Report runTiled(const Options &options, const std::string &method)
     report.setupSeconds = elapsed(setupStart);
 
     if (!options.linearExperiment.empty()) {
-        exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep, options.verifyLocal);
+        exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep,
+                               options.verifyLocal, options.verifySchur);
         return report;
     }
     if (!options.partitionInput.empty()) {
@@ -606,7 +715,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -628,6 +737,8 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--verify-schur")
+            options.verifySchur = options.verifyLocal = true;
         else if (argument == "--verify-local")
             options.verifyLocal = true;
         else if (argument == "--linear-experiment" || argument == "--linear-sweep") {
@@ -676,7 +787,7 @@ int main(int argc, char **argv)
         }
     }
     if (options.verifyLocal && (options.sweep || options.linearExperiment.empty())) {
-        std::cerr << "--verify-local requires --linear-experiment\n";
+        std::cerr << "--verify-local or --verify-schur requires --linear-experiment\n";
         return 2;
     }
     if (options.batchVolume && options.stiffnessCache.empty())

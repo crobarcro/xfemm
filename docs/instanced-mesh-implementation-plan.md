@@ -1,12 +1,12 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear assembly verified through L3.**
+**Stage 7 shared contracts implemented. Local elimination verified through L4.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
-[task checklist](instanced-mesh-task-breakdown.md#next-work). **Distorted
-instances and subdomain condensation are proposals.** They introduce no new
-solver defaults, file options or supported analysis types in this revision.
+[task checklist](instanced-mesh-task-breakdown.md#next-work). Distorted
+instances and a production condensed solve remain proposals. The local
+diagnostics leave solver defaults and supported analysis types unchanged.
 
 ## Purpose
 
@@ -591,9 +591,11 @@ actual preparation work independently of changed solver inputs.
 
 [L2](instanced-mesh-condensation.md#l2-native-classification) and
 [L3](benchmarks/native-blocks.md) reproduce the retained counts and
-constrained system from native local blocks. No interior is eliminated.
-Next check L4 factorisation and explicit updates on the smallest exact
-examples before attempting the machine. J1 can proceed independently.
+constrained system from native local blocks.
+[L4](benchmarks/native-schur.md) verifies local elimination on exact
+examples, a sector and the closed ring. The ordinary solve still uses
+all rows. Next assemble the L5 retained equations with each global
+contribution and constraint applied once. J1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and
