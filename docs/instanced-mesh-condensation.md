@@ -119,6 +119,24 @@ load sharing and missing or duplicated interface contributions. As a second
 control prescribe the shared value as $1$ and check the two private values
 are $3/2$ and $1/2$. With the sign convention $Kx-f$, the reaction is $2$.
 
+## Native element contributions
+
+I6 uses one evaluator in [Static2DNative](../cfemm/fsolver/native_static2d.cpp).
+For logical triangle `e`, it returns six symmetric upper entries in oriented
+local order (00, 01, 02, 11, 12, 22) and three RHS entries. Both already
+have the signs and scaling used by the solver. This includes mixed side
+conditions, resolved sources and any Newton correction. Only the current
+iterate is read from the linear system during evaluation. The existing
+connectivity supplies the permuted DOFs to the ordinary scatter. Point
+sources, prescribed values, signed pairs and AGE stay global.
+
+H1, H2 and unoptimised assembly use this same scatter, including H2
+replay. No new arrays scale with the expanded element count.
+[Native tests](../cfemm/fsolver/test/native_static2d_test.cpp) compare
+the constrained matrix, load and A/B/H against materialised assembly
+for all four switch combinations, both periodic signs, a mixed edge and
+a point source. L3 still needs an independent scatter from local blocks.
+
 ## Integration with xfemm
 
 1. In [native_static2d.cpp](../cfemm/fsolver/native_static2d.cpp) resolve

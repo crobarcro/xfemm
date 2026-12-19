@@ -23,7 +23,8 @@ ordering and multigrid are separate options. See also the
 **Stage 7 has started.** See the [I1 controls](benchmarks/i1.md),
 [I2 dependency audit](instanced-mesh-identities.md) and [L1 results](benchmarks/l1.md).
 I3 and I5 support the [offline linear tile experiment](benchmarks/linear-tiles.md).
-I4, I6, I7, L2 onwards and all of J, K and M–O remain open.
+I4 and I6 cover rigid group edits and ordinary element assembly.
+I7, L2 onwards and all of J, K and M–O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -565,8 +566,7 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [I6](#milestone-i--shared-geometry-and-solver-state).
-   Test local contributions independently. Add I7
+1. Continue with [I7](#milestone-i--shared-geometry-and-solver-state)
    diagnostics before L2. The offline prototype starts with fully assembled
    equations and cannot verify local assembly or production recovery.
 2. After I, take J and L as independent work streams. Demonstrate J7
@@ -599,7 +599,7 @@ for the performance decisions.
 - [x] **I5** Describe subdomains by element ownership independently of
   instances. Depends on I2. Cover whole tiles, groups and splits. Reject
   duplicates and missing elements, allowing explicit global ownership.
-- [ ] **I6** Separate element contributions from matrix insertion. Depends
+- [x] **I6** Separate element contributions from matrix insertion. Depends
   on I3. Reproduce constrained matrix, load and fields through ordinary
   assembly with H1 and H2 independently enabled and disabled.
 - [ ] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,

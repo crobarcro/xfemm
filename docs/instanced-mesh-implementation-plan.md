@@ -582,8 +582,10 @@ updates rigid groups atomically and I5 validates ownership
 of volume elements by range. The [offline experiment](benchmarks/linear-tiles.md)
 uses both to compare individual tiles and stator triples with full sparse
 factorisation. It eliminates blocks **after** ordinary global assembly.
-The production milestones still require I6 element
-contributions, I7 diagnostics and the classifier and scatter checks in L2–L3.
+[I6](instanced-mesh-condensation.md#native-element-contributions) now
+separates triangle equations from ordinary global insertion. The production
+milestones still require I7 diagnostics and the classifier and scatter checks
+in L2–L3.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

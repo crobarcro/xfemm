@@ -110,11 +110,21 @@ revalidation. Material-based policies must also check any classification
 inputs they depend on. A partition alone says nothing about reuse of a
 factorisation or a load.
 
+## Group edits and element assembly
+
+[I4](instanced-mesh-distortion.md#i4-rigid-assembly-groups) binds groups to
+a session and mesh installation. A failed weld restores the old placements
+without touching the view, result, order or trial revision. A successful
+change follows the same refresh path as a staged edit. Distortion quality
+and clearance checks remain future work.
+
+[I6](instanced-mesh-condensation.md#native-element-contributions) separates
+the signed triangle equations from insertion. H1 still checks actual welded
+geometry. H2 only replays linear contributions within the same solve attempt.
+
 ## Next checks
 
-I4 should extend staging to a declared group with full rollback and quality
-checks. I6 should separate local contributions from insertion and compare
-constrained scatters with H1/H2 in all combinations. I7 should report misses
+I7 should report misses
 by dependency, including area normalization and moving interface support.
 Keep these checks alongside `logical_mesh_view`, `analysis_session_instanced`,
 `analysis_session_machine` and `native_static2d`.
