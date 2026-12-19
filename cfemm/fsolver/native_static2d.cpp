@@ -169,7 +169,13 @@ public:
                 std::vector<int> trace;
                 for (auto i = block.interior; i < block.nodes.size(); ++i)
                     trace.push_back(mapped(block.nodes[i]));
-                retained->addBlock(item.first, block, trace);
+                std::vector<int> privateRows;
+                if (retained->recovering()) {
+                    privateRows.reserve(block.interior);
+                    for (std::size_t i = 0; i < block.interior; ++i)
+                        privateRows.push_back(mapped(block.nodes[i]));
+                }
+                retained->addBlock(item.first, block, trace, std::move(privateRows));
             }
             for (std::size_t i = 0; i < block.rows.size(); ++i) {
                 const int row = mapped(block.nodes[i]);
@@ -296,8 +302,9 @@ void applyAirGapPositions(
 // At the assembly iterate u, the Newton system is J(u) x = J(u) u - F(u).
 // Evaluating J(u) u - rhs after constraints therefore measures F(u), including
 // current sources, periodic constraints and the AGE at its current position.
-double relativeNonlinearResidual(femm::LinearSystemBackend<double> &system,
-                                 std::vector<double> &correctionRhs)
+double relativeEquationResidual(femm::LinearSystemBackend<double> &system,
+                                std::vector<double> &correctionRhs,
+                                femm::NativeRetainedResult *recovery = nullptr)
 {
     const auto &u = system.solution();
     const auto &rhs = system.rhs();
@@ -314,7 +321,17 @@ double relativeNonlinearResidual(femm::LinearSystemBackend<double> &system,
     }
     if (!std::isfinite(residual2) || !std::isfinite(rhs2))
         return std::numeric_limits<double>::infinity();
-    return std::sqrt(residual2) / (rhs2 > 0. ? std::sqrt(rhs2) : 1.);
+    const auto scale = rhs2 > 0. ? std::sqrt(rhs2) : 1.;
+    if (recovery) {
+        // Use the same scale for private rows, even for unloaded interiors.
+        for (int row : recovery->fullRows)
+            correctionRhs[row] = 0.;
+        double private2 = 0.;
+        for (double value : correctionRhs)
+            private2 += value * value;
+        recovery->interiorResidual = std::sqrt(private2) / scale;
+    }
+    return std::sqrt(residual2) / scale;
 }
 
 } // namespace
@@ -330,8 +347,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             bool cacheIsotropicStiffness, bool batchVolume,
                             const femm::mesh::ElementPartition *partition,
                             const femm::NativeBlockObserver &observe,
-                            femm::LinearSystemBackend<double> *retainedBackend)
+                            femm::LinearSystemBackend<double> *retainedBackend,
+                            femm::NativeRecovery recovery)
 {
+    const bool recover = recovery != femm::NativeRecovery::None;
+    if (recover && !retainedBackend)
+        throw std::invalid_argument("recovery requires a retained backend");
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
     report = {};
@@ -624,7 +645,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (partition) {
             blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist, report);
             if (retainedBackend)
-                retained = std::make_unique<femm::NativeRetainedSystem>(nodeCount, blocks->retainedRows(mapped));
+                retained = std::make_unique<femm::NativeRetainedSystem>(nodeCount, blocks->retainedRows(mapped), recovery);
         }
 
         // Air-gap element contributions.
@@ -1237,14 +1258,31 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
         if (retained) {
-            report.retained = retained->solve(*retainedBackend, std::min(Precision, L.precision()));
+            auto &result = report.retained;
+            result = retained->solve(*retainedBackend, std::min(Precision, L.precision()),
+                                     recover ? &L : nullptr);
+            if (recover) {
+                // Check the original constrained equations before the common
+                // conversion from solver unknowns to physical vector potential.
+                const auto start = Timer::now();
+                result.fullResidual = relativeEquationResidual(L, correctionRhs, &result);
+                result.checkSeconds = std::chrono::duration<double>(Timer::now() - start).count();
+                if (!(result.fullResidual <= 1.e-5 && result.interiorResidual <= 1.e-8))
+                    throw std::runtime_error("recovered field residual exceeds tolerance");
+                planarStatistics.assemblySeconds += result.assemblySeconds;
+                planarStatistics.linearSeconds += result.solveSeconds + result.recoverySeconds;
+                ++planarStatistics.linearSolves;
+                planarStatistics.iterations += result.iterations;
+                report.linearIterations += result.iterations;
+                break;
+            }
             retained.reset();
         }
 
         const bool solveCorrection = verifyResidual && smallUpdate;
         const bool checkingSeed = seeded && iteration == 0;
         if (solveCorrection || lastStepWasCorrection || checkingSeed) {
-            const double norm = relativeNonlinearResidual(L, correctionRhs);
+            const double norm = relativeEquationResidual(L, correctionRhs);
             if (iteration == 0)
                 report.initialNonlinearResidual = norm;
             if (!std::isfinite(norm)) {
