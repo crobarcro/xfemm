@@ -75,6 +75,8 @@ struct Options {
     std::string partitionInput;
     std::string linearExperiment;
     bool sweep = false;
+    std::string reuseSweep, reusePartition;
+    bool cachedFirst = false;
     Verification verify = Verification::None;
     bool tightPrecision = false;
     std::string templateCache;
@@ -388,6 +390,25 @@ std::vector<CircuitOutput> nativeCircuits(const AnalysisSession &session,
     return result;
 }
 
+std::pair<double, double> compareCircuits(const std::vector<CircuitOutput> &referenceCircuits,
+                                          const std::vector<CircuitOutput> &circuits)
+{
+    if (circuits.size() != referenceCircuits.size())
+        throw std::runtime_error("recovered circuit count differs");
+    double fluxError = 0., voltageError = 0.;
+    for (std::size_t k = 0; k < circuits.size(); ++k) {
+        const auto &ref = referenceCircuits[k];
+        const auto &c = circuits[k];
+        const auto df = abs(c.flux - ref.flux), dv = abs(c.voltage - ref.voltage);
+        if (c.name != ref.name || !(abs(c.current - ref.current) < 1.e-12 &&
+            df < 1.e-8 + 1.e-4 * abs(ref.flux) && dv < 1.e-10 + 1.e-6 * abs(ref.voltage)))
+            throw std::runtime_error("recovered native circuit differs from direct solve");
+        fluxError = std::max(fluxError, df);
+        voltageError = std::max(voltageError, dv);
+    }
+    return {fluxError, voltageError};
+}
+
 // Compare the same ordering before and after local assembly. Keep the
 // ordinary full-system capture as the independent control for both plans.
 void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backend,
@@ -488,19 +509,7 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                 if (a.at(i) != x[i] * (PI * 4.e-05))
                     throw std::runtime_error("recovered physical units or row order differ");
             const auto circuits = nativeCircuits(session, backend);
-            if (circuits.size() != referenceCircuits.size())
-                throw std::runtime_error("recovered circuit count differs");
-            double fluxError = 0., voltageError = 0.;
-            for (std::size_t k = 0; k < circuits.size(); ++k) {
-                const auto &ref = referenceCircuits[k];
-                const auto &c = circuits[k];
-                const auto df = abs(c.flux - ref.flux), dv = abs(c.voltage - ref.voltage);
-                if (c.name != ref.name || !(abs(c.current - ref.current) < 1.e-12 &&
-                    df < 1.e-8 + 1.e-4 * abs(ref.flux) && dv < 1.e-10 + 1.e-6 * abs(ref.voltage)))
-                    throw std::runtime_error("recovered native circuit differs from direct solve");
-                fluxError = std::max(fluxError, df);
-                voltageError = std::max(voltageError, dv);
-            }
+            const auto errors = compareCircuits(referenceCircuits, circuits);
             std::cout << "recovery_check nodes=" << view->nodeCount()
                       << " policy=" << (verify == Verification::Recover ? "keep" : "refactor")
                       << " drive=" << drive << " partition=" << (grouped ? "triples" : "tiles")
@@ -508,7 +517,7 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
                       << " recovery_s=" << z.recoverySeconds << " check_s=" << z.checkSeconds
                       << " session_s=" << solveSeconds << " interior_residual=" << z.interiorResidual
                       << " full_residual=" << z.fullResidual << " max_A=" << potential.maxAbsoluteError
-                      << " max_flux_Wb=" << fluxError << " max_voltage_V=" << voltageError
+                      << " max_flux_Wb=" << errors.first << " max_voltage_V=" << errors.second
                       << std::endl;
         }
         if (verify == Verification::Schur) {
@@ -525,6 +534,9 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
         }
     }
 }
+
+constexpr double sweepAngles[] = {0., 4., 5.25, 8., 12., 16., 20., 24., 28., 32.,
+                             36., 40., 44., 48., 52., 56., 60.};
 
 // Test-only capture of the full constrained equations, before any elimination.
 // Keep the independent native field and solver numbering for recovery checks.
@@ -581,8 +593,7 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
         manifest.open(prefix + ".sweep");
         manifest << "point,inner_deg,native_s\n" << std::setprecision(17);
         // One rotor repeat at fixed balanced current, including a fractional offset.
-        for (double angle : {0., 4., 5.25, 8., 12., 16., 20., 24., 28., 32.,
-                             36., 40., 44., 48., 52., 56., 60.})
+        for (double angle : sweepAngles)
             steps.push_back({".step" + std::to_string(steps.size()), 1.25, angle});
     } else {
         steps = {{".zero", 0., 0.}, {".loaded", 1.25, 0.}, {".moved", 1.25, 5.25}};
@@ -647,6 +658,135 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
     }
 }
 
+ModelDefinition machineProblem(const femm::tiled::TiledModel &model)
+{
+    std::unique_ptr<femm::FemmProblem> owned = femm::tiled::buildTileProblem(model, 0);
+    owned->nodelist.clear();
+    owned->linelist.clear();
+    owned->arclist.clear();
+    owned->labellist.clear();
+    owned->pathName.clear();
+
+    return ModelDefinition(std::move(owned));
+}
+
+void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend,
+                       const femm::tiled::TiledModel &model, const Options &options)
+{
+    using Partition = femm::mesh::ElementPartition;
+    const auto view = session.logicalView();
+    const auto rotors = model.tiles.at(0).repeat.count;
+    const bool ring = rotors == 6;
+    if ((!ring && rotors != 1) || view->instanceCount() != 7 * rotors ||
+        model.circuitProps.size() != (ring ? 4u : 3u) || (ring && !view->periodicConstraints().empty()))
+        throw std::runtime_error("reuse sweep requires the radial machine sector or ring");
+    std::vector<std::size_t> owners;
+    for (std::size_t i = 0; i < view->instanceCount(); ++i)
+        owners.push_back(i < rotors || options.reusePartition == "tiles" ? i : rotors + (i - rotors) / 3);
+    auto plan = std::make_shared<Partition>(Partition::byInstance(*view, owners));
+
+    // Independent L6 session. Never toggle the candidate's plan or use
+    // a reference field as a seed. Alternate solve order at each point.
+    auto fresh = std::make_shared<FSolverAnalysisBackend>();
+    fresh->setNativeVolumeBatching(options.batchVolume);
+    fresh->setNativeStiffnessCache(options.stiffnessCache == "on");
+    fresh->setNativeMultigrid(options.multigrid);
+    fresh->setTemplateOrdering(true);
+    AnalysisSession control(machineProblem(model), fresh);
+    control.setInstancedMesh(session.instancedMesh().value());
+    control.setNativeInstanced(true);
+    control.synchronize();
+    for (auto *path : {&control, &session})
+        path->setMaterialProperty(path->model().material("1117 Steel"),
+                                  femm::MaterialProperty::BHCurve, femm::BHCurve{});
+    fresh->setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors);
+    backend.setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors, true);
+
+    struct Step { double angle, a, b, c, slot; };
+    std::vector<Step> steps;
+    if (options.reuseSweep == "positions") {
+        for (double angle : sweepAngles)
+            steps.push_back({angle, 1.25, -.625, -.625, 1.25});
+    } else {
+        steps = {{5.25, 0., 0., 0., 0.}, {5.25, .125, -.0625, -.0625, .125},
+                 {5.25, 1.25, -.625, -.625, 1.25}};
+        if (ring)
+            steps.push_back({5.25, 1.25, -.625, -.625, -1.25});
+        steps.push_back({5.25, -1.25, .5, .25, -1.25});
+        steps.push_back({5.25, 5., -2.5, -2.5, 5.});
+        steps.push_back({5.25, 0., 0., 0., 0.});
+    }
+    const auto gap = airGapBoundaryName(model);
+    std::vector<double> last;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto &step = steps[i];
+        for (auto *path : {&control, &session}) {
+            if (!i || steps[i - 1].angle != step.angle)
+                path->setAirGapAngle(path->model().airGap(gap), step.angle, 0.);
+            if (!i || options.reuseSweep == "loads") {
+                path->setCircuitCurrent(femm::CircuitId{0}, CComplex(step.a));
+                path->setCircuitCurrent(femm::CircuitId{1}, CComplex(step.b));
+                path->setCircuitCurrent(femm::CircuitId{2}, CComplex(step.c));
+                if (ring)
+                    path->setCircuitCurrent(path->model().circuit("local_slot0"), CComplex(step.slot));
+            }
+        }
+        TrialSolution reference, candidate;
+        double freshSeconds, cachedSeconds;
+        const auto run = [&](bool cached) {
+            auto &path = cached ? session : control;
+            const auto start = Clock::now();
+            (cached ? candidate : reference) = path.solve();
+            (cached ? cachedSeconds : freshSeconds) = elapsed(start);
+        };
+        const bool cachedFirst = (i % 2 == 0) == options.cachedFirst;
+        run(cachedFirst);
+        run(!cachedFirst);
+        const auto &report = backend.nativeSolveReport().first;
+        const auto &z = report.retained;
+        const auto &l6 = fresh->nativeSolveReport().first.retained;
+        const auto &r = z.reuse;
+        const auto domains = report.domains;
+        if (!z.recovered || !l6.recovered || z.fullRows != l6.fullRows ||
+            session.logicalView() != view || session.materializationCount() || control.materializationCount() ||
+            backend.nativeOrderingBuildCount() != 1 || fresh->nativeOrderingBuildCount() != 1 ||
+            !domains || r.loadBuilds != domains || r.schurBuilds + r.schurHits != domains ||
+            r.factorHits + r.factorBuilds != domains || (i && (r.schurBuilds || r.factorBuilds)) ||
+            l6.reuse.schurBuilds != domains || l6.reuse.factorBuilds != domains)
+            throw std::runtime_error("unexpected reuse, ownership or rebuild count");
+        const auto field = xfemm_test::compareNodalSolutions(reference, candidate);
+        if (!field.passed)
+            throw std::runtime_error(field.message);
+        const auto circuits = compareCircuits(nativeCircuits(control, *fresh), nativeCircuits(session, backend));
+        const auto &a = candidate.real.value().nodal.magneticVectorPotential;
+        double delta = 0.;
+        if (i) {
+            for (std::size_t j = 0; j < a.size(); ++j)
+                delta = std::max(delta, std::abs(a[j] - last.at(j)));
+            if (delta < 1.e-7)
+                throw std::runtime_error("reuse sweep has no measurable field change");
+        }
+        last = a;
+        std::cout << std::setprecision(17) << "reuse_check sweep=" << options.reuseSweep
+                  << " partition=" << options.reusePartition << " point=" << i
+                  << " nodes=" << view->nodeCount() << " retained=" << z.fullRows.size()
+                  << " angle_deg=" << step.angle << " A=" << step.a << " B=" << step.b
+                  << " C=" << step.c << " slot0=" << (ring ? step.slot : step.a)
+                  << " domains=" << domains << " factor_builds=" << r.factorBuilds
+                  << " factor_hits=" << r.factorHits << " schur_builds=" << r.schurBuilds
+                  << " schur_hits=" << r.schurHits << " within_hits=" << r.withinSolveHits
+                  << " loads=" << r.loadBuilds << " keys_B=" << r.keyBytes
+                  << " factors_B=" << r.factorBytes << " schur_B=" << r.schurBytes
+                  << " fresh_s=" << freshSeconds << " cached_s=" << cachedSeconds
+                  << " fresh_schur_s=" << l6.schurSeconds << " cached_schur_s=" << z.schurSeconds
+                  << " recovery_s=" << z.recoverySeconds << " iterations=" << z.iterations
+                  << " trace_residual=" << z.residual << " full_residual=" << z.fullResidual
+                  << " interior_residual=" << z.interiorResidual << " delta_A=" << delta
+                  << " max_A=" << field.maxAbsoluteError << " max_flux_Wb=" << circuits.first
+                  << " max_voltage_V=" << circuits.second << std::endl;
+    }
+}
+
 Report runTiled(const Options &options, const std::string &method)
 {
     std::ifstream input(options.tiled);
@@ -687,12 +827,12 @@ Report runTiled(const Options &options, const std::string &method)
 
     // As in G5.7, tighten the opposing iterative solves when comparing
     // different orderings. Leave the acceptance tolerances unchanged.
-    if (options.tightPrecision)
+    if (options.tightPrecision || !options.reuseSweep.empty())
         model.precision = std::min(model.precision, 1.e-12);
 
     // G5.7 independent winding. Keep both sides of slot 0 on their own
     // series circuit, leaving every other slot on its original phase.
-    if (retainedSolve(options.verify) && model.tiles.at(0).repeat.count == 6) {
+    if ((retainedSolve(options.verify) || !options.reuseSweep.empty()) && model.tiles.at(0).repeat.count == 6) {
         auto local = std::make_unique<femm::CMCircuit>();
         local->CircName = "local_slot0";
         local->CircType = 1;
@@ -734,17 +874,10 @@ Report runTiled(const Options &options, const std::string &method)
                                       ? options.tiled
                                       : meshed.diagnostics.front().message));
 
-    std::unique_ptr<femm::FemmProblem> owned = femm::tiled::buildTileProblem(model, 0);
-    owned->nodelist.clear();
-    owned->linelist.clear();
-    owned->arclist.clear();
-    owned->labellist.clear();
-    owned->pathName.clear();
-
     auto solver = std::make_shared<FSolverAnalysisBackend>();
     solver->setNativeVolumeBatching(options.batchVolume);
     solver->setNativeStiffnessCache(options.stiffnessCache == "on");
-    AnalysisSession session(ModelDefinition(std::move(owned)), solver);
+    AnalysisSession session(machineProblem(model), solver);
     solver->setNativeMultigrid(options.multigrid);
     solver->setTemplateOrdering(options.templateOrdering);
     session.setInstancedMesh(std::move(meshed.instanced));
@@ -768,6 +901,10 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
+    if (!options.reuseSweep.empty()) {
+        compareReuseSweep(session, *solver, model, options);
+        return report;
+    }
     if (!options.linearExperiment.empty()) {
         exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep,
                                options.verify);
@@ -868,7 +1005,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -890,7 +1027,19 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
-        else if (argument == "--tight-precision")
+        else if (argument == "--cached-first")
+            options.cachedFirst = true;
+        else if (argument == "--reuse-sweep") {
+            if (!options.reuseSweep.empty() || i + 2 >= argc)
+                return 2;
+            options.reuseSweep = next("--reuse-sweep");
+            options.reusePartition = next("--reuse-sweep");
+            if ((options.reuseSweep != "loads" && options.reuseSweep != "positions") ||
+                (options.reusePartition != "tiles" && options.reusePartition != "triples")) {
+                std::cerr << "Expected --reuse-sweep loads|positions tiles|triples\n";
+                return 2;
+            }
+        } else if (argument == "--tight-precision")
             options.tightPrecision = true;
         else if (argument == "--verify-schur" || argument == "--verify-local" ||
                  argument == "--verify-retained" || argument == "--verify-recovery") {
@@ -952,6 +1101,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.cachedFirst && options.reuseSweep.empty()) {
+        std::cerr << "--cached-first requires --reuse-sweep\n";
+        return 2;
+    }
     if (options.tightPrecision && !retainedSolve(options.verify)) {
         std::cerr << "--tight-precision requires --verify-retained or --verify-recovery\n";
         return 2;
@@ -984,7 +1137,9 @@ int main(int argc, char **argv)
     }
 
     try {
-        if (!options.linearExperiment.empty()) {
+        if (!options.reuseSweep.empty() && !options.linearExperiment.empty())
+            throw std::runtime_error("select one linear experiment");
+        if (!options.linearExperiment.empty() || !options.reuseSweep.empty()) {
             if (options.method != "native" || !options.templateOrdering || options.repeats != 1 ||
                 !options.partitionInput.empty() || options.setAngle)
                 throw std::runtime_error("Linear capture requires native template ordering at base position");
