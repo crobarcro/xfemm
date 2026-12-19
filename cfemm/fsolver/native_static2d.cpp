@@ -28,6 +28,7 @@
 #include "femmconstants.h"
 #include "femmcomplex.h"
 #include "fsolver.h"
+#include "NativeDofPartition.h"
 #include "linsolve/LinearSystemBackend.h"
 #include "lua.h"
 #include "LuaInstance.h"
@@ -65,6 +66,136 @@ void scatterElement(femm::LinearSystemBackend<double> &system,
         system.rhs()[nodes[j]] += local.rhs[j];
     }
 }
+
+// L3 diagnostic path only. Keep each domain's interior first and trace
+// second. Rows contain sparse upper entries in this local numbering.
+// The ordinary solver receives the entire system, without elimination.
+class LocalAssembly {
+    using Plan = femm::mesh::ElementPartition;
+    struct Row {
+        double rhs = 0.;
+        std::vector<std::pair<std::size_t, double>> upper;
+
+        void add(std::size_t column, double value)
+        {
+            for (auto &entry : upper) {
+                if (entry.first == column) {
+                    entry.second += value;
+                    return;
+                }
+            }
+            upper.emplace_back(column, value);
+        }
+    };
+
+    struct Block {
+        std::size_t interior = 0;
+        std::vector<MeshIndex> nodes;
+        std::vector<Row> rows;
+
+        std::size_t index(MeshIndex node, bool retained) const
+        {
+            const auto split = nodes.begin() + interior;
+            const auto end = retained ? nodes.end() : split;
+            const auto it = std::lower_bound(retained ? split : nodes.begin(), end, node);
+            if (it == end || *it != node)
+                throw std::logic_error("missing local field row");
+            return it - nodes.begin();
+        }
+    };
+
+public:
+    LocalAssembly(const femm::mesh::LogicalMeshView &view, const Plan &plan,
+                  const std::vector<femm::CMPointProp> &points,
+                  const std::vector<femm::CMBoundaryProp> &lines,
+                  femm::NativeStaticSolveReport &report)
+        : view(view), plan(plan), dofs(view, plan, points, lines), report(report)
+    {
+        report.retainedDofs = dofs.retainedCount();
+        for (const auto &range : plan.ranges()) {
+            if (range.owner == Plan::Global)
+                continue;
+            auto &nodes = blocks[range.owner].nodes;
+            for (auto e = range.first; e < range.end; ++e) {
+                const auto corners = view.elementNodes(e);
+                nodes.insert(nodes.end(), corners.begin(), corners.end());
+            }
+        }
+        report.domains = blocks.size();
+        std::size_t privateRows = 0;
+        for (auto &item : blocks) {
+            auto &block = item.second;
+            auto &nodes = block.nodes;
+            std::sort(nodes.begin(), nodes.end());
+            nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+            const auto split = std::stable_partition(nodes.begin(), nodes.end(), [&](MeshIndex n) {
+                const auto owner = dofs.owner(n);
+                if (owner != Plan::Global && owner != item.first)
+                    throw std::logic_error("cross-domain interior edge");
+                return owner == item.first;
+            });
+            block.interior = split - nodes.begin();
+            privateRows += block.interior;
+            block.rows.resize(nodes.size());
+        }
+        if (privateRows != dofs.interiorCount())
+            throw std::logic_error("incomplete partition interior");
+    }
+
+    // Return false only for explicitly uncondensed elements.
+    bool accumulate(MeshIndex e, const ElementContribution &local)
+    {
+        const auto owner = plan.owner(e);
+        if (owner == Plan::Global) {
+            ++report.globalElements;
+            return false;
+        }
+        auto &block = blocks.at(owner);
+        auto nodes = view.elementNodes(e);
+        for (auto &node : nodes)
+            node = block.index(node, dofs.owner(node) == Plan::Global);
+        int index = 0;
+        for (int j = 0; j < 3; ++j) {
+            block.rows[nodes[j]].rhs += local.rhs[j];
+            for (int k = j; k < 3; ++k) {
+                const auto pair = std::minmax(nodes[j], nodes[k]);
+                block.rows[pair.first].add(pair.second, local.upper[index++]);
+            }
+        }
+        ++report.localElements;
+        return true;
+    }
+
+    template<typename Mapping>
+    void scatter(femm::LinearSystemBackend<double> &system, const Mapping &mapped) const
+    {
+        if (report.localElements + report.globalElements != view.elementCount())
+            throw std::logic_error("incomplete local assembly");
+        for (const auto &item : blocks) {
+            const auto &block = item.second;
+            for (std::size_t i = 0; i < block.rows.size(); ++i) {
+                const int row = mapped(block.nodes[i]);
+                system.rhs()[row] += block.rows[i].rhs;
+                for (const auto &entry : block.rows[i].upper) {
+                    system.add_to(entry.second, row, mapped(block.nodes[entry.first]));
+                    if (i >= block.interior)
+                        ++report.bbEntries;
+                    else if (entry.first >= block.interior)
+                        ++report.ibEntries;
+                    else
+                        ++report.iiEntries;
+                }
+            }
+        }
+    }
+
+private:
+    const femm::mesh::LogicalMeshView &view;
+    const Plan &plan;
+    femm::NativeDofPartition dofs;
+    femm::NativeStaticSolveReport &report;
+    std::map<std::size_t, Block> blocks;
+};
 
 // Mx + My is the Gram matrix of the shape gradients scaled by signed
 // area. Rigid rotations preserve it. Check the actual welded geometry once
@@ -198,7 +329,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const std::vector<std::size_t> &nodePermutation,
                             femm::NativeStaticSolveReport *diagnostics,
                             bool checkNonlinearResidual, const std::vector<double> *seed,
-                            bool cacheIsotropicStiffness, bool batchVolume)
+                            bool cacheIsotropicStiffness, bool batchVolume,
+                            const femm::mesh::ElementPartition *partition)
 {
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
@@ -318,6 +450,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             elementSides[e][j] = (side >= 0 && side < NumLineProps) ? side : -1;
         }
     }
+
+    if (partition && nonlinear)
+        throw std::invalid_argument("partition verification requires linear materials");
 
     // Element coordinates and permuted connectivity are computed once and
     // reused across Newton iterations instead of re-querying the view.
@@ -984,25 +1119,36 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         // One insertion path, including linear elements replayed on later
         // Newton steps. The logical index e remains available for ownership.
-        const auto scatter = [&](std::size_t e, const ElementContribution &local) {
-            scatterElement(L, elementNodes[e], local);
-        };
-        if (batchVolume) {
-            for (auto &batch : batches) {
-                for (std::size_t i = 0; i < batch.elements.size(); ++i) {
-                    const auto e = batch.elements[i];
-                    if (batch.linear.empty()) {
-                        scatter(e, evaluate(e, &batch));
-                    } else {
-                        if (iteration == 0)
-                            batch.linear[i] = evaluate(e, &batch);
-                        scatter(e, batch.linear[i]);
+        const auto distribute = [&](const auto &scatter) {
+            if (batchVolume) {
+                for (auto &batch : batches) {
+                    for (std::size_t i = 0; i < batch.elements.size(); ++i) {
+                        const auto e = batch.elements[i];
+                        if (batch.linear.empty()) {
+                            scatter(e, evaluate(e, &batch));
+                        } else {
+                            if (iteration == 0)
+                                batch.linear[i] = evaluate(e, &batch);
+                            scatter(e, batch.linear[i]);
+                        }
                     }
                 }
+            } else {
+                for (std::size_t e = 0; e < elementCount; ++e)
+                    scatter(e, evaluate(e, nullptr));
             }
+        };
+        if (partition) {
+            LocalAssembly blocks(view, *partition, nodeproplist, lineproplist, report);
+            distribute([&](std::size_t e, const ElementContribution &local) {
+                if (!blocks.accumulate(e, local))
+                    scatterElement(L, elementNodes[e], local);
+            });
+            blocks.scatter(L, mapped);
         } else {
-            for (std::size_t e = 0; e < elementCount; ++e)
-                scatter(e, evaluate(e, nullptr));
+            distribute([&](std::size_t e, const ElementContribution &local) {
+                scatterElement(L, elementNodes[e], local);
+            });
         }
         report.volumeAssemblySeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - volumeStart).count();

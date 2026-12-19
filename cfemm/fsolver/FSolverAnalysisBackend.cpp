@@ -322,6 +322,8 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
     if (parameters.frequency != 0)
         throw std::invalid_argument("FSolverAnalysisBackend currently returns real (zero-frequency) solutions only");
 
+    if (m_partition && (!m_nativeMode || !m_nativeView))
+        throw std::invalid_argument("partition verification requires native instanced assembly");
     if (m_nativeMode && m_nativeView) {
         const auto kind = default_backend_kind();
         const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
@@ -501,7 +503,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
         system->set_precision(std::min(m_solver->Precision, 1e-11));
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
-                                 m_batchVolume) != 1)
+                                 m_batchVolume, m_partition.get()) != 1)
         return false;
     m_lastSystem = std::move(system);
     return true;

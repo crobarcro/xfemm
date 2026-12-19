@@ -153,5 +153,6 @@ updates.
 This experiment starts after ordinary constrained assembly. It cannot
 establish correctness of local element scatter, predicted cache eligibility
 before assembly or recovered circuit and stress outputs through FPProc.
-I7 and L2–L9 remain open. The unchanged nonlinear controls and the
+[Native L2–L3 checks](native-blocks.md) now cover classification and local
+scatter. L4–L9 remain open. The unchanged nonlinear controls and the
 independent physical reference remain necessary for eventual qualification.
