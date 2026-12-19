@@ -317,6 +317,11 @@ add_test(NAME native_age_relative_angles COMMAND tiled_model_airgap_test --relat
 set_tests_properties(native_age_relative_angles
     PROPERTIES TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;R1")
 
+add_executable(native_retained_system_test native_retained_system_test.cpp)
+target_link_libraries(native_retained_system_test PRIVATE fsolver)
+add_test(NAME native_retained_system COMMAND native_retained_system_test)
+set_tests_properties(native_retained_system PROPERTIES LABELS "magnetics;solver;instanced")
+
 add_executable(native_local_schur_test native_local_schur_test.cpp)
 target_link_libraries(native_local_schur_test PRIVATE fsolver)
 add_test(NAME native_local_schur COMMAND native_local_schur_test)

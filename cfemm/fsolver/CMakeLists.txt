@@ -5,6 +5,7 @@ add_library(fsolver STATIC
     harmonic2d.cpp
     harmonicaxi.cpp
     NativeLocalSchur.cpp
+    NativeRetainedSystem.cpp
     native_static2d.cpp
     static2d.cpp
     staticaxi.cpp
