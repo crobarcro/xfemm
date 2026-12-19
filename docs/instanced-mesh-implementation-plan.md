@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M1.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M2.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -620,9 +620,12 @@ current defaults.
 [M1](benchmarks/native-newton.md) checks full and incremental Newton
 systems on analytical examples, signed sectors and the nonlinear machine
 sector. It uses the complete constrained tangent as the source for local
-blocks and rebuilds every factor. Use this reference for M2. Compare the
-tangents of independently driven occurrences at a common iterate before
-attempting reuse. J1 can proceed independently.
+blocks and rebuilds every factor.
+[M2](benchmarks/native-tooth.md) checks the tangent of every steel
+triangle at the actual iterate, including the two neighbours of a
+locally saturated tooth. Keep the M1 and M2 checks for M3. Separate
+symbolic graph reuse from numerical refactorisation. J1 can proceed
+independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

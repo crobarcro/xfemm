@@ -39,7 +39,9 @@ actions, recovery and storage against the explicit partitions.
 with isolated memory and cumulative costs against both ordinary solvers.
 [M1](benchmarks/native-newton.md) verifies reconstructed fields, increments,
 relaxation and nonlinear residuals through the machine sector.
-J, K, M2–M8, N and O remain open.
+[M2](benchmarks/native-tooth.md) verifies occurrence-specific constitutive
+state and independent tangent assembly under local saturation.
+J, K, M3–M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -581,10 +583,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M2](#milestone-m--nonlinear-and-hybrid-solves) with a localised
-   excitation that saturates one repeated tooth. Compare its tangent and
-   its neighbours with independent assembly at the same field. Keep the
-   [M1 checks](benchmarks/native-newton.md) and force fresh factors.
+1. Start [M3](#milestone-m--nonlinear-and-hybrid-solves) with the
+   [M2 winding reversal](benchmarks/native-tooth.md). Compare symbolic
+   reuse against forced rebuilding at identical tangents. Count numerical
+   refactorisations and test a switch between tiles and triples.
 2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -714,7 +716,7 @@ implementation for tests and revisit the partition or solver.
 - [x] **M1** Condense each current Newton system. Depends on L6. Check
   both full-field and correction right-hand sides, recovery, relaxation
   and the full nonlinear residual against ordinary assembly.
-- [ ] **M2** Keep constitutive state per occurrence and element. Depends
+- [x] **M2** Keep constitutive state per occurrence and element. Depends
   on M1. Drive one repeated tooth into saturation and compare its tangent
   and neighbours with independent assembly at the same iterate.
 - [ ] **M3** Reuse symbolic work where the graph permits it. Depends on

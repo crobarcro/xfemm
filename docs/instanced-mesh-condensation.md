@@ -551,12 +551,32 @@ tangents happen to agree. Existing H1/H2 optimisations remain available.
 With H3, ordinary full solves keep the existing attempt lifetime while
 the trace hierarchy is rebuilt each step.
 
+### M2 constitutive state and tangent checks
+
+The native planar solver already indexed three permeability arrays by
+logical element. M2 groups the same three doubles in one attempt-local
+state per logical element. That index identifies both the occurrence
+and its local triangle. It survives H2 batch reordering and is distinct
+from the solver row permutation. H1 can share geometric stiffness and
+H2 can replay linear contributions. Each nonlinear triangle still
+evaluates the B-H law at its own field and forms a fresh local tangent.
+No state is stored in the mesh template, copied into accepted history
+or carried between attempts.
+
+An optional third argument to `setNativeNewtonPartition` observes each
+B-H triangle just before scatter. The sample borrows the current field,
+permutation and local equations only during the callback. It includes
+the final residual assembly. Cold iteration zero initialises linear
+permeabilities and has no B-H evaluation. Installing another plan clears
+the observer. The [M2 verification](benchmarks/native-tooth.md) checks
+the local equations by assembling them again using the prepared
+material curve and canonical welded coordinates. The coverage map exists only in the test.
+
 ### Subsequent nonlinear work
 
-Store constitutive data by occurrence and element. Rebuild changed
-tangents every Newton step even when geometry is fixed. Compare this
-path with eliminating only linear islands and retaining nonlinear steel,
-changing air and their interfaces in the global solve. Reuse unchanged
+Rebuild changed tangents every Newton step even when geometry is fixed.
+Compare this path with eliminating only linear islands and retaining
+nonlinear steel, changing air and their interfaces in the global solve. Reuse unchanged
 linear blocks in either path. Lagged factors may precondition a solve of
 the current operator. They must never replace its exact action.
 
