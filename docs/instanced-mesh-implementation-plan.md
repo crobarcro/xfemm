@@ -577,12 +577,17 @@ and compare groups of three stator slots. Exact numerical equality across
 rotations failed even for unit-coefficient interiors. Budget for independent
 factors and sparse recovery until L7 demonstrates safe sharing.
 
-I3 provides a compressed coordinate snapshot and I5 validates ownership
-of volume elements by range. The [offline experiment](benchmarks/linear-tiles.md)
-uses both to compare individual tiles and stator triples with full sparse
-factorisation. It eliminates blocks **after** ordinary global assembly.
-The production milestones still require I4 group transactions, I6 element
-contributions, I7 diagnostics and the classifier and scatter checks in L2–L3.
+I3 provides a compressed coordinate snapshot.
+[I4](instanced-mesh-distortion.md#i4-rigid-assembly-groups) updates rigid
+groups atomically and I5 validates ownership of volume elements by range.
+The [offline experiment](benchmarks/linear-tiles.md) and
+[17-position sweep](benchmarks/linear-sweep.md) compare individual tiles
+and stator triples with full sparse refactorisation. They eliminate blocks
+**after** ordinary global assembly.
+[I6](instanced-mesh-condensation.md#native-element-contributions) now
+separates triangle equations from ordinary global insertion. The production
+milestones still require I7 diagnostics and the classifier and scatter checks
+in L2–L3.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

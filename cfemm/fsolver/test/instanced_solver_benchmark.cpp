@@ -53,6 +53,7 @@ struct Options {
     std::string tiled;
     std::string partitionInput;
     std::string linearExperiment;
+    bool sweep = false;
     std::string templateCache;
     std::string redraw;
     int repeats = 1;
@@ -280,7 +281,8 @@ void writePartitionInput(const std::string &path, const AnalysisSession &session
 // Test-only capture of the full constrained equations, before any elimination.
 // Keep the independent native field and solver numbering for recovery checks.
 void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
-                            FSolverAnalysisBackend &backend, const femm::tiled::TiledModel &model)
+                            FSolverAnalysisBackend &backend, const femm::tiled::TiledModel &model,
+                            bool sweep)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto snapshot = session.logicalView();
@@ -317,12 +319,25 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
     std::vector<double> x, y;
     view.allNodeCoordinates(x, y);
     struct Step {
-        const char *suffix;
+        std::string suffix;
         double current;
         double innerDegrees;
     };
-    for (const Step &step : {Step{".zero", 0., 0.}, Step{".loaded", 1.25, 0.},
-                             Step{".moved", 1.25, 5.25}}) {
+    std::vector<Step> steps;
+    std::ofstream manifest;
+    if (sweep) {
+        manifest.exceptions(std::ios::failbit | std::ios::badbit);
+        manifest.open(prefix + ".sweep");
+        manifest << "point,inner_deg,native_s\n" << std::setprecision(17);
+        // One rotor repeat at fixed balanced current, including a fractional offset.
+        for (double angle : {0., 4., 5.25, 8., 12., 16., 20., 24., 28., 32.,
+                             36., 40., 44., 48., 52., 56., 60.})
+            steps.push_back({".step" + std::to_string(steps.size()), 1.25, angle});
+    } else {
+        steps = {{".zero", 0., 0.}, {".loaded", 1.25, 0.}, {".moved", 1.25, 5.25}};
+    }
+    std::size_t point = 0;
+    for (const Step &step : steps) {
         const double current = step.current;
         if (step.innerDegrees != 0.)
             session.setAirGapAngle(session.model().airGap(airGapBoundaryName(model)),
@@ -354,6 +369,8 @@ void exportLinearExperiment(const std::string &prefix, AnalysisSession &session,
         for (const auto &entry : system.upperTriangle)
             out << entry.row << ' ' << entry.column << ' ' << entry.value << '\n';
         out.close();
+        if (sweep)
+            manifest << point++ << ',' << step.innerDegrees << ',' << seconds << std::endl;
         std::cout << "linear_experiment current_A=" << current << " inner_deg=" << step.innerDegrees
                   << " nodes=" << view.nodeCount()
                   << " native_s=" << seconds << " stored_bytes=" << view.storedByteCount() << '\n';
@@ -456,7 +473,7 @@ Report runTiled(const Options &options, const std::string &method)
     report.setupSeconds = elapsed(setupStart);
 
     if (!options.linearExperiment.empty()) {
-        exportLinearExperiment(options.linearExperiment, session, *solver, model);
+        exportLinearExperiment(options.linearExperiment, session, *solver, model, options.sweep);
         return report;
     }
     if (!options.partitionInput.empty()) {
@@ -555,7 +572,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--partition-input FILE | --linear-experiment PREFIX | --linear-sweep PREFIX] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -577,9 +594,14 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
-        else if (argument == "--linear-experiment")
-            options.linearExperiment = next("--linear-experiment");
-        else if (argument == "--partition-input")
+        else if (argument == "--linear-experiment" || argument == "--linear-sweep") {
+            if (!options.linearExperiment.empty() || i + 1 >= argc || !*argv[i + 1]) {
+                std::cerr << "Specify one linear experiment with a file prefix\n";
+                return 2;
+            }
+            options.linearExperiment = next(argument.c_str());
+            options.sweep = argument == "--linear-sweep";
+        } else if (argument == "--partition-input")
             options.partitionInput = next("--partition-input");
         else if (argument == "--details")
             options.details = true;
@@ -644,7 +666,7 @@ int main(int argc, char **argv)
         if (!options.linearExperiment.empty()) {
             if (options.method != "native" || !options.templateOrdering || options.repeats != 1 ||
                 !options.partitionInput.empty() || options.setAngle)
-                throw std::runtime_error("--linear-experiment requires native template ordering at base position");
+                throw std::runtime_error("Linear capture requires native template ordering at base position");
             runTiled(options, options.method);
             return 0;
         }

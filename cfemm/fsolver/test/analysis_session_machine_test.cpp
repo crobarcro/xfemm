@@ -15,6 +15,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -112,13 +113,14 @@ MeshTemplate annularTemplate(double innerRadius, double outerRadius, double sect
     return meshTemplate;
 }
 
-InstancedMesh makeMachine()
+InstancedMesh makeMachine(bool sixRotors = false)
 {
     InstancedMesh instanced;
-    // Rotor pole template (180 degrees, magnet) and stator slot template
-    // (90 degrees, coil). Independent counts: 2 poles and 4 slots.
-    instanced.templates.push_back(annularTemplate(0.04, 0.05, 180.0, 4, false, 2));
-    instanced.templates.push_back(annularTemplate(0.06, 0.08, 90.0, 2, true, 1));
+    // Independent counts, with equal sampling on the two AGE traces.
+    const int rotors = sixRotors ? 6 : 2;
+    const int samples = sixRotors ? 12 : 8;
+    instanced.templates.push_back(annularTemplate(0.04, 0.05, 360. / rotors, samples / rotors, false, 2));
+    instanced.templates.push_back(annularTemplate(0.06, 0.08, 90.0, samples / 4, true, 1));
 
     const auto addRing = [&](std::size_t templateIndex, std::size_t count, double angleStep) {
         const std::size_t base = instanced.instances.size();
@@ -132,7 +134,7 @@ InstancedMesh makeMachine()
             instanced.instances.push_back(std::move(instance));
         }
     };
-    addRing(0, 2, 180.0);
+    addRing(0, rotors, 360. / rotors);
     addRing(1, 4, 90.0);
 
     AirGapCoupling coupling;
@@ -216,11 +218,122 @@ bool testIndependentDomainsAndSweep()
     return true;
 }
 
-} // namespace
-
-int main()
+template<typename Error, typename Operation>
+void rejects(Operation operation)
 {
     try {
+        operation();
+        assert(false);
+    } catch (const Error &) {}
+}
+
+void testGroup(bool native)
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(makeModel()), backend);
+    session.setNativeInstanced(native);
+    session.setInstancedMesh(makeMachine(true));
+    const auto rotor = session.assemblyGroup({0, 1, 2, 3, 4, 5});
+    const auto partial = session.assemblyGroup({0, 1, 2, 3, 4});
+    rejects<std::invalid_argument>([&] { session.assemblyGroup({}); });
+    rejects<std::invalid_argument>([&] { session.assemblyGroup({1, 1}); });
+    rejects<std::out_of_range>([&] { session.assemblyGroup({10}); });
+
+    const auto initial = session.solve();
+    const auto ids = session.prepared().identities;
+    const auto pose = RigidTransform2D::rotationAbout(0., 0., 5.25);
+    session.setGroupTransform(rotor, pose);
+    assert(!backend->hasNativeSessionResult());
+    rejects<std::invalid_argument>([&] { session.acceptSolution(initial); });
+    const auto moved = session.solve();
+    assert(moved.modelRevision == initial.modelRevision + 1);
+    assert(session.prepared().identities.geometry != ids.geometry);
+    assert(session.prepared().identities.layout == ids.layout);
+    assert(backend->orderingCount() + backend->nativeOrderingBuildCount() == 1);
+    const auto values = backend->solvedSystem().solution();
+    const std::vector<double> field(values.begin(), values.end());
+    const auto mesh = session.mesh();
+    const auto view = session.logicalView();
+    const auto builds = session.viewGenerationCount() + session.materializationCount();
+    session.setGroupTransform(rotor, pose); // no-op
+    rejects<std::runtime_error>([&] { session.setGroupTransform(partial, {}); });
+    rejects<std::invalid_argument>([&] { session.setGroupTransform(rotor, {0., .001}); });
+    rejects<std::invalid_argument>([&] {
+        session.setGroupTransform(rotor, {std::numeric_limits<double>::infinity()});
+    });
+    assert(session.mesh() == mesh && session.logicalView() == view);
+    assert(session.viewGenerationCount() + session.materializationCount() == builds);
+    assert(session.dirty() == Dirty::None);
+    assert(backend->hasNativeSessionResult() == native);
+    const auto after = backend->solvedSystem().solution();
+    assert(!field.empty() && std::equal(field.begin(), field.end(), after.begin(), after.end()));
+    for (std::size_t i = 0; i < 10; ++i)
+        assert(session.instancedMesh()->instances[i].transform.rotationDegrees ==
+               (i < 6 ? 60. * i + 5.25 : 90. * (i - 6)));
+
+    AnalysisSession fresh(ModelDefinition(makeModel()), std::make_shared<FSolverAnalysisBackend>());
+    fresh.setNativeInstanced(native);
+    fresh.setInstancedMesh(*session.instancedMesh());
+    rejects<std::invalid_argument>([&] { fresh.setGroupTransform(rotor, {}); });
+    const auto expected = fresh.solve().real.value().nodal;
+    const auto &actual = moved.real.value().nodal;
+    assert(actual.x == expected.x && actual.y == expected.y);
+    assert(actual.magneticVectorPotential == expected.magneticVectorPotential);
+    assert(session.acceptSolution(moved));
+
+    session.setInstanceTransform(0, {});
+    rejects<std::logic_error>([&] { session.setGroupTransform(rotor, {}); });
+    session.setInstanceTransform(0, pose);
+    session.setGroupTransform(rotor, {});
+    assert(!session.solveParameters().initialState);
+    const auto reset = session.solve();
+    assert(reset.modelRevision == moved.modelRevision + 1);
+    assert(initial.real->nodal.x == reset.real->nodal.x && initial.real->nodal.y == reset.real->nodal.y);
+    assert(session.prepared().identities.geometry == ids.geometry);
+    auto uncoupled = makeMachine(true);
+    uncoupled.airGapCouplings.clear();
+    session.setInstancedMesh(std::move(uncoupled));
+    rejects<std::invalid_argument>([&] { session.setGroupTransform(rotor, pose); });
+    session.setGroupTransform(session.assemblyGroup({0, 1, 2, 3, 4, 5}), {0., .001, -.002});
+    const auto offset = session.assemblyGroup({0, 1, 2, 3, 4, 5});
+    session.setGroupTransform(offset, {90.});
+    session.setGroupTransform(offset, {180.});
+    const auto &last = session.instancedMesh()->instances[5].transform;
+    assert(last.rotationDegrees == 480.);
+    assert(std::abs(last.translationXMetres + .001) < 1.e-15);
+    assert(std::abs(last.translationYMetres - .002) < 1.e-15);
+}
+
+void testFullRingGroup(const std::string &path)
+{
+    auto session = AnalysisSession::fromTiledModelFile(path, std::make_shared<FSolverAnalysisBackend>());
+    session->setNativeInstanced(true);
+    const auto count = session->prepareMesh();
+    const auto original = session->logicalView();
+    assert(original->instanceCount() == 42);
+    const auto group = session->assemblyGroup({0, 1, 2, 3, 4, 5});
+    session->setGroupTransform(group, {5.25});
+    assert(session->prepareMesh() == count);
+    const auto rotated = session->logicalView();
+    assert(original != rotated);
+    const auto incomplete = session->assemblyGroup({0, 1, 2, 3, 4});
+    rejects<std::runtime_error>([&] { session->setGroupTransform(incomplete, {2.}); });
+    assert(session->logicalView() == rotated);
+    session->setGroupTransform(group, {});
+    assert(session->viewGenerationCount() == 3 && !session->materializationCount());
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    try {
+        if (argc == 2) {
+            testFullRingGroup(argv[1]);
+            return 0;
+        }
+        testGroup(false);
+        testGroup(true);
         if (!testIndependentDomainsAndSweep())
             return 1;
     } catch (const std::exception &error) {

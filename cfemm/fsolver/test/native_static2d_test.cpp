@@ -7,6 +7,7 @@
 #include "NativeMatrixFieldEquivalence.h"
 
 #include "CBlockLabel.h"
+#include "CBoundaryProp.h"
 #include "CCircuit.h"
 #include "CMaterialProp.h"
 #include "CPointProp.h"
@@ -522,6 +523,57 @@ InstancedMesh makePeriodicSquare(bool antiperiodic)
     return instanced;
 }
 
+// Compare against independent materialised assembly under both signed
+// constraints. Include a mixed edge term, a point current and a fixed value
+// so omitted or double-scattered loads cannot hide behind a zero solution.
+bool testElementContributions()
+{
+    const auto problem = [] {
+        auto model = makeProblem();
+        auto mixed = std::make_unique<CMBoundaryProp>();
+        mixed->BdryFormat = 2;
+        mixed->c0 = 20.;
+        mixed->c1 = 3.;
+        model->lineproplist.push_back(std::move(mixed));
+        auto point = std::make_unique<CMPointProp>();
+        point->PointName = "source";
+        point->J = .3;
+        model->nodeproplist.push_back(std::move(point));
+        return model;
+    };
+    for (bool anti : {false, true}) {
+        auto input = makePeriodicSquare(anti);
+        auto &square = input.templates.front().localMesh;
+        square.edges[1].boundaryMarker = -2;
+        square.nodes[2].boundaryMarker = 3;
+        for (bool cache : {false, true}) {
+            for (bool batch : {false, true}) {
+                auto flat = std::make_shared<FSolverAnalysisBackend>();
+                auto compressed = std::make_shared<FSolverAnalysisBackend>();
+                compressed->setTemplateOrdering(true);
+                compressed->setNativeStiffnessCache(cache);
+                compressed->setNativeVolumeBatching(batch);
+                AnalysisSession oracle(ModelDefinition(problem()), flat);
+                AnalysisSession candidate(ModelDefinition(problem()), compressed);
+                oracle.setInstancedMesh(input);
+                candidate.setInstancedMesh(input);
+                candidate.setNativeInstanced(true);
+                const auto comparison = xfemm_test::compareMatrixFieldSessions(
+                    oracle, *flat, candidate, *compressed);
+                if (!comparison.passed)
+                    std::cerr << comparison.message << '\n';
+                REQUIRE(comparison.passed && comparison.comparedElements == 2);
+                REQUIRE(comparison.referenceBScale > 0.);
+                const auto &report = compressed->nativeSolveReport().first;
+                REQUIRE(report.stiffnessEntries == (cache ? 2u : 0u));
+                REQUIRE(report.volumeBatches == (batch ? 1u : 0u));
+                REQUIRE(candidate.materializationCount() == 0);
+            }
+        }
+    }
+    return true;
+}
+
 bool testOrdinaryPeriodicEquivalence(bool antiperiodic)
 {
     auto referenceSolver = std::make_shared<FSolverAnalysisBackend>();
@@ -950,6 +1002,7 @@ int main()
         {"circuit-options", testCircuitOptions},
         {"H5-reflection", testH5Reflection},
         {"H4-rotated-tensor", testH4TensorRotation},
+        {"I6-element-contributions", testElementContributions},
         {"H1-stiffness-cache", [] { return compareOptimizedAssembly(false, true); }},
         {"H2-batches", [] { return compareOptimizedAssembly(true, false); }},
         {"H2-with-H1", [] { return compareOptimizedAssembly(true, true); }},

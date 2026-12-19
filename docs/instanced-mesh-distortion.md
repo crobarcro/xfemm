@@ -107,6 +107,33 @@ Scope a procedural map by immutable parameters and a versioned identity.
 If a callback cannot promise repeatable coordinates, sample it once into a
 validated snapshot or disable its reuse. Do not persist executable callbacks.
 
+### I4 rigid assembly groups
+
+In C++, capture the installed placements once and supply the complete pose
+at each position. For the checked-in full ring the first six occurrences
+are the rotor.
+
+```cpp
+const auto rotor = session.assemblyGroup({0, 1, 2, 3, 4, 5});
+session.setGroupTransform(rotor, femm::mesh::RigidTransform2D::rotationAbout(0., 0., 5.25));
+session.setGroupTransform(rotor, {}); // restore captured placements
+```
+
+A pose rotates each captured placement, including its translation, then
+adds a world translation in metres. Existing local reflections survive.
+The group accepts only proper motions and must preserve the declared centre
+of any coupled AGE. The operation leaves AGE angle parameters alone. Use
+`setAirGapAngle` for the existing sliding sweep. This placement check does
+not qualify eccentric coupling, contact or clearance.
+
+Groups store one transform per selected member. They expire on mesh
+replacement or removal. Finish staged single edits before capturing or
+moving a group. The session validates all members together, publishes one
+revision on change and retains the previous field and trial on rejection.
+[Machine tests](../cfemm/fsolver/test/analysis_session_machine_test.cpp)
+exercise six-rotor solves on both paths and check the complete 42-tile
+fixture without a full solve.
+
 ## Clearance and mesh acceptance
 
 For circular solids of rotor radius $R_r$ and bore radius $R_s$, the exact

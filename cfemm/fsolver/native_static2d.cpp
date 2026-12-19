@@ -47,6 +47,25 @@ using NativeStatus = femm::NativeStaticSolveReport::Status;
 
 namespace {
 
+// Complete signed local equations in oriented triangle order, before
+// global constraints. Keep indices in the existing connectivity arrays so
+// linear H2 replay still stores just nine doubles per cached triangle.
+struct ElementContribution {
+    double upper[6]; // 00, 01, 02, 11, 12, 22
+    double rhs[3];
+};
+
+void scatterElement(femm::LinearSystemBackend<double> &system,
+                    const std::array<int, 3> &nodes, const ElementContribution &local)
+{
+    int index = 0;
+    for (int j = 0; j < 3; ++j) {
+        for (int k = j; k < 3; ++k)
+            system.add_to(local.upper[index++], nodes[j], nodes[k]);
+        system.rhs()[nodes[j]] += local.rhs[j];
+    }
+}
+
 // Mx + My is the Gram matrix of the shape gradients scaled by signed
 // area. Rigid rotations preserve it. Check the actual welded geometry once
 // per occurrence, since a seam may be accepted with a small displacement.
@@ -226,12 +245,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     // Series circuits have already been split by signed turns. Index by the
     // resolved circuit, never the original circuit name. Functional directions
     // still use each element's independently evaluated angle.
-    struct LinearContribution {
-        double upper[6];
-        double rhs[3];
-    };
     struct Batch {
-        std::vector<LinearContribution> linear;
+        std::vector<ElementContribution> linear;
         std::vector<std::size_t> elements;
         double density = 0.;
         double cosine = 0., sine = 0.;
@@ -736,7 +751,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         // Volume element contributions.
         const auto volumeStart = std::chrono::steady_clock::now();
-        const auto assemble = [&](std::size_t e, const Batch *batch, LinearContribution *save) {
+        const auto iterate = L.solution();
+        const auto evaluate = [&](std::size_t e, const Batch *batch) -> ElementContribution {
             const std::array<int, 3> &n = elementNodes[e];
             const double *x = elementX[e].data();
             const double *y = elementY[e].data();
@@ -863,8 +879,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 if (blockproplist[block].LamType == 0 &&
                     mu1[e] == mu2[e] && blockproplist[block].BHpoints > 0) {
                     for (int j = 0; j < 3; ++j) {
-                        B1 += L.solution()[n[j]] * q[j];
-                        B2 += L.solution()[n[j]] * p[j];
+                        B1 += iterate[n[j]] * q[j];
+                        B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
@@ -876,7 +892,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         v[j] = 0.0;
                         for (int w = 0; w < 3; ++w)
                             v[j] += (cached ? cached->m[j][w] : Mx[j][w] + My[j][w]) *
-                                    L.solution()[n[w]];
+                                    iterate[n[w]];
                     }
                     const double coefficient = -200. * c * c * c * dv / a;
                     for (int j = 0; j < 3; ++j)
@@ -886,8 +902,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 if (blockproplist[block].LamType == 1 && blockproplist[block].BHpoints > 0) {
                     const double t = blockproplist[block].LamFill;
                     for (int j = 0; j < 3; ++j) {
-                        B1 += L.solution()[n[j]] * q[j];
-                        B2 += L.solution()[n[j]] * p[j] / t;
+                        B1 += iterate[n[j]] * q[j];
+                        B2 += iterate[n[j]] * p[j] / t;
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
@@ -900,8 +916,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         v[j] = 0.0;
                         u[j] = 0.0;
                         for (int w = 0; w < 3; ++w) {
-                            v[j] += (My[j][w] / t + Mx[j][w]) * L.solution()[n[w]];
-                            u[j] += (My[j][w] / t + t * Mx[j][w]) * L.solution()[n[w]];
+                            v[j] += (My[j][w] / t + Mx[j][w]) * iterate[n[w]];
+                            u[j] += (My[j][w] / t + t * Mx[j][w]) * iterate[n[w]];
                         }
                     }
                     const double coefficient = -100. * c * c * c * dv / a;
@@ -912,8 +928,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 if (blockproplist[block].LamType == 2 && blockproplist[block].BHpoints > 0) {
                     const double t = blockproplist[block].LamFill;
                     for (int j = 0; j < 3; ++j) {
-                        B1 += (L.solution()[n[j]] * q[j]) / t;
-                        B2 += L.solution()[n[j]] * p[j];
+                        B1 += (iterate[n[j]] * q[j]) / t;
+                        B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
@@ -926,8 +942,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         v[j] = 0.0;
                         u[j] = 0.0;
                         for (int w = 0; w < 3; ++w) {
-                            v[j] += (Mx[j][w] / t + My[j][w]) * L.solution()[n[w]];
-                            u[j] += (Mx[j][w] / t + t * My[j][w]) * L.solution()[n[w]];
+                            v[j] += (Mx[j][w] / t + My[j][w]) * iterate[n[w]];
+                            u[j] += (Mx[j][w] / t + t * My[j][w]) * iterate[n[w]];
                         }
                     }
                     const double coefficient = -100. * c * c * c * dv / a;
@@ -945,55 +961,48 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         Me[j][k] += cached->m[j][k] / mu1[e] + Mn[j][k];
                     if (blockproplist[block].BHpoints > 0)
                         for (int k = 0; k < 3; ++k)
-                            be[j] += Mn[j][k] * L.solution()[n[k]];
+                            be[j] += Mn[j][k] * iterate[n[k]];
                 }
             } else {
                 for (int j = 0; j < 3; ++j)
                     for (int k = 0; k < 3; ++k) {
                         Me[j][k] += Mx[j][k] / mu2[e] + My[j][k] / mu1[e] +
                                     Mxy[j][k] * v12[e] + Mn[j][k];
-                        be[j] += Mn[j][k] * L.solution()[n[k]];
+                        be[j] += Mn[j][k] * iterate[n[k]];
                     }
             }
 
-            if (save) {
-                int index = 0;
-                for (int j = 0; j < 3; ++j) {
-                    for (int k = j; k < 3; ++k)
-                        save->upper[index++] = -Me[j][k];
-                    save->rhs[j] = be[j];
-                }
-            }
+            ElementContribution local;
+            int index = 0;
             for (int j = 0; j < 3; ++j) {
                 for (int k = j; k < 3; ++k)
-                    L.add_to(-Me[j][k], n[j], n[k]);
-                L.rhs()[n[j]] -= be[j];
+                    local.upper[index++] = -Me[j][k];
+                local.rhs[j] = -be[j];
             }
+            return local;
+        };
+
+        // One insertion path, including linear elements replayed on later
+        // Newton steps. The logical index e remains available for ownership.
+        const auto scatter = [&](std::size_t e, const ElementContribution &local) {
+            scatterElement(L, elementNodes[e], local);
         };
         if (batchVolume) {
             for (auto &batch : batches) {
-                if (batch.linear.empty()) {
-                    for (auto e : batch.elements)
-                        assemble(e, &batch, nullptr);
-                } else if (iteration == 0) {
-                    for (std::size_t i = 0; i < batch.elements.size(); ++i)
-                        assemble(batch.elements[i], &batch, &batch.linear[i]);
-                } else {
-                    for (std::size_t i = 0; i < batch.elements.size(); ++i) {
-                        const auto &n = elementNodes[batch.elements[i]];
-                        const auto &saved = batch.linear[i];
-                        int index = 0;
-                        for (int j = 0; j < 3; ++j) {
-                            for (int k = j; k < 3; ++k)
-                                L.add_to(saved.upper[index++], n[j], n[k]);
-                            L.rhs()[n[j]] -= saved.rhs[j];
-                        }
+                for (std::size_t i = 0; i < batch.elements.size(); ++i) {
+                    const auto e = batch.elements[i];
+                    if (batch.linear.empty()) {
+                        scatter(e, evaluate(e, &batch));
+                    } else {
+                        if (iteration == 0)
+                            batch.linear[i] = evaluate(e, &batch);
+                        scatter(e, batch.linear[i]);
                     }
                 }
             }
         } else {
             for (std::size_t e = 0; e < elementCount; ++e)
-                assemble(e, nullptr, nullptr);
+                scatter(e, evaluate(e, nullptr));
         }
         report.volumeAssemblySeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - volumeStart).count();

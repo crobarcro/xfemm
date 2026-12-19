@@ -337,6 +337,7 @@ void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
     // the active mesh, accepted revision or postprocessing geometry.
     auto validated = m_instanced || m_mesh ? validatePlacement(instanced) : nullptr;
     m_instanced = std::move(instanced);
+    ++m_installation;
     meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames, std::move(validated));
 }
 
@@ -345,7 +346,69 @@ void AnalysisSession::clearInstancedMesh()
     if (!m_instanced)
         return;
     m_instanced.reset();
+    ++m_installation;
     meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames);
+}
+
+static bool samePlacement(const mesh::RigidTransform2D &a, const mesh::RigidTransform2D &b)
+{
+    return a.rotationDegrees == b.rotationDegrees && a.reflectY == b.reflectY &&
+           a.translationXMetres == b.translationXMetres && a.translationYMetres == b.translationYMetres;
+}
+
+AnalysisSession::AssemblyGroup AnalysisSession::assemblyGroup(
+    const std::vector<std::size_t> &members) const
+{
+    if (!m_pendingTransforms.empty())
+        throw std::logic_error("finish staged placements before capturing a group");
+    if (!m_instanced || members.empty())
+        throw std::invalid_argument("assembly group requires instanced mesh members");
+    AssemblyGroup group;
+    group.sessionId = m_sessionId;
+    group.installation = m_installation;
+    for (const auto i : members) {
+        const auto &instance = m_instanced->instances.at(i);
+        if (!group.references.emplace(i, instance.transform).second)
+            throw std::invalid_argument("duplicate assembly group member");
+    }
+    return group;
+}
+
+void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose)
+{
+    if (!m_pendingTransforms.empty())
+        throw std::logic_error("finish staged placements before moving a group");
+    if (!m_instanced || group.sessionId != m_sessionId || group.installation != m_installation ||
+        group.references.empty())
+        throw std::invalid_argument("assembly group does not belong to this mesh");
+    if (!pose.isFinite() || pose.reflectY)
+        throw std::invalid_argument("group motion requires a finite rotation and translation");
+
+    // Build all edits locally. Only a complete candidate may enter the
+    // existing weld, marker and triangle validation transaction.
+    decltype(m_pendingTransforms) edits;
+    for (const auto &entry : group.references) {
+        const auto &member = m_instanced->instances.at(entry.first);
+        for (const auto &gap : m_instanced->airGapCouplings) {
+            if (member.templateIndex != gap.innerTemplate && member.templateIndex != gap.outerTemplate)
+                continue;
+            const auto concentric = mesh::RigidTransform2D::rotationAbout(
+                gap.centerXMetres, gap.centerYMetres, pose.rotationDegrees);
+            if (!samePlacement(pose, concentric))
+                throw std::invalid_argument("group motion must preserve the circular air gap centre");
+        }
+        const auto &reference = entry.second;
+        auto placed = reference;
+        placed.rotationDegrees += pose.rotationDegrees;
+        pose.applyPoint(reference.translationXMetres, reference.translationYMetres,
+                        placed.translationXMetres, placed.translationYMetres);
+        if (!placed.isFinite())
+            throw std::invalid_argument("non-finite group placement");
+        if (!samePlacement(member.transform, placed))
+            edits.emplace(entry.first, placed);
+    }
+    m_pendingTransforms.swap(edits);
+    commitTransforms();
 }
 
 void AnalysisSession::setInstanceTransform(std::size_t instance,
@@ -356,9 +419,7 @@ void AnalysisSession::setInstanceTransform(std::size_t instance,
     if (!transform.isFinite())
         throw std::invalid_argument("instance transform must be finite");
     const auto &old = m_instanced->instances[instance].transform;
-    if (old.rotationDegrees == transform.rotationDegrees && old.reflectY == transform.reflectY &&
-        old.translationXMetres == transform.translationXMetres &&
-        old.translationYMetres == transform.translationYMetres)
+    if (samePlacement(old, transform))
         m_pendingTransforms.erase(instance);
     else
         m_pendingTransforms[instance] = transform;
