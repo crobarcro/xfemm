@@ -1565,7 +1565,9 @@ struct NativeMachineOptions {
 template<class Materials>
 void linearizeSteel(Materials &materials)
 {
-    unsigned changed = 0;
+    // The independent drawing has two identical steel records. The
+    // tiled fixture shares one law. Process every matching record.
+    bool changed = false;
     for (auto &item : materials) {
         auto &m = dynamic_cast<CMMaterialProp &>(*item);
         if (m.BlockName != "1117 Steel")
@@ -1576,9 +1578,9 @@ void linearizeSteel(Materials &materials)
         m.Bdata.clear();
         m.Hdata.clear();
         m.slope.clear();
-        ++changed;
+        changed = true;
     }
-    check(changed == 1, "expected one 1117 Steel material");
+    check(changed, "missing 1117 Steel material");
 }
 
 void runMachine(const std::string &path, const std::string &originalPath,
