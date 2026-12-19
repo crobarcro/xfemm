@@ -29,6 +29,7 @@
 #include "femmcomplex.h"
 #include "fsolver.h"
 #include "NativeDofPartition.h"
+#include "NativeLocalBlock.h"
 #include "linsolve/LinearSystemBackend.h"
 #include "lua.h"
 #include "LuaInstance.h"
@@ -72,37 +73,7 @@ void scatterElement(femm::LinearSystemBackend<double> &system,
 // The ordinary solver receives the entire system, without elimination.
 class LocalAssembly {
     using Plan = femm::mesh::ElementPartition;
-    struct Row {
-        double rhs = 0.;
-        std::vector<std::pair<std::size_t, double>> upper;
-
-        void add(std::size_t column, double value)
-        {
-            for (auto &entry : upper) {
-                if (entry.first == column) {
-                    entry.second += value;
-                    return;
-                }
-            }
-            upper.emplace_back(column, value);
-        }
-    };
-
-    struct Block {
-        std::size_t interior = 0;
-        std::vector<MeshIndex> nodes;
-        std::vector<Row> rows;
-
-        std::size_t index(MeshIndex node, bool retained) const
-        {
-            const auto split = nodes.begin() + interior;
-            const auto end = retained ? nodes.end() : split;
-            const auto it = std::lower_bound(retained ? split : nodes.begin(), end, node);
-            if (it == end || *it != node)
-                throw std::logic_error("missing local field row");
-            return it - nodes.begin();
-        }
-    };
+    using Block = femm::NativeLocalBlock;
 
 public:
     LocalAssembly(const femm::mesh::LogicalMeshView &view, const Plan &plan,
