@@ -29,6 +29,7 @@
 #include "mesh/LogicalMeshView.h"
 #include "mesh/ElementPartition.h"
 #include "linsolve/LinearSystemBackend.h"
+#include "linsolve/backend_factory.h"
 
 #include <sys/resource.h>
 
@@ -75,7 +76,7 @@ struct Options {
     std::string partitionInput;
     std::string linearExperiment;
     bool sweep = false;
-    std::string reuseSweep, reusePartition;
+    std::string reuseSweep, reusePartition, qualification, fieldFile;
     bool cachedFirst = false, implicitSweep = false;
     Verification verify = Verification::None;
     bool tightPrecision = false;
@@ -374,14 +375,24 @@ struct CircuitOutput {
     CComplex current, flux, voltage;
 };
 
+struct MachineLoads {
+    double torque = 0.;
+    CComplex fx = 0., fy = 0.;
+};
+
 // Exercise the public postprocessor on each native solution before the
 // next solve replaces it. TrialSolution does not calculate linkage.
 std::vector<CircuitOutput> nativeCircuits(const AnalysisSession &session,
-                                          const FSolverAnalysisBackend &backend)
+                                          const FSolverAnalysisBackend &backend,
+                                          MachineLoads *loads = nullptr,
+                                          const std::string &gap = {}, bool ring = false)
 {
     FPProc post;
     if (!post.OpenNativeDocument(session.model().problem(), backend) || post.circproplist.empty())
         throw std::runtime_error("cannot open native machine circuits");
+    if (loads && (post.gapDCTorqueIntegral(gap, loads->torque) != FPProcError::NoError ||
+        (ring && post.gapDCForceIntegral(gap, loads->fx, loads->fy) != FPProcError::NoError)))
+        throw std::runtime_error("cannot evaluate machine AGE loads");
     std::vector<CircuitOutput> result;
     for (std::size_t i = 0; i < post.circproplist.size(); ++i) {
         const auto &c = post.circproplist[i];
@@ -670,8 +681,8 @@ ModelDefinition machineProblem(const femm::tiled::TiledModel &model)
     return ModelDefinition(std::move(owned));
 }
 
-void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend,
-                       const femm::tiled::TiledModel &model, const Options &options)
+std::shared_ptr<femm::mesh::ElementPartition> machinePartition(
+    AnalysisSession &session, const femm::tiled::TiledModel &model, const Options &options)
 {
     using Partition = femm::mesh::ElementPartition;
     const auto view = session.logicalView();
@@ -682,8 +693,151 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
         throw std::runtime_error("reuse sweep requires the radial machine sector or ring");
     std::vector<std::size_t> owners;
     for (std::size_t i = 0; i < view->instanceCount(); ++i)
-        owners.push_back(i < rotors || options.reusePartition == "tiles" ? i : rotors + (i - rotors) / 3);
-    auto plan = std::make_shared<Partition>(Partition::byInstance(*view, owners));
+        owners.push_back(i < rotors || options.reusePartition != "triples" ? i : rotors + (i - rotors) / 3);
+    return std::make_shared<Partition>(Partition::byInstance(*view, owners));
+}
+
+struct Step { double angle, a, b, c, slot; };
+
+std::vector<Step> machineSteps(const Options &options, bool ring)
+{
+    std::vector<Step> steps;
+    if (options.reuseSweep == "positions") {
+        for (double angle : sweepAngles)
+            steps.push_back({angle, 1.25, -.625, -.625, 1.25});
+    } else {
+        steps = {{5.25, 0., 0., 0., 0.}, {5.25, .125, -.0625, -.0625, .125},
+                 {5.25, 1.25, -.625, -.625, 1.25}};
+        if (ring)
+            steps.push_back({5.25, 1.25, -.625, -.625, -1.25});
+        steps.push_back({5.25, -1.25, .5, .25, -1.25});
+        steps.push_back({5.25, 5., -2.5, -2.5, 5.});
+        steps.push_back({5.25, 0., 0., 0., 0.});
+    }
+    return steps;
+}
+
+void driveMachine(AnalysisSession &path, const std::vector<Step> &steps,
+                  std::size_t i, bool ring, const std::string &gap)
+{
+    const auto &step = steps[i];
+    if (!i || steps[i - 1].angle != step.angle)
+        path.setAirGapAngle(path.model().airGap(gap), step.angle, 0.);
+    if (!i || steps[i - 1].angle == step.angle) {
+        path.setCircuitCurrent(femm::CircuitId{0}, CComplex(step.a));
+        path.setCircuitCurrent(femm::CircuitId{1}, CComplex(step.b));
+        path.setCircuitCurrent(femm::CircuitId{2}, CComplex(step.c));
+        if (ring)
+            path.setCircuitCurrent(path.model().circuit("local_slot0"), CComplex(step.slot));
+    }
+}
+
+// One process, one numerical path. Persist results for a separate comparison
+// process so no second solver or reference field contributes to peak RSS.
+void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
+                   const femm::tiled::TiledModel &model, const Options &options,
+                   const Report &report, Clock::time_point start)
+{
+    const bool ring = model.tiles.at(0).repeat.count == 6;
+    const bool ordinary = options.reusePartition == "ordinary";
+    const bool implicit = options.reusePartition == "implicit";
+    const bool warm = options.qualification == "warm";
+    const bool reuse = options.qualification != "fresh";
+    const auto view = session.logicalView();
+    backend.setNativeLinearQualification(true);
+    session.setNativeWarmStart(warm);
+    session.setMaterialProperty(session.model().material("1117 Steel"),
+                                femm::MaterialProperty::BHCurve, femm::BHCurve{});
+    if (!ordinary)
+        backend.setNativeAssemblyPartition(machinePartition(session, model, options), {}, true,
+            implicit ? femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors, reuse);
+    const auto steps = machineSteps(options, ring);
+    const auto gap = airGapBoundaryName(model);
+    const double setup = elapsed(start);
+    std::ofstream out(options.fieldFile, std::ios::binary);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    const auto write = [&](const std::vector<double> &v) {
+        if (v.size() != view->nodeCount())
+            throw std::runtime_error("incomplete qualification field");
+        out.write(reinterpret_cast<const char *>(v.data()), v.size() * sizeof(double));
+    };
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto begin = Clock::now();
+        driveMachine(session, steps, i, ring, gap);
+        const auto solveStart = Clock::now();
+        const auto trial = session.solve();
+        const double solve = elapsed(solveStart);
+        const auto postStart = Clock::now();
+        MachineLoads loads;
+        const auto circuits = nativeCircuits(session, backend, &loads, gap, ring);
+        const double post = elapsed(postStart);
+        const double point = elapsed(begin);
+        const auto &field = trial.real.value().nodal;
+        if (!i) {
+            write(field.x);
+            write(field.y);
+        }
+        write(field.magneticVectorPotential);
+        const auto &attempt = backend.nativeSolveReport();
+        const bool retry = attempt.coldRetry.status != femm::NativeStaticSolveReport::Status::NotRun;
+        const auto &a = retry ? attempt.coldRetry : attempt.first;
+        const auto &z = a.retained;
+        const auto &r = z.reuse;
+        const auto &stats = backend.solvedSolver().planarStatistics;
+        if (session.logicalView() != view || session.materializationCount() || backend.topologyImportCount() ||
+            backend.nativeOrderingBuildCount() != 1 || backend.nativeSolveCount() != i + 1 ||
+            attempt.first.seedUsed != (warm && i > 0) || a.linearResidual < 0. ||
+            a.status != femm::NativeStaticSolveReport::Status::Converged ||
+            circuits.size() != (ring ? 4u : 3u) || (!ordinary &&
+            (!z.recovered || !a.domains || r.loadBuilds != a.domains ||
+             r.factorHits + r.factorBuilds != a.domains || (reuse && i && r.factorBuilds) ||
+             (!reuse && r.factorHits) || (implicit && (r.schurBuilds || r.schurBytes)) ||
+             (!implicit && r.schurBuilds + r.schurHits != a.domains))))
+            throw std::runtime_error("unexpected linear qualification state");
+        const auto &step = steps[i];
+        std::cout << std::setprecision(17) << "qualification sweep=" << options.reuseSweep
+                  << " plan=" << options.reusePartition << " mode=" << options.qualification
+                  << " petsc=" << (femm::default_backend_kind() == femm::BackendKind::Petsc)
+                  << " gamg=" << options.multigrid << " point=" << i << " nodes=" << view->nodeCount()
+                  << " angle_deg=" << step.angle << " A=" << step.a << " B=" << step.b
+                  << " C=" << step.c << " slot0=" << step.slot
+                  << " setup_s=" << setup << " mesh_s=" << report.meshSeconds
+                  << " sync_s=" << report.setupSeconds << " order_s=" << backend.orderingSeconds()
+                  << " point_s=" << point << " solve_s=" << solve << " post_s=" << post
+                  << " assembly_s=" << stats.assemblySeconds << " linear_s=" << stats.linearSeconds
+                  << " volume_s=" << a.volumeAssemblySeconds << " check_s=" << a.linearCheckSeconds
+                  << " residual=" << a.linearResidual << " trace_residual=" << z.residual
+                  << " private_residual=" << z.interiorResidual << " seed=" << attempt.first.seedUsed
+                  << " retry=" << retry << " iterations=" << stats.iterations
+                  << " orders=" << backend.nativeOrderingBuildCount() << " views=" << session.viewGenerationCount()
+                  << " materializations=" << session.materializationCount()
+                  << " h1_reuses=" << a.stiffnessReuses << " batches=" << a.volumeBatches
+                  << " domains=" << a.domains << " retained=" << a.retainedDofs << " ii=" << a.iiEntries
+                  << " factors=" << r.factorEntries << " builds=" << r.factorBuilds << " hits=" << r.factorHits
+                  << " schur_builds=" << r.schurBuilds << " schur_hits=" << r.schurHits
+                  << " factor_s=" << r.factorSeconds << " local_s=" << z.schurSeconds
+                  << " trace_assembly_s=" << z.assemblySeconds << " trace_s=" << z.solveSeconds
+                  << " recover_s=" << z.recoverySeconds << " apply_s=" << z.implicit.applySeconds
+                  << " applications=" << z.implicit.applications << " action_solves=" << z.implicit.localSolves
+                  << " torque=" << loads.torque << " fx=" << loads.fx.re << " fy=" << loads.fy.re;
+        for (std::size_t j = 0; j < circuits.size(); ++j) {
+            const auto &c = circuits[j];
+            if (c.current.im || c.flux.im || c.voltage.im)
+                throw std::runtime_error("expected real DC circuit outputs");
+            std::cout << " name" << j << "=" << c.name << " current" << j << "=" << c.current.re
+                      << " flux" << j << "=" << c.flux.re << " voltage" << j << "=" << c.voltage.re;
+        }
+        std::cout << std::endl;
+    }
+    out.close();
+}
+
+void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend,
+                       const femm::tiled::TiledModel &model, const Options &options)
+{
+    const auto view = session.logicalView();
+    const bool ring = model.tiles.at(0).repeat.count == 6;
+    const auto plan = machinePartition(session, model, options);
 
     // Independent explicit control (L6 for reuse, L7 for implicit). Never toggle the candidate's plan or use
     // a reference field as a seed. Alternate solve order at each point.
@@ -703,35 +857,13 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
     backend.setNativeAssemblyPartition(plan, {}, true, options.implicitSweep ?
         femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors, true);
 
-    struct Step { double angle, a, b, c, slot; };
-    std::vector<Step> steps;
-    if (options.reuseSweep == "positions") {
-        for (double angle : sweepAngles)
-            steps.push_back({angle, 1.25, -.625, -.625, 1.25});
-    } else {
-        steps = {{5.25, 0., 0., 0., 0.}, {5.25, .125, -.0625, -.0625, .125},
-                 {5.25, 1.25, -.625, -.625, 1.25}};
-        if (ring)
-            steps.push_back({5.25, 1.25, -.625, -.625, -1.25});
-        steps.push_back({5.25, -1.25, .5, .25, -1.25});
-        steps.push_back({5.25, 5., -2.5, -2.5, 5.});
-        steps.push_back({5.25, 0., 0., 0., 0.});
-    }
+    const auto steps = machineSteps(options, ring);
     const auto gap = airGapBoundaryName(model);
     std::vector<double> last;
     for (std::size_t i = 0; i < steps.size(); ++i) {
         const auto &step = steps[i];
-        for (auto *path : {&control, &session}) {
-            if (!i || steps[i - 1].angle != step.angle)
-                path->setAirGapAngle(path->model().airGap(gap), step.angle, 0.);
-            if (!i || options.reuseSweep == "loads") {
-                path->setCircuitCurrent(femm::CircuitId{0}, CComplex(step.a));
-                path->setCircuitCurrent(femm::CircuitId{1}, CComplex(step.b));
-                path->setCircuitCurrent(femm::CircuitId{2}, CComplex(step.c));
-                if (ring)
-                    path->setCircuitCurrent(path->model().circuit("local_slot0"), CComplex(step.slot));
-            }
-        }
+        for (auto *path : {&control, &session})
+            driveMachine(*path, steps, i, ring, gap);
         TrialSolution reference, candidate;
         double freshSeconds, cachedSeconds;
         const auto run = [&](bool cached) {
@@ -835,6 +967,7 @@ void compareReuseSweep(AnalysisSession &session, FSolverAnalysisBackend &backend
 
 Report runTiled(const Options &options, const std::string &method)
 {
+    const auto start = Clock::now();
     std::ifstream input(options.tiled);
     if (!input)
         throw std::runtime_error("could not open tiled model: " + options.tiled);
@@ -947,6 +1080,10 @@ Report runTiled(const Options &options, const std::string &method)
     session.synchronize();
     report.setupSeconds = elapsed(setupStart);
 
+    if (!options.qualification.empty()) {
+        qualifyLinear(session, *solver, model, options, report, start);
+        return report;
+    }
     if (!options.reuseSweep.empty()) {
         compareReuseSweep(session, *solver, model, options);
         return report;
@@ -1051,7 +1188,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1073,6 +1210,21 @@ int main(int argc, char **argv)
         };
         if (argument == "--method")
             options.method = next("--method");
+        else if (argument == "--qualify") {
+            if (!options.reuseSweep.empty() || i + 4 >= argc)
+                return 2;
+            options.reuseSweep = next("--qualify");
+            options.reusePartition = next("--qualify");
+            options.qualification = next("--qualify");
+            options.fieldFile = next("--qualify");
+            if ((options.reuseSweep != "loads" && options.reuseSweep != "positions") ||
+                (options.reusePartition != "ordinary" && options.reusePartition != "tiles" &&
+                 options.reusePartition != "triples" && options.reusePartition != "implicit") ||
+                (options.qualification != "cold" && options.qualification != "warm" &&
+                 options.qualification != "fresh") ||
+                (options.reusePartition == "ordinary" && options.qualification == "fresh"))
+                return 2;
+        }
         else if (argument == "--cached-first")
             options.cachedFirst = true;
         else if (argument == "--reuse-sweep" || argument == "--implicit-sweep") {
@@ -1150,6 +1302,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (!options.qualification.empty() && (options.cachedFirst || options.warmStep ||
+        (options.instanceDivisor != 1 && options.instanceDivisor != 6)))
+        return 2;
     if ((options.explicitMultigrid && !options.implicitSweep) ||
         (options.implicitSweep && options.multigrid)) {
         std::cerr << "Use --explicit-multigrid only for the explicit control of --implicit-sweep\n";

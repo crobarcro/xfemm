@@ -456,6 +456,17 @@ foreach(sweep loads positions)
     endif()
 endforeach()
 
+# Isolated L9 session. Warm points must use a checked full seed. Timing
+# comparisons and comparisons across processes belong in the offline runner.
+add_test(NAME instanced_linear_qualification
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --qualify loads implicit warm "${CMAKE_CURRENT_BINARY_DIR}/qualified-sector.bin")
+set_tests_properties(instanced_linear_qualification PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine;L9" TIMEOUT 240
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "qualification sweep=loads plan=implicit mode=warm .*point=5 .*seed=1 retry=0")
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"
