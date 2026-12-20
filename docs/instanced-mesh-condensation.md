@@ -647,10 +647,19 @@ Check the current step residuals and final equilibrium in each case.
 The compact `eccentric_machine_nonlinear_motion` CTest uses both exact
 air partitions, hybrid global air and lagged panels. The extended
 `native_machine_nonlinear_motion` test compares ordinary and exact
-tile solves on a 12-pole ring. The measured packed advantage there
-deserves a repeat with isolated processes and equal setup costs before
-changing any recommendation. PETSc trace solves were more expensive
-than ordinary PETSc in the same qualification.
+tile solves on a 12-pole ring. PETSc trace solves were more expensive
+than ordinary PETSc in that qualification.
+
+### N6 isolated ring comparison
+
+[Measure the N4 oval ring](benchmarks/motion-cost.md) in separate
+processes with equal preparation costs. All three sessions use the
+same displaced coordinates, template ordering and warm-start rules.
+Each change of angle updates the coupling. Only symbolic patterns
+survive in exact elimination. Rebuild all 42 numerical factors per
+Newton step and recover the field before checking full equilibrium.
+The unchanged repeat solves no linear system and contributes nothing
+to the crossover count.
 
 ## Nonlinear and hybrid paths
 

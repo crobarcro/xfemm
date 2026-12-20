@@ -321,8 +321,10 @@ include additional full solves, which preclude timing comparisons with L9.
 from timed nonlinear runs and compares every path with cold and warm
 packed PCG and both GAMG orderings. Charge setup, failed linear trials,
 factor replacement and post-processing to the same drive sequence.
-Repeat the comparison for N4 and N6. Distorted workloads remain
-unmeasured. Use the
+[N4](benchmarks/nonlinear-motion.md) checks nonlinear motion and
+[N6](benchmarks/motion-cost.md) measures the rotor-fixed oval ring
+in separate processes including FPProc. Rejected motion and a warm
+repeat are separate diagnostic points. Use the
 [serial machine study](benchmarks/serial-machine.md), [PETSc convergence
 check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
 to choose controls. Time them again in the same build and on the same input

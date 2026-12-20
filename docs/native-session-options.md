@@ -67,7 +67,9 @@ choices for exact Newton, global air for hybrid and panels for lagged.
 The nonlinear 12-pole stress test covers ordinary and exact tile solves.
 Its peak field exceeds the steel table. The compact nonlinear annulus
 has an independent redraw. Timing depends on backend and partition.
-Keep ordinary warm controls for comparisons.
+Keep ordinary warm controls for comparisons. See the
+[N6 cost and qualification matrix](benchmarks/motion-cost.md) for
+the measured scope and separate controls for unchanged inputs.
 
 ## Apply an absolute pose
 
@@ -312,6 +314,9 @@ Using the same settings as the Python example, Octave reproduced
 the full-ring force, torque, three flux linkages and cold and warm
 iteration counts.
 
-The MATLAB R2024b test is registered in the master-targeting
-workflow. MATLAB was unavailable locally, so its runtime result
-is open.
+The [MATLAB R2024b motion test](https://github.com/crobarcro/xfemm/actions/runs/50677870312/job/156376526496)
+passed in N6. The Ubuntu 26.04 Python job generated 17,188 compact
+nodes compared with 17,216 on the original N5 build. The
+[N6 checks](benchmarks/motion-cost.md#ci-and-reproduction) compare
+ordinary and recovered fields on the same mesh and report the
+discretisation alongside the signed loads.
