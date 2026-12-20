@@ -731,13 +731,27 @@ full solves. GAMG applies only to those reference solves. Requesting it
 without verification in this diagnostic is an error. Exact M3 symbolic
 reuse and M4 hybrid elimination remain separate modes.
 
+### M7 isolated nonlinear qualification
+
+Use the [M7 runner and validator](benchmarks/native-newton-qualification.md)
+for cost comparisons. A process owns a single solver. The benchmark
+exports the complete field in logical order and compares it with
+separate ordinary solves after timing. Use winding Lorentz forces on
+the sector. Retain the independent full-ring force checks for N4.
+
+For the lagged diagnostic only, `setNativeLaggedTrialLimit` accepts
+1 through 3,999 iterations after installing the partition. The allowance
+for a fresh restart is 4,000 minus the discarded trial. Installing a
+partition restores 128. The 32-iteration experiment reduced wasted
+iterations at the cost of additional factor builds. Keep the M6 default.
+
 ### Subsequent nonlinear work
 
 The current
 [GAMG interpolation](native-multigrid.md) lifetime is one attempt.
 Any longer reuse requires independent evidence.
 
-Use [L1 and L9 measurements](instanced-mesh-benchmark.md#extension-benchmarks)
+Use [L1, L9 and M7 measurements](instanced-mesh-benchmark.md#extension-benchmarks)
 to decide which variants justify further work. Verify combined
 [force and circuit outputs](circuit-verification.md#eccentric-machine-checks)
 even if only the linear solver changed.

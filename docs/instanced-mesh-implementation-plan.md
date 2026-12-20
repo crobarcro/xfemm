@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M6.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector qualification through M7.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -634,8 +634,11 @@ larger retained solve costs more iterations.
 exact repeats and one clean cold retry in both paths. The iteration
 benefit depends on the drive. [M6](benchmarks/native-lagged.md)
 uses lagged factors only to precondition full PCG. The tooth reversal
-required bounded reuse and fresh factors on restart. M7 should isolate
-time and memory and include discarded work. J1 can proceed independently.
+required bounded reuse and fresh factors on restart.
+[M7](benchmarks/native-newton-qualification.md) includes those costs
+in isolated cold and warm measurements. Ordinary solves won both
+sector schedules. Keep the research paths opt-in. Proceed with J1
+and revisit the nonlinear comparison on the combined N4 workload.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

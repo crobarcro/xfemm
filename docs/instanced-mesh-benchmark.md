@@ -317,9 +317,12 @@ full-field seeds, an AGE change and a forced cold retry.
 [M6](benchmarks/native-lagged.md) repeats the M5 drives with full-space
 PCG preconditioned by frozen block factors. These diagnostics
 include additional full solves, which preclude timing comparisons with L9.
-Continue with
-[M7 and N6](instanced-mesh-task-breakdown.md#next-work) as their inputs
-become available. Distorted workloads remain unmeasured. Use the
+[M7](benchmarks/native-newton-qualification.md) separates validation
+from timed nonlinear runs and compares every path with cold and warm
+packed PCG and both GAMG orderings. Charge setup, failed linear trials,
+factor replacement and post-processing to the same drive sequence.
+Repeat the comparison for N4 and N6. Distorted workloads remain
+unmeasured. Use the
 [serial machine study](benchmarks/serial-machine.md), [PETSc convergence
 check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
 to choose controls. Time them again in the same build and on the same input

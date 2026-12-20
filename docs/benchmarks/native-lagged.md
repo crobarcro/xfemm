@@ -60,6 +60,9 @@ reversal. Both paths passed the individual steel tangent checks.
 
 ## Implications for M7
 
+The [M7 results](native-newton-qualification.md) now cover both
+trial budgets and the isolated ordinary and exact controls.
+
 Keep both partitions in the comparison. Triples needed fewer iterations
 on the rotor move but four more assemblies than tiles on the reversal.
 For that reversal, both partitions rebuilt at steps 1 and 4. The triples

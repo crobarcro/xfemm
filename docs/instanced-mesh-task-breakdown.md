@@ -49,7 +49,9 @@ against full condensation and ordinary solves through local saturation.
 and cold retry on the mixed ring and machine sector.
 [M6](benchmarks/native-lagged.md) checks current full-space PCG with
 lagged block factors, including failed trials and bounded restarts.
-J, K, M7–M8, N and O remain open.
+[M7](benchmarks/native-newton-qualification.md) measures the same
+nonlinear sector drives in isolated processes. Ordinary solvers won
+both schedules in both runs. J, K, optional M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -591,17 +593,16 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M7](#milestone-m--nonlinear-and-hybrid-solves) with isolated
-   ordinary, full, hybrid and preconditioned processes on the [M5
-   drives](benchmarks/native-warm.md#machine-series). Include the [M6
-   restart costs](benchmarks/native-lagged.md) and compare with packed
-   PCG and global and template-ordered GAMG.
-2. Take J and M as independent work streams. Demonstrate J7 without
-   condensation.
-3. Add K and M independently. Start N as soon as its listed inputs exist.
-   A combined linear demonstration can precede the nonlinear work.
-4. Use N6 to decide where to recommend the new paths. K5, M8 and O are
-   optional. A decision to stop an experiment is worth recording.
+1. Start [J1](#milestone-j--distorted-meshes-at-a-fixed-position).
+   Compare a rigid move about a declared centre with explicit coordinates
+   and verify undo. Demonstrate J7 with ordinary solves.
+2. Begin N1 after J7. Add K for motion and check its invalidations
+   before combining geometry and solver changes. Preserve the ordinary
+   cold and warm controls from [M7](benchmarks/native-newton-qualification.md)
+   for N4.
+3. Use N6 to decide where to recommend the new paths. K5, M8 and O
+   remain optional. Defer M8 until a specific workload justifies
+   additional local nonlinear iterations.
 
 Each task below includes its minimum check. Keep unsupported cases explicit.
 Use the [distortion](instanced-mesh-distortion.md) and
@@ -740,7 +741,7 @@ implementation for tests and revisit the partition or solver.
 - [x] **M6** Evaluate lagged factors only as a preconditioner. Depends on
   M5 and L8. Force a poor approximation and verify convergence against
   the current equations or a reported failure.
-- [ ] **M7** Compare full, hybrid and preconditioned variants. Depends on
+- [x] **M7** Compare full, hybrid and preconditioned variants. Depends on
   M6 and L9. Report costs and convergence against packed legacy PCG and
   global and template-ordered PETSc GAMG on the same loads.
 - [ ] **M8** Optional nonlinear substructuring. Depends on M7. Compare
