@@ -1,7 +1,7 @@
 // Full-field control for the rotating band. The sliding machine consists
 // of eight welded quadrants. The independent redraw uses one complete
 // disk with a different pitch and ordinary air elements across the gap.
-#include "NativeCircuitEnergyEquivalence.h"
+#include "LinearMotionCheck.h"
 #include "CBoundaryProp.h"
 #include "CPointProp.h"
 #include "FullRingTraction.h"
@@ -416,6 +416,70 @@ PlanarLoad ageLoad(FPProc &post)
 
 // Split the rotor-side air from the four solids so the moving middle
 // row of the collar has its own factors. Leave stator air with its tile.
+std::shared_ptr<ElementPartition> collarPlan(const LogicalMeshView &view, bool global)
+{
+    std::vector<ElementPartition::Range> ranges;
+    for (MeshIndex e = 0; e < view.elementCount(); ++e) {
+        const auto tile = view.elementProvenance(e).instanceIndex;
+        const auto owner = tile < 4 && view.elementRegionAttribute(e) == 3 ?
+            (global ? ElementPartition::Global : tile+8) : tile;
+        if (ranges.empty() || ranges.back().owner != owner)
+            ranges.push_back({e,e+1,owner});
+        else
+            ++ranges.back().end;
+    }
+    return std::make_shared<ElementPartition>(view,std::move(ranges));
+}
+
+// Run the same absolute motion sequence on every path. The materialised
+// session solves again at each point so the G5 control cannot go stale.
+void linearMotion()
+{
+    using Motion = AnalysisSession::RotorMotion;
+    for (const auto policy : {NativeRecovery::None, NativeRecovery::KeepFactors, NativeRecovery::Implicit})
+        for (bool global : {false,true}) {
+            const bool ordinary = policy == NativeRecovery::None;
+            if (ordinary && global) continue;
+            Run flat(machine(2),true,false), run(machine(2),true,true);
+            run.session.prepareMesh();
+            if (!ordinary)
+                run.backend->setNativeAssemblyPartition(
+                    collarPlan(*run.session.logicalView(),global),{},true,policy,true);
+            const auto compare = [&](const char *pose, Motion m, double angle, std::size_t hits) {
+                for (auto *s : {&flat.session,&run.session})
+                    s->setEccentricPosition(s->model().airGap("band"),m,angle);
+                const auto result = xfemm_test::compareCircuitEnergySessions(
+                    flat.session,*flat.backend,run.session,*run.backend);
+                check(result.passed,result.message);
+                xfemm_test::checkMotionSolve(*run.backend,policy,global ? 8 : 12,global ? 512 : 0,hits);
+                check(flat.backend->preparationWork().orderings == 1,"materialised ordering changed");
+                FPProc a,b;
+                flat.open(a);
+                run.open(b);
+                const auto f = ageLoad(a), g = ageLoad(b);
+                const double force = std::hypot(f.fx-g.fx,f.fy-g.fy), torque = std::abs(f.torque-g.torque);
+                check(force < 1.e-5 && torque < 1.e-5,"recovered AGE load mismatch");
+                std::cout << "N3 pose=" << pose << " angle=" << angle
+                          << " air=" << (ordinary ? "none" : global ? "global" : "panels")
+                          << " path=" << (ordinary ? "native" :
+                                policy == NativeRecovery::Implicit ? "implicit" : "explicit");
+                xfemm_test::logMotionSolve(result,*run.backend,result.baseline.maximumHError,force,torque);
+            };
+            Motion m{rotor+1.e-12,.0415-1.e-12,0.,0.,.0003,-.00015};
+            compare("initial",m,0.,0);
+            compare("rigid",m,13.125,global ? 8 : 12);
+            m.fixedRadius = .04125;
+            compare("collar",m,13.125,8);
+            m.staticX = .0002;
+            compare("mixed",m,-6.375,4);
+            m.radialAmplitude = .00012;
+            compare("oval",m,-6.375,4);
+            m.phaseDegrees = 17.;
+            m.order = 3;
+            compare("lobed",m,0.,4);
+        }
+}
+
 void motionReuse()
 {
     using Motion = AnalysisSession::RotorMotion;
@@ -423,17 +487,7 @@ void motionReuse()
     Run control(machine(2),true,true), cached(machine(2),true,true);
     control.session.prepareMesh();
     cached.session.prepareMesh();
-    const auto view = control.session.logicalView();
-    std::vector<ElementPartition::Range> ranges;
-    for (MeshIndex e = 0; e < view->elementCount(); ++e) {
-        const auto tile = view->elementProvenance(e).instanceIndex;
-        const auto owner = tile < 4 && view->elementRegionAttribute(e) == 3 ? tile+8 : tile;
-        if (ranges.empty() || ranges.back().owner != owner)
-            ranges.push_back({e,e+1,owner});
-        else
-            ++ranges.back().end;
-    }
-    auto plan = std::make_shared<ElementPartition>(*view,std::move(ranges));
+    auto plan = collarPlan(*control.session.logicalView(),false);
     control.backend->setNativeAssemblyPartition(plan,{},true,NativeRecovery::KeepFactors);
     control.backend->setNativePartitionTracing(true);
     cached.backend->setNativeAssemblyPartition(plan,{},true,NativeRecovery::KeepFactors,true);
@@ -773,6 +827,10 @@ int main(int argc, char **argv)
 {
     try {
         std::cout << std::setprecision(12);
+        if (argc == 2 && std::string(argv[1]) == "--linear-motion") {
+            linearMotion();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--motion-reuse") {
             motionReuse();
             return 0;

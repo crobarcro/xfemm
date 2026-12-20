@@ -103,6 +103,10 @@ set_tests_properties(native_equivalence_harness PROPERTIES
 # invoked explicitly with --full, using the same test executable.
 add_executable(eccentric_machine_test eccentric_machine_test.cpp)
 target_link_libraries(eccentric_machine_test PRIVATE native_equivalence)
+add_test(NAME eccentric_machine_linear_motion COMMAND eccentric_machine_test --linear-motion)
+set_tests_properties(eccentric_machine_linear_motion PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N3"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME eccentric_machine_reuse COMMAND eccentric_machine_test --motion-reuse)
 set_tests_properties(eccentric_machine_reuse PROPERTIES TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;AGE;N2"
