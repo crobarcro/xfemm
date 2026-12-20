@@ -1217,7 +1217,7 @@ bool testRejectedMove()
     return true;
 }
 
-bool testOccurrenceTangents()
+InstancedMesh makeDrivenWedges()
 {
     auto mesh = makeRing(12);
     mesh.templates[0] = makeWedgeTemplate(.001, .002, 30.);
@@ -1228,6 +1228,12 @@ bool testOccurrenceTangents()
         drive.currentScale = i == 4 ? 1. : 0.;
         mesh.instances[i].regionOverrides.push_back(drive);
     }
+    return mesh;
+}
+
+bool testOccurrenceTangents()
+{
+    const auto mesh = makeDrivenWedges();
     auto solver = std::make_shared<FSolverAnalysisBackend>();
     solver->setTemplateOrdering(true);
     solver->setNativeVolumeBatching(true);
@@ -1301,6 +1307,75 @@ bool testOccurrenceTangents()
     }
     solver->setNativeNewtonPartition(nullptr);
     REQUIRE(!session.materializationCount() && solver->nativeOrderingBuildCount() == 1);
+    return true;
+}
+
+// Keep domain zero unchanged while merging two other subdomains. A stale
+// cache would report a hit on the first step after either partition switch.
+bool testSymbolicNewton()
+{
+    const auto mesh = makeDrivenWedges();
+    auto fresh = std::make_shared<FSolverAnalysisBackend>();
+    auto cached = std::make_shared<FSolverAnalysisBackend>();
+    for (const auto &backend : {fresh, cached}) {
+        backend->setTemplateOrdering(true);
+        backend->setNativeStiffnessCache(true);
+        backend->setNativeVolumeBatching(true);
+    }
+    AnalysisSession control(ModelDefinition(makeNonlinearProblem()), fresh);
+    AnalysisSession candidate(ModelDefinition(makeNonlinearProblem()), cached);
+    for (auto *session : {&control, &candidate}) {
+        session->setInstancedMesh(mesh);
+        session->setNativeInstanced(true);
+        session->prepareMesh();
+    }
+    const auto view = candidate.logicalView();
+    const auto a = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+        *view, {0,0,0, 1,1,1, 2,2,2, 3,3,3}));
+    const auto b = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+        *view, {0,0,0, 1,1,1, 1,1,1, 2,2,2}));
+    bool reject = true;
+    for (const auto &plan : {a, b, a}) {
+        const std::size_t domains = plan == a ? 4 : 3;
+        fresh->setNativeNewtonPartition(plan, true);
+        cached->setNativeNewtonPartition(plan, true, [&](const NativeTangentSample &) {
+            if (reject)
+                throw std::runtime_error("reject after first factorisation");
+        }, true);
+        for (double drive : {1., 20.}) {
+            for (auto *session : {&control, &candidate})
+                session->setCircuitCurrent(session->model().circuit("phase"), drive);
+            if (reject) {
+                try {
+                    candidate.solve();
+                    REQUIRE(false);
+                } catch (const std::runtime_error &error) {
+                    REQUIRE(std::string(error.what()) == "reject after first factorisation");
+                }
+                REQUIRE(!cached->hasNativeSessionResult());
+                reject = false;
+            }
+            const auto reference = control.solve();
+            const auto actual = candidate.solve();
+            REQUIRE(xfemm_test::compareNodalSolutions(reference, actual).passed);
+            const auto &expected = fresh->nativeSolveReport().first.newtonSteps;
+            const auto &steps = cached->nativeSolveReport().first.newtonSteps;
+            REQUIRE(steps.size() == expected.size() && steps.size() > 1);
+            for (std::size_t i = 0; i < steps.size(); ++i) {
+                const auto &s = steps[i];
+                const auto &ref = expected[i];
+                REQUIRE(ref.symbolicBuilds == domains && !ref.symbolicHits && !ref.symbolicBytes);
+                REQUIRE(ref.factorBuilds == domains && s.factorBuilds == domains && s.symbolicBytes);
+                const bool cold = i == 0 && drive == 1.;
+                REQUIRE(s.symbolicBuilds == (cold ? domains : 0));
+                REQUIRE(s.symbolicHits == (cold ? 0 : domains));
+                REQUIRE(s.correction == ref.correction && s.iterations == ref.iterations);
+                REQUIRE(std::abs(s.nonlinearResidual - ref.nonlinearResidual) < 1.e-12);
+            }
+        }
+    }
+    REQUIRE(cached->nativeOrderingBuildCount() == 1 && candidate.logicalView() == view);
+    REQUIRE(!candidate.materializationCount());
     return true;
 }
 
@@ -1555,6 +1630,7 @@ int main()
         {"I2-rejected-move", testRejectedMove},
         {"M1-Newton-condensation", testNewtonCondensation},
         {"M2-occurrence-tangents", testOccurrenceTangents},
+        {"M3-symbolic-Newton", testSymbolicNewton},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},
     };

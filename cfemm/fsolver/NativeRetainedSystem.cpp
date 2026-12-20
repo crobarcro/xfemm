@@ -166,10 +166,15 @@ void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &
     if (previous && block.interior) {
         schur = next.acquire(domain, block, *previous, reuse, projected, implicit);
     } else {
-        fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit);
+        fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit, symbolicCache);
         schur = fresh;
         if (block.interior) {
             ++reuse.factorBuilds;
+            if (fresh->symbolicHit())
+                ++reuse.symbolicHits;
+            else
+                ++reuse.symbolicBuilds;
+            reuse.symbolicBytes += fresh->symbolicBytes();
             reuse.factorEntries += fresh->factorEntries();
             reuse.factorSeconds += fresh->factorSeconds();
             if (!implicit)
@@ -274,7 +279,7 @@ void NativeRetainedSystem::reserveSignedEdges()
 // that acquired a new neighbour during signed averaging.
 NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
-    const std::vector<std::size_t> &owners, double precision)
+    const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic)
 {
     if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
         throw std::invalid_argument("incomplete Newton row ownership");
@@ -298,6 +303,7 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
         }
     }
     NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors);
+    system.symbolicCache = symbolic;
     for (int row : system.full)
         system.addLoad(row, field.rhs()[row]);
     // Constrained trace entries and loads are already complete. Leave

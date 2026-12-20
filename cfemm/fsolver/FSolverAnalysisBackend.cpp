@@ -195,6 +195,8 @@ void FSolverAnalysisBackend::synchronizeNative(
         m_mesh.reset();
         std::vector<int>().swap(m_materializedOrdering);
     }
+    if (m_symbolicCache && (topologyChanged || !m_nativeMode))
+        m_symbolicCache.emplace();
     if (m_blockCache && (topologyChanged || !m_nativeMode))
         m_blockCache.emplace();
     if (topologyChanged || seedGeometryChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
@@ -236,6 +238,8 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
     m_nativeMode = false;
+    if (m_symbolicCache)
+        m_symbolicCache.emplace();
     if (m_blockCache)
         m_blockCache.emplace();
     m_nativeSeed.clear();
@@ -517,7 +521,11 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     };
     std::unique_ptr<LinearSystemBackend<double>> retained;
     NativeNewtonCondensation newton;
+    // Copy only shared handles to immutable patterns. Do not publish a
+    // replacement from a rejected iteration or unsuccessful attempt.
+    auto symbolic = m_symbolicCache;
     if (m_condenseNewton) {
+        newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;
         newton.observeTangent = m_observeTangent;
@@ -529,6 +537,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
                                  m_blockCache ? &*m_blockCache : nullptr, m_linearQualification,
                                  m_condenseNewton ? &newton : nullptr) != 1)
         return false;
+    if (symbolic)
+        m_symbolicCache = std::move(symbolic);
     m_lastSystem = std::move(system);
     return true;
 }

@@ -127,6 +127,7 @@ public:
             m_nativeSeed.clear();
         m_recovery = recovery;
         m_solveRetained = solveRetained;
+        m_symbolicCache.reset();
         m_condenseNewton = false;
         m_observeTangent = {};
         m_partition = std::move(plan);
@@ -136,13 +137,18 @@ public:
     /** Cold, checked nonlinear diagnostic. Optionally compare each
      * recovered field or increment with a full solve at the same iterate.
      * Observe B-H triangles at every constitutive evaluation, including
-     * the final residual assembly. A null plan restores ordinary assembly. */
+     * the final residual assembly. Optional symbolic reuse lasts until
+     * the next plan installation or a topology/ordering change. Numerical
+     * factors are always rebuilt. A null plan restores ordinary assembly. */
     void setNativeNewtonPartition(std::shared_ptr<const mesh::ElementPartition> plan,
                                   bool verifySteps = false,
-                                  NativeTangentObserver observeTangent = {}) {
-        if (!plan && observeTangent)
+                                  NativeTangentObserver observeTangent = {},
+                                  bool reuseSymbolic = false) {
+        if (!plan && (observeTangent || reuseSymbolic))
             throw std::invalid_argument("tangent diagnostics require a Newton partition");
         setNativeAssemblyPartition(std::move(plan));
+        if (reuseSymbolic)
+            m_symbolicCache.emplace();
         m_observeTangent = std::move(observeTangent);
         m_condenseNewton = bool(m_partition);
         m_verifyNewtonSteps = verifySteps;
@@ -201,6 +207,7 @@ private:
     std::shared_ptr<const mesh::ElementPartition> m_partition;
     NativeBlockObserver m_observeBlock;
     std::optional<NativeBlockCache> m_blockCache;
+    std::optional<NativeSymbolicCache> m_symbolicCache;
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
     bool m_linearQualification = false;

@@ -14,6 +14,7 @@ enum class NativeRecovery { None, KeepFactors, Refactor, Implicit };
 
 struct NativeReuseStatistics {
     std::size_t factorBuilds = 0, factorHits = 0;
+    std::size_t symbolicBuilds = 0, symbolicHits = 0, symbolicBytes = 0;
     std::size_t schurBuilds = 0, schurHits = 0, withinSolveHits = 0;
     std::size_t loadBuilds = 0, factorEntries = 0;
     double factorSeconds = 0.;
@@ -89,7 +90,8 @@ public:
     // Recover the solution of the given RHS (field or increment) into field.
     static NativeRetainedResult solveNewtonStep(
         LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
-        const std::vector<std::size_t> &owners, double precision);
+        const std::vector<std::size_t> &owners, double precision,
+        NativeSymbolicCache *symbolic = nullptr);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr);
@@ -110,6 +112,7 @@ private:
     };
     NativeRecovery policy;
     NativeBlockCache *previous;
+    NativeSymbolicCache *symbolicCache = nullptr; // only the Newton extraction path
     bool recovered = false;
     NativeBlockCache next;
     NativeReuseStatistics reuse;

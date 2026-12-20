@@ -1406,10 +1406,14 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (!trace)
                 throw std::runtime_error("missing Newton trace backend");
             auto recovered = femm::NativeRetainedSystem::solveNewtonStep(
-                L, *trace, newtonOwners, options.tolerance);
+                L, *trace, newtonOwners, options.tolerance, newton->symbolic);
             auto &step = report.newtonSteps.back();
             step.iterations = recovered.iterations;
             step.factorBuilds = recovered.reuse.factorBuilds;
+            step.symbolicBuilds = recovered.reuse.symbolicBuilds;
+            step.symbolicHits = recovered.reuse.symbolicHits;
+            step.symbolicBytes = recovered.reuse.symbolicBytes;
+            step.factorSeconds = recovered.reuse.factorSeconds;
             report.domains = step.factorBuilds; // one fresh factor per private domain
             step.traceResidual = recovered.residual;
             step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);

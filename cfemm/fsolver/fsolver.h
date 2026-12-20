@@ -77,11 +77,16 @@ struct NativeNewtonCondensation {
     std::function<std::unique_ptr<LinearSystemBackend<double>>()> createTrace;
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
+    NativeSymbolicCache *symbolic = nullptr;
 };
 
 struct NativeNewtonStep {
     bool correction = false;
+    // Every private domain gets a new numerical factor, even on a
+    // symbolic hit. Factor time includes graph checks and any analysis.
     std::size_t factorBuilds = 0;
+    std::size_t symbolicBuilds = 0, symbolicHits = 0, symbolicBytes = 0;
+    double factorSeconds = 0.;
     int iterations = 0;
     double nonlinearResidual = 0., traceResidual = 0., fullResidual = 0., interiorResidual = 0.;
     double relaxation = 1., equationError = -1., updateError = -1.;
