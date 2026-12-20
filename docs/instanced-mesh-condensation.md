@@ -577,8 +577,8 @@ material curve and canonical welded coordinates. The coverage map exists only in
 The fourth argument to `setNativeNewtonPartition` enables
 [symbolic reuse](benchmarks/native-symbolic.md) in the checked Newton
 path. By default the L4 minimum-degree algorithm still computes a fresh
-ordering at every solve. The nonlinear path never uses the L7 numerical
-operator cache.
+ordering at every solve. The fully condensed Newton path does not use
+the L7 numerical operator cache.
 
 * Keep one immutable pattern per private domain. Match the ordered list
   of private full-system rows and the exact sorted nonzero off-diagonal
@@ -601,13 +601,44 @@ operator cache.
   No pattern contains a field, permeability, factor value or accepted
   history.
 
+### M4 hybrid Newton condensation
+
+Use `FSolverAnalysisBackend::setNativeHybridPartition(plan, verifySteps)`
+to select candidate linear domains by logical element ranges. The same
+optional tangent observer as M2 is available. Use `ElementPartition::Global`
+for regions to keep in the full assembly. A new ordinary or full Newton
+plan ends hybrid mode.
+
+1. Classify the welded rows with L2, including signed, AGE, source and
+   prescribed support. Resolve the material of each occurrence before
+   the first assembly. Promote **all** corners of any B-H element to
+   global rows, even inside a selected domain, and keep them there
+   through the initial linearisation, subsequent tangents and corrections.
+   A purely linear problem and a selection with no private rows are
+   rejected. The number of selected elements can exceed the number
+   contributing private rows.
+2. Use M1's constrained full tangent. The current global block includes
+   all steel and all retained-to-retained entries of selected elements.
+   Only blocks involving private rows are extracted. Thus the contribution
+   accumulated from each cached local operator is the negative Schur
+   update. No retained stiffness is counted twice.
+3. Reuse L7's exact sparse coefficient comparisons within this attempt.
+   The interior coefficients determine the LDLᵀ factor. The factor and
+   private-to-global coefficients determine the update in local trace
+   order. Any mismatch rebuilds the affected operator. Loads, row maps,
+   trace solve and recovery are fresh for both field and correction
+   equations. A cache hit never skips a constitutive evaluation, full
+   residual check or relaxation. The cache dies on return or failure.
+4. The [sector experiment](benchmarks/native-hybrid.md) keeps air and
+   steel global and assigns one domain to each winding side and magnet.
+   It measures the cost in retained rows and nonzeros alongside the
+   number of factors saved. Keep the full Newton and ordinary solves
+   as independent controls for subsequent work.
+
 ### Subsequent nonlinear work
 
-Rebuild changed tangents every Newton step even when geometry is fixed.
-Compare this path with eliminating only linear islands and retaining
-nonlinear steel, changing air and their interfaces in the global solve. Reuse unchanged
-linear blocks in either path. Lagged factors may precondition a solve of
-the current operator. They must never replace its exact action.
+Lagged factors may precondition a solve of the current operator. They
+must never replace its exact action.
 
 Allow a full, compatible converged seed only under the existing warm-start
 rules. Check it against the new equations. On failed warm attempts reset

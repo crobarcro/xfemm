@@ -43,7 +43,9 @@ relaxation and nonlinear residuals through the machine sector.
 state and independent tangent assembly under local saturation.
 [M3](benchmarks/native-symbolic.md) checks symbolic reuse and numerical
 refactorisation through saturation and partition changes.
-J, K, M4–M8, N and O remain open.
+[M4](benchmarks/native-hybrid.md) checks selective linear elimination
+against full condensation and ordinary solves through local saturation.
+J, K, M5–M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -585,10 +587,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M4](#milestone-m--nonlinear-and-hybrid-solves) with small
-   mixed linear and nonlinear regions. Keep nonlinear steel global.
-   Compare with ordinary and [M3](benchmarks/native-symbolic.md) full
-   Newton condensation at light, saturated and asymmetric sector loads.
+1. Start [M5](#milestone-m--nonlinear-and-hybrid-solves) on the small
+   mixed ring. Recover the full seed, reject an incompatible or poor
+   seed, and verify a clean cold retry with unchanged accepted history.
+   Repeat against the [M4 cold controls](benchmarks/native-hybrid.md).
 2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -724,7 +726,7 @@ implementation for tests and revisit the partition or solver.
 - [x] **M3** Reuse symbolic work where the graph permits it. Depends on
   M2 and L7. Count numeric refactorisations under changing permeability
   and invalidate symbolic data on a partition change.
-- [ ] **M4** Condense selected linear regions with other elements left
+- [x] **M4** Condense selected linear regions with other elements left
   global. Depends on M3. Compare with full Newton condensation and the
   ordinary solve for light load, saturation and asymmetric excitation.
 - [ ] **M5** Support checked warm starts. Depends on M4. Recover a full

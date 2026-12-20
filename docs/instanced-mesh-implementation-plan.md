@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M3.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M4.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -626,9 +626,12 @@ triangle at the actual iterate, including the two neighbours of a
 locally saturated tooth.
 [M3](benchmarks/native-symbolic.md) reuses the private pivot order and
 fill pattern across changes of permeability. It rebuilds every numerical
-factor and invalidates all patterns on a partition switch. M4 should use
-these checked solves to assess condensing only selected linear regions
-while retaining nonlinear steel globally. J1 can proceed independently.
+factor and invalidates all patterns on a partition switch.
+[M4](benchmarks/native-hybrid.md) keeps air and steel global and reuses
+exact winding and magnet operators within each cold attempt. The
+larger retained solve costs more iterations. Keep ordinary and full
+condensation controls for M5 warm-start and retry checks. J1 can
+proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

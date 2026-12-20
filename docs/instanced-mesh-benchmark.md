@@ -309,9 +309,11 @@ include commands, measured data, estimates and limitations. The
 update and the final field. The [M2 winding reversal](benchmarks/native-tooth.md)
 compares individual steel triangles under local saturation.
 [M3](benchmarks/native-symbolic.md) repeats the reversal with and without
-symbolic reuse, then changes the partition in the same session. These
-diagnostics include additional full solves, which preclude timing
-comparisons with L9.
+symbolic reuse, then changes the partition in the same session.
+[M4](benchmarks/native-hybrid.md) compares ordinary, fully condensed
+and hybrid Newton solutions under light, saturated and asymmetric
+excitation. These diagnostics include additional full solves, which
+preclude timing comparisons with L9.
 Continue with
 [M7 and N6](instanced-mesh-task-breakdown.md#next-work) as their inputs
 become available. Distorted workloads remain unmeasured. Use the
