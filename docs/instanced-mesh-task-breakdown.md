@@ -600,11 +600,13 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Begin K1 with the circular AGE contract. Preserve the
-   [stationary meshed-air control](benchmarks/static-offset.md) for K2.
-   Use the measured centred torque sensitivity when designing K6.
-2. Begin N1 independently on stationary meshes. Add K for motion and check its invalidations
-   before combining geometry and solver changes. Preserve the ordinary
+1. Begin N1 with a [stationary offset](benchmarks/static-offset.md).
+   Trace the changed air elements into the subdomains before reusing any
+   interior factors. Compare against a complete rebuild.
+2. In N2 use the [K3 sweeps](instanced-mesh-distortion.md#k3-eccentric-positions)
+   and [K6 load controls](benchmarks/eccentric-machine.md). A purely dynamic
+   orbit holds the volume geometry fixed. Static eccentricity changes
+   the collar at most steps. Preserve the ordinary
    cold and warm controls from [M7](benchmarks/native-newton-qualification.md)
    for N4.
 3. Use N6 to decide where to recommend the new paths. K5, M8 and O
@@ -691,7 +693,9 @@ the failed element, seam or clearance check.
   virtual work over refinements, including a zero-offset control.
 
 **Exit check.** K1–K4 and K6 pass the [eccentric-machine checks](circuit-verification.md#eccentric-machine-checks).
-A mapped AGE is outside this exit check.
+The [K6 evidence](benchmarks/eccentric-machine.md) covers ordinary
+full-field solves. K5 remains deferred while the specified operating
+range admits a fixed circular band.
 
 ## Milestone L — Linear subdomain condensation
 

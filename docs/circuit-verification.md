@@ -76,9 +76,17 @@ balanced drive on the whole ring. It compares three phase currents,
 linkages, signed winding integrals, fields, energies, force components
 and torque without sliding elements. It reuses the independent G5.8
 fixture and the applicable limits. The existing jobs above qualify
-concentric machines. Motion, further drives, force convergence and
+concentric machines.
+
+**[K1–K4 and K6 rotating controls](benchmarks/eccentric-machine.md).**
+Run `eccentric_machine` for the compact sweep and rotor-fixed modes.
+With extended tests enabled, `eccentric_machine_loads` checks drives,
+stress and coenergy derivatives on two independently generated meshes.
+`native_machine_eccentric_ring` checks a balanced 12-pole machine against
+the G5.8 drawing with the rotor moved and the gap filled before meshing.
+These are ordinary full-field solves. Qualification of
 [recovered subdomain fields](instanced-mesh-condensation.md) on this
-geometry remain for [K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).
+geometry remains for [N3–N6](instanced-mesh-task-breakdown.md#next-work).
 
 | Check | Reference | Compare |
 | --- | --- | --- |

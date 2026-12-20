@@ -6,7 +6,9 @@ contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
 [task checklist](instanced-mesh-task-breakdown.md#next-work). Stationary
 distortion is implemented through [J7](benchmarks/static-offset.md).
-Eccentric rotation and a production condensed solve remain proposals.
+[Eccentric motion](benchmarks/eccentric-machine.md) uses ordinary planar
+solves with one fixed circular band. Combining motion and condensation
+remains work for Stage 10.
 Solver defaults are unchanged.
 
 ## Purpose
@@ -691,10 +693,14 @@ solves on the full ring. The rotor stays rigid while the middle air
 layer deforms. The comparison uses matching traces and a separate
 Tangle redraw at each position.
 
-K must establish the circular air-gap element (AGE) contract before
-combining that interface with a moving air layer. Keep checking physical
-clearance, mesh quality and the room available to deform the air
-separately. Use full rings wherever distortion breaks sector symmetry.
+[K1–K4](instanced-mesh-distortion.md#k1-circular-interface) check circular
+air-gap element (AGE) traces, retain a stationary band inside deformable
+air, and apply static, dynamic and mixed offsets and rotor-fixed harmonics.
+[K6](benchmarks/eccentric-machine.md) compares pull and torque with
+conforming redraws, stress and fixed-current virtual work. Keep physical
+clearance, mesh quality and room for the band as separate checks. Reject
+an undersized collar. Defer K5 until a required geometry cannot be
+resolved with this layout.
 
 ### Stage 9 subdomain solves
 

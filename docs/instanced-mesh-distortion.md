@@ -4,7 +4,9 @@
 Use [rigid poses](#j1-rigid-motion-about-a-declared-centre) or
 [displacements](#j2-cartesian-displacements) on a reference mesh.
 The full-machine test moves a rigid rotor inside a conforming air mesh.
-An eccentric rotating interface remains outside this contract.
+For rotation use [K1–K4](#k1-circular-interface) and the
+[K6 load checks](benchmarks/eccentric-machine.md). The sliding interface
+itself stays circular and concentric. A mapped interface remains deferred.
 
 ## What changes with the motion
 
@@ -438,7 +440,9 @@ Run `ctest --test-dir build -R 'instanced_mesh_(airgap|sector)|native_age_relati
 
 ## K2 stationary sliding band
 
-Use one periodic 360° coupling. Apply a common world-frame collar to
+Use one periodic 360° coupling. A derived span can round below one turn
+by up to 1e-8° as in the existing ring builder. All seam and pitch checks
+still apply. Apply a common world-frame collar to
 every occurrence of its inner template and leave the stator unchanged.
 The collar must share the declared centre, end at or inside the inner
 AGE radius and hold its outer face fixed. Leave room for node rounding
