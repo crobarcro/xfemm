@@ -96,6 +96,7 @@ struct Options {
     bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
+    bool tooth() const { return newton == "tooth" || newton == "symbolic"; }
 };
 
 struct Report {
@@ -691,7 +692,7 @@ std::shared_ptr<femm::mesh::ElementPartition> machinePartition(
     const auto rotors = model.tiles.at(0).repeat.count;
     const bool ring = rotors == 6;
     if ((!ring && rotors != 1) || view->instanceCount() != 7 * rotors ||
-        model.circuitProps.size() != (ring || options.newton == "tooth" ? 4u : 3u) || (ring && !view->periodicConstraints().empty()))
+        model.circuitProps.size() != (ring || options.tooth() ? 4u : 3u) || (ring && !view->periodicConstraints().empty()))
         throw std::runtime_error("reuse sweep requires the radial machine sector or ring");
     std::vector<std::size_t> owners;
     for (std::size_t i = 0; i < view->instanceCount(); ++i)
@@ -759,6 +760,14 @@ struct ToothSurvey {
     {
         const auto label = bases.at(view.elementInstance(e)) + view.elementRegionAttribute(e) - 1;
         return prepared.materials.at(prepared.labels.at(label).BlockType);
+    }
+
+    void reset()
+    {
+        std::fill(visits.begin(), visits.end(), 0);
+        iteration = 0;
+        matrixError = loadError = muError = 0.;
+        teeth = {};
     }
 
     void observe(const femm::NativeTangentSample &s)
@@ -849,9 +858,16 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
 {
     const auto view = session.logicalView();
     const auto plan = machinePartition(session, model, options);
-    const bool tooth = options.newton == "tooth";
-    if (!tooth)
+    const bool tooth = options.tooth();
+    const bool symbolic = options.newton == "symbolic";
+    std::shared_ptr<ToothSurvey> survey;
+    if (tooth) {
+        survey = std::make_shared<ToothSurvey>(session);
+        backend.setNativeNewtonPartition(plan, true,
+            [survey](const femm::NativeTangentSample &s) { survey->observe(s); }, symbolic);
+    } else {
         backend.setNativeNewtonPartition(plan, true);
+    }
     const auto gap = airGapBoundaryName(model);
     const auto loads = machineSteps(options, false);
     std::vector<Step> steps{loads.at(2)};
@@ -878,12 +894,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 path->setCircuitCurrent(femm::CircuitId{3}, CComplex(steps[i].slot));
         }
         const auto reference = control.solve();
-        std::shared_ptr<ToothSurvey> survey;
-        if (tooth) {
-            survey = std::make_shared<ToothSurvey>(session);
-            backend.setNativeNewtonPartition(plan, true,
-                [survey](const femm::NativeTangentSample &s) { survey->observe(s); });
-        }
+        if (survey)
+            survey->reset();
         const auto candidate = session.solve();
         const auto field = xfemm_test::compareNodalSolutions(reference, candidate);
         if (!field.passed)
@@ -906,8 +918,19 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 !(r->finalNonlinearResidual >= 0. && r->finalNonlinearResidual <= model.precision))
                 throw std::runtime_error("Newton full residual check failed");
         const std::size_t domains = options.reusePartition == "tiles" ? 7 : 3;
-        std::size_t iteration = 0;
+        std::size_t iteration = 0, hits = 0;
         for (const auto &s : report.newtonSteps) {
+            if (s.symbolicBuilds + s.symbolicHits != domains ||
+                ((!symbolic || (i == 0 && iteration == 0)) && s.symbolicHits) ||
+                symbolic != (s.symbolicBytes != 0))
+                throw std::runtime_error("incorrect symbolic reuse after plan installation");
+            hits += s.symbolicHits;
+            if (tooth)
+                std::cout << std::setprecision(17) << "symbolic_step plan=" << options.reusePartition
+                          << " point=" << i << " iteration=" << iteration
+                          << " builds=" << s.symbolicBuilds << " hits=" << s.symbolicHits
+                          << " numeric=" << s.factorBuilds << " bytes=" << s.symbolicBytes
+                          << " factor_s=" << s.factorSeconds << '\n';
             if (s.factorBuilds != domains || s.equationError < 0. || s.updateError < 0.)
                 throw std::runtime_error("Newton step was not independently checked");
             std::cout << std::setprecision(17) << "newton_step plan=" << options.reusePartition
@@ -918,6 +941,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                       << " interior=" << s.interiorResidual << " equation_error=" << s.equationError
                       << " update_error=" << s.updateError << '\n';
         }
+        if (symbolic && !hits)
+            throw std::runtime_error("no symbolic hits on repeated steel tangents");
         if (survey)
             survey->finish(report.assemblies, options.reusePartition, steps[i].slot);
         std::cout << "newton_check plan=" << options.reusePartition << " point=" << i
@@ -1212,7 +1237,7 @@ Report runTiled(const Options &options, const std::string &method)
     // M2 test winding: the +200 turn side of slot 1 and the -200
     // turn side of slot 2 surround the tooth centred on the 20 degree
     // seam. The three original phases are unenergised.
-    if (options.newton == "tooth") {
+    if (options.tooth()) {
         auto coil = std::make_unique<femm::CMCircuit>();
         coil->CircName = "test_tooth";
         coil->CircType = 1;
@@ -1302,6 +1327,13 @@ Report runTiled(const Options &options, const std::string &method)
 
     if (!options.newton.empty()) {
         verifyNewton(session, *solver, model, options);
+        if (options.newton == "symbolic") {
+            // Keep the backend, mesh and ordering. Even the unchanged
+            // rotor domain must start afresh on the new partition.
+            auto other = options;
+            other.reusePartition = options.reusePartition == "tiles" ? "triples" : "tiles";
+            verifyNewton(session, *solver, model, other);
+        }
         return report;
     }
     if (!options.qualification.empty()) {
@@ -1412,7 +1444,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--verify-newton tiles|triples loaded|series|tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1440,7 +1472,7 @@ int main(int argc, char **argv)
             options.reusePartition = next("--verify-newton");
             options.newton = next("--verify-newton");
             if ((options.reusePartition != "tiles" && options.reusePartition != "triples") ||
-                (options.newton != "loaded" && options.newton != "series" && options.newton != "tooth"))
+                (options.newton != "loaded" && options.newton != "series" && !options.tooth()))
                 return 2;
         }
         else if (argument == "--qualify") {

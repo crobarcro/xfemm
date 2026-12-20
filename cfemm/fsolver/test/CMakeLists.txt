@@ -491,6 +491,21 @@ set_tests_properties(instanced_newton_tooth PROPERTIES
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
 
+# M3 changes partition in the same session, keeping the rotor domain
+# unchanged. Check the reverse order to the published measurements.
+if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
+    add_test(NAME instanced_newton_symbolic
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --verify-newton triples symbolic)
+    set_tests_properties(instanced_newton_symbolic PROPERTIES
+        LABELS "magnetics;solver;instanced;native;AGE;machine;M3;extended-machine"
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+endif()
+
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}"
