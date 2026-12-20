@@ -4,7 +4,8 @@ on:
   push:
     branches: [ "master" ]
   pull_request:
-    branches: [ "master" ]
+    # Exercise the compact checks, including MATLAB, on the stacked N6 PR.
+    branches: [ "master", "dev/n5-session-options" ]
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
