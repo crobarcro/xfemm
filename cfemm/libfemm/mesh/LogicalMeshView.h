@@ -19,6 +19,7 @@ namespace mesh {
  * Dense coordinate arrays belong to the requesting consumer. */
 class CoordinateSnapshot {
 public:
+    const DisplacementQuality &quality() const { return m_quality; }
     std::size_t nodeCount() const { return m_nodeCount; }
     void nodeCoordinates(MeshIndex node, double &x, double &y) const;
     /** Fill canonical first-encounter coordinates of all welded global nodes. */
@@ -38,6 +39,8 @@ private:
     void evaluate(std::size_t instance, MeshIndex local, double &x, double &y) const;
     void expand(MaterializationResult &) const;
     std::vector<MeshTemplate> m_templates;
+    bool checkDistortion(const InstancedMesh &, std::vector<MaterializationDiagnostic> &);
+    DisplacementQuality m_quality;
     Displacements m_displacements;
     std::vector<MeshInstance> m_instances;
     std::size_t m_nodeCount = 0;

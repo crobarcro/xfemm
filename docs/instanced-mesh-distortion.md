@@ -371,3 +371,30 @@ session.setDisplacements({{0, field}, {1, field}});
 The collar is exclusive of other fields on the same occurrence. The
 80-node test checks both solid layers, both traces and the mid-gap
 interpolation on four welded tiles with different inner and outer shifts.
+
+### J5 acceptance for displaced snapshots
+
+Set `InstancedMesh::displacementLimits` before installation. The default
+minimum signed area relative to the local triangle is $10^{-6}$ and
+minimum angle is 0.0001°. These are degeneracy guards. Set stricter
+limits for a particular fixture. The circular collar clearance must
+strictly exceed `minimumClearanceMetres` (default zero). It is the
+difference in radii less the norm of the relative trace translation.
+This analytic clearance applies to the declared circles only.
+
+The snapshot checks finite coordinates and every transitive weld
+against the chosen representative, then checks signed areas after
+reflection, area ratios and angles. A sweep over triangle bounding
+boxes tests candidate intersections on the discrete mesh, including
+within a tile. Contact requires shared node IDs. The check uses
+floating-point predicates and the actual straight edges. It cannot
+certify the distance between arbitrary curved surfaces. Displacement
+of a periodic sector or AGE mesh is conservatively unsupported until
+symmetry and interface compatibility can be established.
+
+Read `session.diagnostics().quality` for minima and logical element
+indices, minimum collar clearance and maximum fraction of gap used.
+Temporary validation arrays scale with expanded nodes and elements and
+are released before solving. The sort and sweep can become quadratic
+for widely overlapping boxes. Rejected updates report a reason and
+leave the committed report, solver result and trial intact.

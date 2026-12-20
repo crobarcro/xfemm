@@ -304,6 +304,8 @@ static std::shared_ptr<const mesh::LogicalMeshView> checkedPlacement(const mesh:
     if (!view->valid())
         throw std::runtime_error("invalid instance placement: " +
                                  (errors.empty() ? std::string("invalid mesh") : errors.front().message));
+    if (!mesh.displacements.empty())
+        return view; // The shared snapshot already checked the entire displaced geometry.
     // A finite transform can still overflow or collapse a triangle, including
     // at the canonical coordinate of a weld. Match the materializer's test.
     for (std::size_t i = 0; i < view->elementCount(); ++i) {
@@ -334,6 +336,7 @@ std::shared_ptr<const mesh::LogicalMeshView> AnalysisSession::validatePlacement(
 
 void AnalysisSession::meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated)
 {
+    m_diagnostics.quality = validated ? validated->coordinates().quality() : mesh::DisplacementQuality{};
     m_pendingTransforms.clear();
     m_backend->setGeometryPending(false);
     m_logicalView.reset();

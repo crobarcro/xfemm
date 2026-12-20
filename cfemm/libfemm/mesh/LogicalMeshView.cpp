@@ -59,7 +59,7 @@ bool CoordinateSnapshot::build(const InstancedMesh &instanced,
     }
     m_instanceNodeBase[instanceCount] = nextNode;
     m_nodeCount = nextNode;
-    return true;
+    return m_displacements.empty() || checkDistortion(instanced, diagnostics);
 }
 
 MeshIndex CoordinateSnapshot::nodeFor(std::size_t instance, MeshIndex localNode) const

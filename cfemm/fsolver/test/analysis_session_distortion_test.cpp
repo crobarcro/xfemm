@@ -238,6 +238,78 @@ void airLayer()
     reject([&] { session.setDisplacements(all(field)); }, "invalid displacement");
     assert(session.logicalView() == after);
 }
+
+void invalidGeometry()
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(problem()), backend);
+    session.setNativeInstanced(true);
+    auto m = squares();
+    m.displacementLimits.minimumAngleDegrees = 5.;
+    m.displacementLimits.minimumAreaRatio = .05;
+    session.setInstancedMesh(m);
+    Displacement2D f;
+    f.dx[1] = .1;
+    session.setDisplacements(all(f));
+    const auto trial = session.solve();
+    const auto view = session.logicalView();
+    const auto report = session.diagnostics().quality;
+    assert(std::abs(report.minimumAreaRatio - 1.1) < 1.e-12);
+    assert(std::abs(report.minimumArea - .55) < 1.e-12);
+    assert(report.minimumAngleDegrees > 40. && report.minimumAngleDegrees < 45.);
+    f.dx[1] = -2.;
+    reject([&] { session.setDisplacements(all(f)); }, "signed area at element");
+    f.dx[1] = -.96;
+    reject([&] { session.setDisplacements(all(f)); }, "area ratio");
+    f.dx[1] = -.94;
+    reject([&] { session.setDisplacements(all(f)); }, "minimum angle");
+    f.dx[1] = std::numeric_limits<double>::quiet_NaN();
+    reject([&] { session.setDisplacements(all(f)); }, "invalid displacement");
+    f.dx[1] = f.dx[0] = std::numeric_limits<double>::max();
+    reject([&] { session.setDisplacements(all(f)); }, "nonfinite displaced node");
+    assert(session.logicalView() == view && backend->hasNativeSessionResult());
+    assert(session.diagnostics().quality.minimumArea == report.minimumArea);
+    assert(session.acceptSolution(trial));
+
+    // Disconnected triangles can collide while all signed areas stay positive.
+    m.instances.resize(2);
+    m.instances[0].seamConnections.clear();
+    m.instances[1].seamConnections.clear();
+    m.instances[1].transform = {0., 2., 0.};
+    session.setInstancedMesh(m);
+    f = {};
+    f.dx[0] = -1.5;
+    f.dy[0] = .3;
+    reject([&] { session.setDisplacements({{1, f}}); }, "overlap between elements");
+    f.dx[0] = -1.;
+    f.dy[0] = 0.;
+    reject([&] { session.setDisplacements({{1, f}}); }, "overlap between elements");
+    m.displacements = {{1, f}};
+    assert(!m.materialize().succeeded());
+
+    auto sector = ring();
+    sector.instances.resize(2);
+    sector.instances.back().seamConnections.clear();
+    sector.periodicClosures.push_back({0, 0, 1, 1});
+    for (const auto sign : {SolverMesh::Periodicity::Periodic, SolverMesh::Periodicity::Antiperiodic}) {
+        sector.periodicClosures[0].periodicity = sign;
+        session.setInstancedMesh(sector);
+        reject([&] { session.setDisplacements({{0, f}, {1, f}}); }, "sector cut");
+    }
+    auto air = ring();
+    air.displacementLimits.minimumClearanceMetres = .2;
+    session.setInstancedMesh(air);
+    f = {};
+    f.collar = Displacement2D::Collar{2., 3., .3, .4};
+    session.setDisplacements(all(f));
+    assert(*session.diagnostics().quality.minimumClearanceMetres == .5);
+    assert(session.diagnostics().quality.maximumOffsetFraction == .5);
+    for (double shift : {.81, 1., 1.1}) {
+        f.collar->innerX = shift;
+        f.collar->innerY = 0.;
+        reject([&] { session.setDisplacements(all(f)); }, "clearance");
+    }
+}
 } // namespace
 
 int main()
@@ -246,6 +318,7 @@ int main()
         cartesian();
         shapeModes();
         airLayer();
+        invalidGeometry();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

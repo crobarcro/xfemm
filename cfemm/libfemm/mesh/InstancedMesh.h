@@ -75,6 +75,20 @@ struct Displacement2D {
 
 using Displacements = std::map<std::size_t, Displacement2D>;
 
+/** Installation-specific limits for displaced candidates only. */
+struct DisplacementLimits {
+    double minimumAreaRatio = 1.e-6;
+    double minimumAngleDegrees = 1.e-4;
+    double minimumClearanceMetres = 0.;
+};
+
+struct DisplacementQuality {
+    double minimumArea = 0., minimumAreaRatio = 0., minimumAngleDegrees = 0.;
+    std::size_t smallest = 0, mostCompressed = 0, sharpest = 0;
+    double maximumOffsetFraction = 0.;
+    std::optional<double> minimumClearanceMetres;
+};
+
 /** One path for seam checks, compressed geometry, expansion and labels. */
 void placedPoint(const RigidTransform2D &transform, const Displacements &fields,
                  std::size_t instance, double x, double y, double &outX, double &outY);
@@ -209,7 +223,8 @@ enum class MaterializationDiagnosticCategory {
     InvalidPeriodicClosure,
     IndexOverflow,
     PointMarkerConflict,
-    InvalidDisplacement
+    InvalidDisplacement,
+    InvalidGeometry
 };
 
 /** One deterministic, machine-readable reason a materialisation was rejected. */
@@ -283,6 +298,7 @@ struct InstancedMesh {
      */
     std::vector<std::vector<CMBlockLabel>> templateLabels;
 
+    DisplacementLimits displacementLimits;
     Displacements displacements; ///< Sparse absolute fields by occurrence.
 
     /** Validate template-local topology, transforms, seams, and connections. */

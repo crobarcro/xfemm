@@ -206,6 +206,7 @@ struct AnalysisDiagnostics {
     enum class Path { None, Conventional, Materialized, Native };
     enum class Placement { None, Unchanged, Committed, Rejected };
     Placement placement = Placement::None;
+    mesh::DisplacementQuality quality; ///< Last committed displacement, empty for rigid geometry.
     double validationSeconds = 0.;
     std::size_t storedBytes = 0;
     std::size_t expandedBytes = 0;

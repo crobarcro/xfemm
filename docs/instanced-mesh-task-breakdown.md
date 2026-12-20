@@ -652,7 +652,7 @@ fields or cache hits.
 - [x] **J4** Deform a triangulated air layer between prescribed boundaries.
   Depends on J2. Verify both boundary traces, unchanged solid geometry for
   a rigid move and agreement across tile seams.
-- [ ] **J5** Validate geometry and symmetry before publishing. Depends on
+- [x] **J5** Validate geometry and symmetry before publishing. Depends on
   J3 and J4. Reject nonfinite values, inverted or poor elements, overlaps,
   closed gaps, inconsistent seams and incompatible sector cuts.
 - [ ] **J6** Resolve material axes, magnetisation expressions and source
