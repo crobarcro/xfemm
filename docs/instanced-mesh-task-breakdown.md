@@ -600,15 +600,13 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start N5 with a small, explicit table of supported combinations.
-   Use [N3](benchmarks/linear-motion.md) and
-   [N4](benchmarks/nonlinear-motion.md) to distinguish linear recovery,
-   exact Newton updates, hybrid elimination and lagged PCG. Keep ordinary
-   native controls and opt-in research methods.
-2. Exercise one motion sequence through C++, Python, MATLAB and Octave.
-   Match the displacement frames, seed decisions, load signs and rejected
-   edits. Round-trip existing generator output before extending tiled JSON.
-   Keep the independent compact redraw and the extended ring separate.
+1. Start N6 with the [N5 support matrix](native-session-options.md).
+   Distinguish the compact cross-language checks from the full ring.
+   Confirm the MATLAB run independently of Octave.
+2. Repeat the [N4 ring](benchmarks/nonlinear-motion.md) with isolated
+   timing and equal preparation costs. Compare packed exact Newton to
+   ordinary packed and PETSc warm controls over distinct poses. Track
+   rejected edits and unchanged repeats separately.
 3. Use N6 to decide where to recommend the new paths. K5, M8 and O
    remain optional. Defer M8 until a specific workload justifies
    additional local nonlinear iterations.
@@ -783,10 +781,12 @@ ordinary solver wins. Keep approximate solves out of the exact path.
   Include asymmetric loading, ovality, saturation, force components,
   linkage, warm starts, rejected moves and a fresh-session control.
   [Compact physical checks and full-machine stress test](benchmarks/nonlinear-motion.md).
-- [ ] **N5** Expose supported combinations in C++, Python, MATLAB and
+- [x] **N5** Expose supported combinations in C++, Python, MATLAB and
   Octave. Depends on N4. Version any tiled JSON extension, exercise the
   mfemm/RNFoundry generator, round-trip old inputs unchanged and reject
   unsupported options. Document units, frames, defaults and diagnostics.
+  [Session-only options and validation](native-session-options.md).
+  No schema change. MATLAB runtime confirmation remains outstanding.
 - [ ] **N6** Publish the support matrix, CI split and cost comparisons.
   Depends on N5. Run small PR checks and separately bounded full-ring
   jobs. Archive errors, resource use, input recipes and failed cases.

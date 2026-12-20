@@ -739,6 +739,13 @@ force, torque, linkage and coenergy. The 12-pole nonlinear case uses
 one owner per tile and exceeds the steel table, so it checks numerical
 consistency only. Preserve these limits in the N5 support matrix.
 
+[N5](native-session-options.md) exposes an opt-in method and partition
+selector plus absolute eccentric positions through the C++ session,
+Python and the MATLAB/Octave MEX gateway. The named rotor air material
+selects sliding-collar ownership. No new file options or defaults are
+introduced. Verify MATLAB separately and keep the isolated N6 timing
+decision independent of interface correctness.
+
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare
 physical observables with a separately drawn full annulus. Finally compare
