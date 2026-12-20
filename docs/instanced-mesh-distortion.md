@@ -398,3 +398,9 @@ Temporary validation arrays scale with expanded nodes and elements and
 are released before solving. The sort and sweep can become quadratic
 for widely overlapping boxes. Rejected updates report a reason and
 leave the committed report, solver result and trial intact.
+
+### J6 physics
+
+See [displaced frames and winding area](instanced-material-frames.md#j6-displaced-frames-and-winding-area)
+for the opt-in polar frame, moving expression origin and explicit
+series conductor controls.

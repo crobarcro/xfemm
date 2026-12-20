@@ -68,6 +68,10 @@ struct Displacement2D {
     };
     std::optional<Collar> collar;
 
+    /** Opt in to the proper polar rotation of a uniform affine map.
+     * The default keeps material axes tied to rigid placement only. */
+    bool followAffineRotation = false;
+    double materialRotation(const RigidTransform2D &) const;
     bool valid() const;
     bool operator==(const Displacement2D &other) const;
     void apply(double &x, double &y) const;

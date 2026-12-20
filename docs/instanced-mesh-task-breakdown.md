@@ -655,7 +655,7 @@ fields or cache hits.
 - [x] **J5** Validate geometry and symmetry before publishing. Depends on
   J3 and J4. Reject nonfinite values, inverted or poor elements, overlaps,
   closed gaps, inconsistent seams and incompatible sector cuts.
-- [ ] **J6** Resolve material axes, magnetisation expressions and source
+- [x] **J6** Resolve material axes, magnetisation expressions and source
   normalisation. Depends on J5. Test a translated radial magnet, an
   anisotropic tile and unequal conductor areas against explicit references.
 - [ ] **J7** Solve a full-ring static offset with meshed air and no AGE.

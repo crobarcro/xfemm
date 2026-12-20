@@ -629,9 +629,21 @@ bool Displacement2D::Collar::operator==(const Collar &other) const
            innerX == other.innerX && innerY == other.innerY && outerX == other.outerX && outerY == other.outerY;
 }
 
+double Displacement2D::materialRotation(const RigidTransform2D &placement) const
+{
+    if (!followAffineRotation)
+        return 0.;
+    // For F = I + grad(u), angle(polar(F)) = atan2(F21-F12, F11+F22).
+    const double angle = std::atan2(dy[1]-dx[2], 2.+dx[1]+dy[2]) * 180. / Pi;
+    return frame == Frame::Template && placement.reflectY ? -angle : angle;
+}
+
 bool Displacement2D::valid() const
 {
     const auto finite = [](double a) { return std::isfinite(a); };
+    if (followAffineRotation && (collar || harmonic || dx[3] || dy[3] ||
+        !((1.+dx[1])*(1.+dy[2]) - dx[2]*dy[1] > 0.)))
+        return false;
     if (collar) {
         const auto &a = *collar;
         const std::array<double, 4> zero{};
@@ -653,7 +665,8 @@ bool Displacement2D::valid() const
 
 bool Displacement2D::operator==(const Displacement2D &other) const
 {
-    return frame == other.frame && originX == other.originX && originY == other.originY &&
+    return followAffineRotation == other.followAffineRotation &&
+           frame == other.frame && originX == other.originX && originY == other.originY &&
            dx == other.dx && dy == other.dy && harmonic == other.harmonic && collar == other.collar;
 }
 
@@ -1150,6 +1163,10 @@ MeshIdentities meshIdentities(const InstancedMesh &mesh,
     // The field changes geometry only. Preserve historical keys when absent.
     for (const auto &entry : mesh.displacements) {
         const auto &field = entry.second;
+        if (field.followAffineRotation) {
+            orientation.addSize(entry.first);
+            orientation.addDouble(field.materialRotation(mesh.instances.at(entry.first).transform));
+        }
         geometry.addSize(entry.first);
         geometry.addByte(static_cast<unsigned char>(field.frame));
         geometry.addDouble(field.originX);

@@ -815,13 +815,17 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
         const auto &instance = m_instanced->instances[i];
         std::vector<CMBlockLabel> templateLabels;
         std::vector<std::size_t> sourceIndices;
+        auto axes = instance.transform;
+        const auto field = m_instanced->displacements.find(i);
+        if (field != m_instanced->displacements.end())
+            axes.rotationDegrees += field->second.materialRotation(instance.transform);
         templateLabelsFor(instance.templateIndex, templateLabels, sourceIndices);
         for (std::size_t j = 0; j < templateLabels.size(); ++j) {
             CMBlockLabel label = templateLabels[j];
             const auto &material = candidate.materials.at(label.BlockType);
             if (material.mu_x != material.mu_y || material.LamType == 1 || material.LamType == 2) {
                 const auto &problem = m_model.problem();
-                const auto angle = instance.transform.rotationDegrees;
+                const auto angle = axes.rotationDegrees;
                 if (!material.BHpoints && material.LamType <= 2 && m_parameters.frequency == 0. &&
                     problem.problemType == PLANAR && problem.previousSolutionFile.empty()) {
                     label.tensor = rotatePermeability(material, angle);
@@ -832,17 +836,29 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
                         "instanced tensor rotation requires linear planar magnetostatics");
                 }
             }
-            // A rigid transform rotates directional quantities; a positional
-            // MagDirFctn already accounts for the transform.
             if (label.MagDirFctn.empty())
-                label.MagDir = instance.transform.magneticAngle(label.MagDir);
+                label.MagDir = axes.magneticAngle(label.MagDir);
+            // Expression axes stay parallel to world axes. An explicit
+            // template point travels with the magnet, including its offset.
+            if (label.magnetisationOriginMetres) {
+                const auto origin = *label.magnetisationOriginMetres;
+                double x, y;
+                mesh::placedPoint(instance.transform, m_instanced->displacements, i,
+                                  origin.re, origin.im, x, y);
+                if (!std::isfinite(x) || !std::isfinite(y) || label.MagDirFctn.empty() ||
+                    m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
+                    throw std::invalid_argument("moving magnet origin requires a finite planar static expression");
+                label.magnetisationOriginMetres = CComplex(x, y);
+            }
             // Move the label with its instance so region selection by
             // coordinates matches the materialised mesh.
             double labelX = 0.0;
             double labelY = 0.0;
-            mesh::placedPoint(instance.transform, m_instanced->displacements, i, label.x, label.y, labelX, labelY);
-            label.x = labelX;
-            label.y = labelY;
+            const double unit = LengthConvMeters[m_model.problem().LengthUnits];
+            mesh::placedPoint(instance.transform, m_instanced->displacements, i,
+                              label.x * unit, label.y * unit, labelX, labelY);
+            label.x = labelX / unit;
+            label.y = labelY / unit;
             for (const auto &override : instance.regionOverrides) {
                 if (override.sourceBlockLabel != sourceIndices[j])
                     continue;
@@ -1084,7 +1100,10 @@ void AnalysisSession::prepareIdentities(PreparedAnalysis &candidate,
     auto &state = candidate.identities;
     const bool moved = state.geometry != keys.geometry;
     const bool interfaceChanged = state.interfaceData != keys.interfaceData;
-    if (state.orientation != keys.orientation || has(edits, Dirty::PreparedMaterials | Dirty::MaterialFrames))
+    const bool movedOrigin = moved && std::any_of(candidate.labels.begin(), candidate.labels.end(),
+        [](const CMBlockLabel &label) { return label.magnetisationOriginMetres.has_value(); });
+    if (movedOrigin || state.orientation != keys.orientation ||
+        has(edits, Dirty::PreparedMaterials | Dirty::MaterialFrames))
         ++state.frames;
     if (interfaceChanged || has(edits, Dirty::AirGapCoupling))
         ++state.coupling;

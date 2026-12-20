@@ -637,6 +637,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             for (int j = 0; j < 3; ++j)
                 centroid += CComplex(elementX[e][j], elementY[e][j]);
             centroid = centroid / units[LengthUnits] / 3.;
+            centroid = labellist[label].expressionPoint(centroid, femm::LengthConvMeters[LengthUnits]);
             char magbuff[4096];
             SNPRINTF(magbuff, sizeof magbuff,
                      "x=%.17g\ny=%.17g\nr=x\nz=y\ntheta=%.17g\nR=%.17g\nreturn %s",

@@ -4,6 +4,7 @@
 #endif
 #include "NativeCircuitEnergyEquivalence.h"
 #include "CPointProp.h"
+#include "fpproc.h"
 
 #include <cassert>
 #include <cmath>
@@ -310,6 +311,168 @@ void invalidGeometry()
         reject([&] { session.setDisplacements(all(f)); }, "clearance");
     }
 }
+
+InstancedMesh patch()
+{
+    auto m = squares();
+    m.instances.resize(1);
+    m.instances[0].seamConnections.clear();
+    return m;
+}
+
+void radialMagnet(bool native)
+{
+    const auto model = [] {
+        auto p = problem();
+        p->LengthUnits = LengthMillimeters;
+        static_cast<CMMaterialProp &>(*p->blockproplist[0]).H_c = 500.;
+        auto &label = static_cast<CMBlockLabel &>(*p->labellist[0]);
+        label.InCircuit = -1;
+        label.x = 500.;
+        label.y = 500.;
+        label.MagDirFctn = "theta";
+        label.magnetisationOriginMetres = CComplex(.25, .25);
+        return p;
+    };
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    backend->setNativeVolumeBatching(true);
+    AnalysisSession session(ModelDefinition(model()), backend);
+    session.setNativeInstanced(native);
+    session.setInstancedMesh(patch());
+    const auto initial = session.solve();
+    const auto frames = session.prepared().identities.frames;
+    Displacement2D d;
+    d.dx[0] = 2.;
+    d.dy[0] = -1.;
+    session.setDisplacements({{0, d}});
+    const auto moved = session.solve();
+    assert(session.prepared().identities.frames != frames);
+    const auto &label = session.prepared().labels.front();
+    assert(label.x == 2500. && label.y == -500.);
+    assert(label.magnetisationOriginMetres->re == 2.25 && label.magnetisationOriginMetres->im == -.75);
+
+    // Independent explicit geometry and a constant direction per triangle.
+    // The two original centroid offsets from (.25,.25) are (5,1)/12 and (1,5)/12.
+    const double a = std::atan2(1., 5.) * 180. / std::acos(-1.);
+    auto flat = patch();
+    for (auto &node : flat.templates[0].localMesh.nodes) {
+        node.x += 2.;
+        node.y -= 1.;
+    }
+    flat.templates[0].localMesh.elements[1].regionAttribute = 2;
+    auto prototype = label;
+    prototype.MagDirFctn.clear();
+    prototype.magnetisationOriginMetres.reset();
+    flat.templateLabels = {{prototype, prototype}};
+    flat.templateLabels[0][0].MagDir = a;
+    flat.templateLabels[0][1].MagDir = 90.-a;
+    AnalysisSession control(ModelDefinition(model()), std::make_shared<FSolverAnalysisBackend>());
+    control.setInstancedMesh(flat);
+    assert(xfemm_test::compareNodalSolutions(control.solve(), moved).passed);
+    assert(initial.real->nodal.magneticVectorPotential.size() == 4);
+    FPProc post;
+    assert(native ? post.OpenNativeDocument(session.model().problem(), *backend) :
+           post.OpenDocument(session.model().problem(), backend->solvedSolver(), backend->solvedSystem()));
+    assert(post.meshelem.size() == 2);
+    for (const auto &el : post.meshelem)
+        assert(std::abs(el.magdir - (el.ctr.re > 2500. ? a : 90.-a)) < 1.e-10);
+    if (!native)
+        reject([&] { backend->writeSolution("moving.ans"); }, "moving magnetisation origin");
+}
+
+void affineAxes(bool native)
+{
+    const auto model = [] {
+        auto p = problem();
+        auto &mat = static_cast<CMMaterialProp &>(*p->blockproplist[0]);
+        mat.mu_x = 5.;
+        mat.mu_y = 2.;
+        mat.H_c = 100.;
+        return p;
+    };
+    auto solver = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(model()), solver);
+    session.setNativeInstanced(native);
+    session.setInstancedMesh(patch());
+    session.synchronize();
+    const auto original = session.prepared().identities;
+    // F = rotation(c=.8,s=.6) times diag(1.25,.75).
+    Displacement2D affine;
+    affine.dx[2] = -.45;
+    affine.dy[1] = .75;
+    affine.dy[2] = -.4;
+    affine.followAffineRotation = true;
+    session.setDisplacements({{0, affine}});
+    const auto trial = session.solve();
+    const auto &label = session.prepared().labels.at(0);
+    assert(session.prepared().identities.frames != original.frames);
+    assert(label.tensor.active && std::abs(label.tensor.xy - 1.44) < 1.e-12);
+    assert(std::abs(label.MagDir - 36.86989764584402) < 1.e-12);
+
+    auto explicitMesh = patch();
+    for (auto &p : explicitMesh.templates[0].localMesh.nodes) {
+        p.x *= 1.25;
+        p.y *= .75;
+    }
+    explicitMesh.instances[0].transform.rotationDegrees = 36.86989764584402;
+    AnalysisSession control(ModelDefinition(model()), std::make_shared<FSolverAnalysisBackend>());
+    control.setInstancedMesh(explicitMesh);
+    assert(xfemm_test::compareNodalSolutions(control.solve(), trial).passed);
+    affine.dy[3] = .1;
+    reject([&] { session.setDisplacements({{0, affine}}); }, "invalid displacement");
+}
+
+void conductors()
+{
+    auto m = patch();
+    m.instances.emplace_back();
+    m.instances.back().transform.translationXMetres = 3.;
+    InstanceRegionOverride reverse;
+    reverse.currentScale = -1.;
+    m.instances.back().regionOverrides.push_back(reverse);
+    auto a = std::make_shared<FSolverAnalysisBackend>();
+    auto b = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession reference(ModelDefinition(problem()), a), native(ModelDefinition(problem()), b);
+    reference.setInstancedMesh(m);
+    native.setInstancedMesh(m);
+    native.setNativeInstanced(true);
+    b->setNativeStiffnessCache(true);
+    b->setNativeVolumeBatching(true);
+    for (double width : {1., 1.5, .75}) {
+        Displacement2D d;
+        d.frame = Displacement2D::Frame::Template;
+        d.dx[1] = width-1.;
+        native.setDisplacements({{1, d}});
+        // A second explicit template for the differently sized conductor.
+        auto flat = m;
+        flat.templates.push_back(m.templates.front());
+        flat.instances.back().templateIndex = 1;
+        for (auto &node : flat.templates.back().localMesh.nodes)
+            node.x *= width;
+        reference.setInstancedMesh(flat);
+        const auto check = xfemm_test::compareCircuitEnergySessions(reference, *a, native, *b);
+        if (!check.passed)
+            throw std::runtime_error(check.message);
+        for (const auto &solver : {a, b}) {
+            const auto &s = solver->solvedSolver();
+            const auto density = [&](int i) {
+                return s.circproplist.at(s.labellist.at(i).InCircuit).J.re * 1.e6;
+            };
+            assert(std::abs(density(0)-20.) < 1.e-10);
+            assert(std::abs(density(1)*width+20.) < 1.e-10);
+        }
+    }
+    assert(b->nativeOrderingBuildCount() == 1);
+}
+
+void physics()
+{
+    for (bool native : {false, true}) {
+        radialMagnet(native);
+        affineAxes(native);
+    }
+    conductors();
+}
 } // namespace
 
 int main()
@@ -319,6 +482,7 @@ int main()
         shapeModes();
         airLayer();
         invalidGeometry();
+        physics();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;
