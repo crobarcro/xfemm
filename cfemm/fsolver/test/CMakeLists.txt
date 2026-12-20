@@ -504,6 +504,19 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
         FAIL_REGULAR_EXPRESSION "benchmark failed"
         PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+
+    # M4 checks both recovered paths against an independent cold solution
+    # and each other at light, saturated and asymmetric drives.
+    add_test(NAME instanced_newton_hybrid
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --verify-newton tiles hybrid)
+    set_tests_properties(instanced_newton_hybrid PROPERTIES
+        LABELS "magnetics;solver;instanced;native;AGE;machine;M4;extended-machine"
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=2 nodes=40329 retained=")
 endif()
 
 add_test(NAME instanced_linear_capture
