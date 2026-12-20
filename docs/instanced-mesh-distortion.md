@@ -351,3 +351,23 @@ the contribution at the origin is zero. Both amplitudes are in metres.
 Use the world frame for a continuous oval across tiles. The regression
 checks axis extrema and diagonal zeros for a two-lobed oval, then a
 phase-shifted quadratic envelope with both components nonzero.
+
+## J4 conforming air layer
+
+Use a circular collar on an already triangulated mesh without an AGE.
+The two radii bound the moving air in the reference mesh. Specify both
+trace translations in world metres. The evaluator interpolates them
+linearly with radius and extends each rigid translation through the
+adjoining solid. This gives a matching trace at both ends without
+separate edits. Use the same law on each affected occurrence. A fixed
+outer body may be omitted if its trace translation is zero.
+
+```cpp
+femm::mesh::Displacement2D field;
+field.collar = femm::mesh::Displacement2D::Collar{0.05, 0.052, 0.0001, 0.};
+session.setDisplacements({{0, field}, {1, field}});
+```
+
+The collar is exclusive of other fields on the same occurrence. The
+80-node test checks both solid layers, both traces and the mid-gap
+interpolation on four welded tiles with different inner and outer shifts.

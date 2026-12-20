@@ -623,9 +623,23 @@ bool Displacement2D::Harmonic::operator==(const Harmonic &other) const
            phaseDegrees == other.phaseDegrees && radial == other.radial && tangential == other.tangential;
 }
 
+bool Displacement2D::Collar::operator==(const Collar &other) const
+{
+    return innerRadius == other.innerRadius && outerRadius == other.outerRadius &&
+           innerX == other.innerX && innerY == other.innerY && outerX == other.outerX && outerY == other.outerY;
+}
+
 bool Displacement2D::valid() const
 {
     const auto finite = [](double a) { return std::isfinite(a); };
+    if (collar) {
+        const auto &a = *collar;
+        const std::array<double, 4> zero{};
+        return frame == Frame::World && !harmonic && dx == zero && dy == zero &&
+               finite(originX) && finite(originY) && finite(a.innerRadius) && finite(a.outerRadius) &&
+               a.innerRadius > 0. && a.outerRadius > a.innerRadius &&
+               finite(a.innerX) && finite(a.innerY) && finite(a.outerX) && finite(a.outerY);
+    }
     if (harmonic) {
         const auto &h = *harmonic;
         if (!h.power || !finite(h.radius) || h.radius <= 0. || !finite(h.phaseDegrees) ||
@@ -640,12 +654,21 @@ bool Displacement2D::valid() const
 bool Displacement2D::operator==(const Displacement2D &other) const
 {
     return frame == other.frame && originX == other.originX && originY == other.originY &&
-           dx == other.dx && dy == other.dy && harmonic == other.harmonic;
+           dx == other.dx && dy == other.dy && harmonic == other.harmonic && collar == other.collar;
 }
 
 void Displacement2D::apply(double &x, double &y) const
 {
     const double X = x - originX, Y = y - originY;
+    if (collar) {
+        const auto &a = *collar;
+        const double r = std::hypot(X, Y);
+        const double w = r <= a.innerRadius ? 0. : r >= a.outerRadius ? 1. :
+                         (r - a.innerRadius) / (a.outerRadius - a.innerRadius);
+        x += (1.-w)*a.innerX + w*a.outerX;
+        y += (1.-w)*a.innerY + w*a.outerY;
+        return;
+    }
     const auto component = [&](const std::array<double, 4> &a) {
         return a[0] + a[1]*X + (a[2] + a[3]*X)*Y;
     };
@@ -1135,6 +1158,16 @@ MeshIdentities meshIdentities(const InstancedMesh &mesh,
             geometry.addDouble(value);
         for (double value : field.dy)
             geometry.addDouble(value);
+        geometry.addByte(field.collar.has_value());
+        if (field.collar) {
+            const auto &a = *field.collar;
+            geometry.addDouble(a.innerRadius);
+            geometry.addDouble(a.outerRadius);
+            geometry.addDouble(a.innerX);
+            geometry.addDouble(a.innerY);
+            geometry.addDouble(a.outerX);
+            geometry.addDouble(a.outerY);
+        }
         geometry.addByte(field.harmonic.has_value());
         if (field.harmonic) {
             const auto &h = *field.harmonic;

@@ -649,7 +649,7 @@ fields or cache hits.
   handling and path independence under repeated parameter changes.
 - [x] **J3** Add affine and radial/tangential harmonic examples. Depends on
   J2. Check analytic positions for an oval and a radius-dependent mode.
-- [ ] **J4** Deform a triangulated air layer between prescribed boundaries.
+- [x] **J4** Deform a triangulated air layer between prescribed boundaries.
   Depends on J2. Verify both boundary traces, unchanged solid geometry for
   a rigid move and agreement across tile seams.
 - [ ] **J5** Validate geometry and symmetry before publishing. Depends on

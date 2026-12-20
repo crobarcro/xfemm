@@ -175,6 +175,69 @@ void shapeModes()
     reject([&] { session.setDisplacements(all(mode)); }, "invalid displacement");
     check(2, 1.-q, 1.+3.*q);
 }
+
+// A quarter of a conforming ring, with radii 2 and 3 bounding the air.
+InstancedMesh ring()
+{
+    InstancedMesh m;
+    m.templates.emplace_back();
+    auto &t = m.templates.front();
+    auto &mesh = t.localMesh;
+    for (int i = 0; i <= 4; ++i) {
+        const double a = std::acos(-1.) * i / 8.;
+        for (double r : {1., 2., 2.5, 3., 4.})
+            mesh.nodes.push_back({r*std::cos(a), r*std::sin(a)});
+    }
+    for (MeshIndex i = 0; i < 20; ++i) {
+        if (i % 5 == 4)
+            continue;
+        mesh.elements.push_back({{{i, i+1, i+6}}, 1});
+        mesh.elements.push_back({{{i, i+6, i+5}}, 1});
+    }
+    for (MeshIndex i = 0; i < 4; ++i) {
+        mesh.edges.push_back({i, i+1});
+        mesh.edges.push_back({20+i, 21+i});
+    }
+    t.seams = {{"start", {0, 1, 2, 3, 4}}, {"end", {20, 21, 22, 23, 24}}};
+    m.instances = squares().instances;
+    return m;
+}
+
+void airLayer()
+{
+    AnalysisSession session(ModelDefinition(problem()), std::make_shared<FSolverAnalysisBackend>());
+    session.setNativeInstanced(true);
+    session.setInstancedMesh(ring());
+    session.prepareMesh();
+    const auto before = session.logicalView();
+    assert(before->nodeCount() == 80);
+    Displacement2D field;
+    field.collar = Displacement2D::Collar{2., 3., .12, -.05, -.02, .01};
+    session.setDisplacements(all(field));
+    const auto after = session.logicalView();
+    const auto expanded = session.instancedMesh()->materialize();
+    assert(expanded.succeeded() && expanded.mesh.elements.size() == 128);
+    for (std::size_t tile = 0; tile < 4; ++tile) {
+        for (MeshIndex i = 0; i < 25; ++i) {
+            const auto n = before->nodeFor(tile, i);
+            assert(after->nodeFor(tile, i) == n);
+            if (i >= 20)
+                assert(n == after->nodeFor((tile+1)%4, i-20));
+            double X, Y, x, y;
+            before->nodeCoordinates(n, X, Y);
+            after->nodeCoordinates(n, x, y);
+            const auto band = i % 5;
+            // Inner solid and its outer trace, mid-air, stator trace and solid.
+            const double dx = band < 2 ? .12 : band == 2 ? .05 : -.02;
+            const double dy = band < 2 ? -.05 : band == 2 ? -.02 : .01;
+            assert(std::hypot(x-X-dx, y-Y-dy) < 1.e-14);
+            assert(x == expanded.mesh.nodes[n].x && y == expanded.mesh.nodes[n].y);
+        }
+    }
+    field.collar->outerRadius = 2.;
+    reject([&] { session.setDisplacements(all(field)); }, "invalid displacement");
+    assert(session.logicalView() == after);
+}
 } // namespace
 
 int main()
@@ -182,6 +245,7 @@ int main()
     try {
         cartesian();
         shapeModes();
+        airLayer();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

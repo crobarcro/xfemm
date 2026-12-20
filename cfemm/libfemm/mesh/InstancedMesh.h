@@ -59,6 +59,15 @@ struct Displacement2D {
     };
     std::optional<Harmonic> harmonic;
 
+    /** Circular reference collar with two prescribed world translations.
+     * Linear interpolation in air extends rigidly into both solids. */
+    struct Collar {
+        double innerRadius, outerRadius;
+        double innerX, innerY, outerX = 0., outerY = 0.;
+        bool operator==(const Collar &other) const;
+    };
+    std::optional<Collar> collar;
+
     bool valid() const;
     bool operator==(const Displacement2D &other) const;
     void apply(double &x, double &y) const;
