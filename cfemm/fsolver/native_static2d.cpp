@@ -370,7 +370,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache,
                             bool qualifyLinear, const femm::NativeNewtonCondensation *newton)
 {
-    if (newton && (!partition || !newton->createTrace || retainedBackend || observe ||
+    if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
+                   (newton->lagged && (newton->symbolic || newton->hybrid)) ||
                    blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
                    newton->warmAssemblyLimit < 1 ||
                    newton->warmAssemblyLimit > femm::NativeNewtonCondensation::DefaultWarmLimit ||
@@ -508,6 +509,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         throw std::invalid_argument("partition verification requires linear materials");
 
     std::vector<std::size_t> newtonOwners;
+    std::unique_ptr<femm::NativeLaggedNewton> lagged;
     femm::NativeBlockCache hybridBlocks; // never survives this attempt
     if (newton) {
         if (!nonlinear || !isotropicNonlinear || PrevType != 0)
@@ -1430,18 +1432,32 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 }
                 reference.assign(L.solution().begin(), L.solution().end());
             }
-            auto trace = newton->createTrace();
-            if (!trace)
-                throw std::runtime_error("missing Newton trace backend");
             auto &step = report.newtonSteps.back();
-            // Restrict the original full field, never the verification
-            // solution. Later steps and corrections start the trace at zero.
-            step.traceSeedUsed = checkingSeed && !solveCorrection;
+            // Only use the original seed, never the verification solution.
+            const auto *guess = checkingSeed && !solveCorrection ? &vOld : nullptr;
+            auto trace = newton->lagged ? nullptr : newton->createTrace();
+            if (!newton->lagged && !trace)
+                throw std::runtime_error("missing Newton trace backend");
             femm::NativeRetainedResult recovered;
             try {
-                recovered = femm::NativeRetainedSystem::solveNewtonStep(
-                    L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                    newton->hybrid ? &hybridBlocks : nullptr, step.traceSeedUsed ? &vOld : nullptr);
+                if (newton->lagged) {
+                    if (!lagged) {
+                        lagged = std::make_unique<femm::NativeLaggedNewton>(L, newtonOwners);
+                        step.laggedBuilds = lagged->domains() + 1; // private factors and trace
+                    }
+                    step.fieldSeedUsed = guess != nullptr;
+                    step.laggedBytes = lagged->factorBytes();
+                    report.domains = lagged->domains();
+                    recovered = lagged->solve(L, options.tolerance, guess);
+                    step.applications = recovered.implicit.preconditionerSolves;
+                    step.products = recovered.implicit.applications;
+                    step.pcgResidual = recovered.residual;
+                } else {
+                    step.traceSeedUsed = guess != nullptr;
+                    recovered = femm::NativeRetainedSystem::solveNewtonStep(
+                        L, *trace, newtonOwners, options.tolerance, newton->symbolic,
+                        newton->hybrid ? &hybridBlocks : nullptr, guess);
+                }
             } catch (const std::runtime_error &) {
                 if (!seeded)
                     throw;
@@ -1459,8 +1475,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             step.schurHits = recovered.reuse.schurHits;
             step.loadBuilds = recovered.reuse.loadBuilds;
             step.traceEntries = recovered.upperEntries;
-            report.domains = step.factorBuilds + step.factorHits;
-            step.traceResidual = recovered.residual;
+            if (!newton->lagged) {
+                report.domains = step.factorBuilds + step.factorHits;
+                step.traceResidual = recovered.residual;
+            }
             step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);
             step.interiorResidual = recovered.interiorResidual;
             if (!(step.fullResidual <= 1.e-5 && step.interiorResidual <= 1.e-8)) {

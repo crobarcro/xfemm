@@ -501,6 +501,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto system = create_backend<double>(kind);
     if (!system)
         return false;
+    if (m_nativeMultigrid && m_laggedNewton && !m_verifyNewtonSteps)
+        throw std::invalid_argument("lagged PCG supports GAMG only for full reference checks");
     if (m_nativeMultigrid && m_recovery == NativeRecovery::Implicit)
         throw std::invalid_argument("implicit trace PCG does not support multigrid");
     if (m_nativeMultigrid && !system->enableReusableMultigrid())
@@ -527,6 +529,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
+        newton.lagged = m_laggedNewton;
         newton.warmAssemblyLimit = m_newtonWarmLimit;
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;

@@ -131,6 +131,7 @@ public:
         m_symbolicCache.reset();
         m_condenseNewton = false;
         m_hybridNewton = false;
+        m_laggedNewton = false;
         m_observeTangent = {};
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -166,6 +167,17 @@ public:
             throw std::invalid_argument("hybrid condensation requires a partition");
         setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
         m_hybridNewton = true;
+    }
+
+    /** M6 diagnostic. Solve on all current rows with native PCG. Freeze
+     * the first block inverse as a preconditioner for this attempt only.
+     * The selected backend provides assembly and optional verification. */
+    void setNativeLaggedPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                  bool verifySteps = false, NativeTangentObserver observeTangent = {}) {
+        if (!plan)
+            throw std::invalid_argument("lagged Newton requires a partition");
+        setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
+        m_laggedNewton = true;
     }
 
     /** Diagnostic budget for a seeded Newton attempt. Lowering it can
@@ -235,6 +247,7 @@ private:
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
+    bool m_laggedNewton = false;
     NativeTangentObserver m_observeTangent;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;

@@ -72,20 +72,24 @@ struct NativeTangentSample {
 };
 using NativeTangentObserver = std::function<void(const NativeTangentSample &)>;
 
-// Diagnostic only. Each current tangent gets a new retained solver with
-// the same backend selection as the ordinary full system.
+// Diagnostic only. Exact condensation uses a fresh retained solver per
+// tangent. M6 uses native PCG on the full tangent with a fixed block inverse.
 struct NativeNewtonCondensation {
     std::function<std::unique_ptr<LinearSystemBackend<double>>()> createTrace;
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
     NativeSymbolicCache *symbolic = nullptr;
-    bool hybrid = false;
+    bool hybrid = false, lagged = false;
     static constexpr int DefaultWarmLimit = 25;
     int warmAssemblyLimit = DefaultWarmLimit;
 };
 
 struct NativeNewtonStep {
     bool correction = false, traceSeedUsed = false;
+    // M6 counts preconditioner work separately from exact elimination.
+    bool fieldSeedUsed = false;
+    std::size_t laggedBuilds = 0, laggedBytes = 0, applications = 0, products = 0;
+    double pcgResidual = -1.;
     // Full Newton refactors on symbolic hits. Hybrid may reuse exact
     // linear operators. Both recompute loads at every step.
     std::size_t factorBuilds = 0, factorHits = 0, schurBuilds = 0, schurHits = 0;
