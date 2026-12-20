@@ -34,6 +34,11 @@ def test_motion_sequence(tmp_path):
         with pytest.raises(RuntimeError, match="enable native"):
             s.setNativeSolver("newton")
         drive(s)
+        # Compare on the very same triangles even if refinement differs
+        # between toolchains. Switching methods must clear the ordinary seed.
+        assert s.solve()["nativeSolver"] == "ordinary"
+        ordinary = loads(s)
+        reference = s.result()["A"]
         s.setNativeSolver("newton", "panels", "air")
         first = s.solve()
         assert first["nativeSolver"] == "newton" and first["nativePartition"] == "panels"
@@ -47,7 +52,16 @@ def test_motion_sequence(tmp_path):
         initial = s.result()
         np.testing.assert_allclose(initial["current"], [60, 36, 31], atol=1e-10)
         expected = loads(s)
-        np.testing.assert_allclose(expected, [.92310161, 2.74257021, -7.17401174], atol=1e-5)
+        print("motion nodes", first["nodeCount"], "ordinary", ordinary, "recovered", expected)
+        np.testing.assert_allclose(initial["A"], reference, atol=1e-7)
+        np.testing.assert_allclose(expected, ordinary, atol=1e-6)
+        # Keep the original N5 anchor on its discretisation. Across meshes
+        # use the N4 physical gate on each signed component.
+        anchor = [.92310161, 2.74257021, -7.17401174]
+        if first["nodeCount"] == 17216:
+            np.testing.assert_allclose(expected, anchor, atol=1e-5)
+        else:
+            np.testing.assert_allclose(expected, anchor, rtol=1e-3, atol=1e-7)
         for options in [("explicit",), ("hybrid", "panels", "air"), ("newton", "tiles", "air"),
                         ("lagged", "global", "air"), ("newton", "global", "steel"),
                         ("newton", "global"), ("newton", "guess"), ("missing",)]:

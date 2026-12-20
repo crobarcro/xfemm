@@ -12,11 +12,16 @@ function Test_femmsession_motion ()
     s.setNativeInstanced (true);
     s.setTemplateOrdering (true);
     s.setNativeWarmStart (true);
-    s.setNativeSolver ('newton', 'panels', 'air');
     s.setCircuit ('field', 'current', 60);
     s.setCircuit ('armature', 'current', 36);
     s.setCircuit ('slot', 'current', 31);
     s.setEccentricPosition ('band', 13.125, motion);
+    % Compare both methods on the same generated mesh.
+    ordinary = s.solve ();
+    reference = s.result ();
+    [ox, oy] = s.gapintegral ('band', 1);
+    ot = s.gapintegral ('band', 0);
+    s.setNativeSolver ('newton', 'panels', 'air');
     first = s.solve ();
     assert (strcmp (first.nativeSolver, 'newton') && strcmp (first.nativePartition, 'panels'));
     assert (~first.warmStartUsed && ~first.coldRetry && first.residual <= 1e-11);
@@ -24,7 +29,11 @@ function Test_femmsession_motion ()
     trial = s.result ();
     [fx, fy] = s.gapintegral ('band', 1);
     torque = s.gapintegral ('band', 0);
-    % Same signed AGE observables and pose as the C++ and Python checks.
+    fprintf ('Motion nodes %d, ordinary %.9g %.9g %.9g, recovered %.9g %.9g %.9g\n', ...
+             first.nodeCount, ox, oy, ot, fx, fy, torque);
+    assert (strcmp (ordinary.nativeSolver, 'ordinary'));
+    assert (norm (reference.A - trial.A, inf) < 1e-7);
+    assert (norm ([fx, fy, torque] - [ox, oy, ot], inf) < 1e-6);
     assert (norm ([fx, fy, torque] - [0.92310161, 2.74257021, -7.17401174]) < 1e-5);
     assert (norm (trial.current(:) - [60; 36; 31]) < 1e-10);
     mustFail (@() s.setNativeSolver ('explicit'));

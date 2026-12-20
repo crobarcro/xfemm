@@ -145,6 +145,15 @@ jobs:
         setenv('XFEMM_SOLVER_BACKEND', 'petsc');
         Test_mexhsolver;
         Test_radial_machine_sliding_vs_redraw;"
+    - name: Test nonlinear motion in a fresh PETSc process
+      env:
+        XFEMM_SOLVER_BACKEND: petsc
+        PETSC_OPTIONS: -pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000
+      run: >-
+        octave --no-gui --quiet --eval
+        "addpath(fullfile(pwd, 'mfemm'));
+        mfemm_setup('UsePETSc', true);
+        Test_femmsession_motion;"
 
   python:
     name: Python interface
@@ -157,7 +166,11 @@ jobs:
     - name: Build Python extension
       run: python -m pip install -e 'python[test]'
     - name: Test Python interface
-      run: python -m pytest python/tests -q
+      run: python -m pytest python/tests -q -rP
+    - name: Check benchmark acceptance and crossover calculations
+      run: |
+        python -m pip install scipy
+        python -B docs/benchmarks/test_native_qualification.py
 
   matlab-mex:
     name: MATLAB MEX interface
@@ -255,6 +268,17 @@ jobs:
           addpath(fullfile(pwd, 'mfemm'));
           mfemm_setup('UsePETSc', true);
           Test_femmsession_petsc;
+    - name: Test nonlinear motion with PETSc
+      timeout-minutes: 5
+      env:
+        XFEMM_SOLVER_BACKEND: petsc
+        PETSC_OPTIONS: -pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000
+      uses: matlab-actions/run-command@v2
+      with:
+        command: >-
+          addpath(fullfile(pwd, 'mfemm'));
+          mfemm_setup('UsePETSc', true);
+          Test_femmsession_motion;
     - name: Test PETSc heat-flow gateway
       if: ${{ !cancelled() && steps.build_mex.outcome == 'success' }}
       timeout-minutes: 5
