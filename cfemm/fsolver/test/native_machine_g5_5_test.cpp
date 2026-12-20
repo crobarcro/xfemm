@@ -11,6 +11,7 @@
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
 #include "NativeForceTorqueEquivalence.h"
+#include "NonlinearMotionCheck.h"
 #include "LinearMotionCheck.h"
 #include "FullRingTraction.h"
 #include "fpproc.h"
@@ -1732,6 +1733,82 @@ void staticRefinement(const tiled::TiledModel &model, const std::string &externa
     }
 }
 
+// Use the checked-in full 12-pole mesh controls, original B-H table and
+// all three windings. A sector cut would impose a false force symmetry.
+void nonlinearRing(const std::string &path)
+{
+    using Path = xfemm_test::NewtonPath;
+    using Motion = AnalysisSession::RotorMotion;
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> errors;
+    check(tiled::loadTiledModelJson(readFile(path),model,errors),"missing tiled machine");
+    model.precision = 1.e-12;
+    fmesher::TangleMesherBackend mesher;
+    auto meshed = fmesher::meshTiledModel(model,mesher);
+    check(meshed.ok && meshed.instanced.instances.size() == 42,"missing full machine");
+    auto &mesh = meshed.instanced;
+    const auto &gap = mesh.airGapCouplings.at(0);
+    for (auto &label : mesh.templateLabels.at(gap.innerTemplate))
+        if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(0.,0.);
+
+    const auto make = [&](const std::shared_ptr<FSolverAnalysisBackend> &backend) {
+        backend->setTemplateOrdering(true);
+        auto s = std::make_unique<AnalysisSession>(ModelDefinition(sessionProblem(model)),backend);
+        s->setInstancedMesh(mesh);
+        s->setNativeInstanced(true);
+        s->setNativeWarmStart(true);
+        s->prepareMesh();
+        return s;
+    };
+    auto ordinary = std::make_shared<FSolverAnalysisBackend>();
+    auto exact = std::make_shared<FSolverAnalysisBackend>();
+    auto direct = make(ordinary), condensed = make(exact);
+    std::vector<std::size_t> owners;
+    for (std::size_t i = 0; i < mesh.instances.size(); ++i) owners.push_back(i);
+    using Plan = femm::mesh::ElementPartition;
+    auto plan = std::make_shared<Plan>(Plan::byInstance(*condensed->logicalView(),owners));
+    exact->setNativeNewtonPartition(plan,false,{},true);
+    const Motion offset{.056501,gap.innerRadiusMetres-1.e-6,0.,0.,.00005,0.};
+    auto oval = offset;
+    oval.radialAmplitude = .00005;
+    oval.phaseDegrees = 22.5;
+    const std::vector<double> balanced{5.,-2.5,-2.5}, asymmetric{-1.25,.5,.25};
+    const auto step = [&](const char *point, const Motion &motion, const std::vector<double> &amps,
+                          bool seed, bool repeat) {
+        const auto drive = [&](AnalysisSession &s) {
+            s.setEccentricPosition(s.model().airGap(gap.boundaryName),motion,5.25);
+            for (std::size_t i = 0; i < amps.size(); ++i)
+                s.setCircuitCurrent(s.model().circuit(std::to_string(i+1)),amps[i]);
+        };
+        std::cout << "N4 ring " << point << std::endl;
+        xfemm_test::NonlinearField control;
+        {
+            auto backend = std::make_shared<FSolverAnalysisBackend>();
+            auto fresh = make(backend);
+            drive(*fresh);
+            FPProc post;
+            control = xfemm_test::solveMotion(*fresh,*backend,Path::Ordinary,"fresh",point,
+                                              false,gap.boundaryName,amps,nullptr,post);
+        }
+        for (bool recover : {false,true}) {
+            auto &s = recover ? *condensed : *direct;
+            auto &backend = recover ? *exact : *ordinary;
+            if (!repeat) drive(s);
+            FPProc post;
+            const auto value = xfemm_test::solveMotion(s,backend,recover ? Path::Exact : Path::Ordinary,
+                recover ? "exact-warm" : "ordinary-warm",point,seed,gap.boundaryName,amps,&control,post);
+            if (repeat)
+                check(backend.nativeSolveReport().first.assemblies == 1,"lost seed after rejected move");
+            if (std::string(point) == "oval")
+                xfemm_test::rejectMotion(s,backend,gap.boundaryName,motion,value);
+        }
+    };
+    step("offset",offset,balanced,false,false);
+    step("oval",oval,balanced,false,false);
+    step("repeat",oval,balanced,true,true);
+    step("asymmetric",oval,asymmetric,true,false);
+}
+
 // Use the same independent full drawing as J7. Rotate the solid and the
 // inner air boundary in the drawing, keeping the stator at zero degrees.
 void eccentricRing(const std::string &path, const std::string &external)
@@ -3022,6 +3099,16 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 force probe FAILED: " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 3 && std::string(argv[2]) == "--nonlinear-ring") {
+        try {
+            std::cout << std::setprecision(12);
+            nonlinearRing(argv[1]);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "N4 ring FAILED: " << e.what() << '\n';
             return 1;
         }
     }

@@ -2,6 +2,7 @@
 // of eight welded quadrants. The independent redraw uses one complete
 // disk with a different pitch and ordinary air elements across the gap.
 #include "LinearMotionCheck.h"
+#include "NonlinearMotionCheck.h"
 #include "CBoundaryProp.h"
 #include "CPointProp.h"
 #include "FullRingTraction.h"
@@ -32,7 +33,7 @@ struct Pose {
     unsigned order = 2;
 };
 
-enum class Drive { Balanced, Open, Reversed, Independent, Saturated };
+enum class Drive { Balanced, Open, Reversed, Independent, Saturated, NonlinearSlot };
 
 std::unique_ptr<FemmProblem> problem(bool sliding, Drive drive)
 {
@@ -49,7 +50,7 @@ std::unique_ptr<FemmProblem> problem(bool sliding, Drive drive)
         m->BlockName = name;
         m->mu_x = m->mu_y = name == "Iron" ? 50. : 1.;
         if (name == "Coil") m->Cduct = 56.;
-        if (name == "Iron" && drive == Drive::Saturated) {
+        if (name == "Iron" && (drive == Drive::Saturated || drive == Drive::NonlinearSlot)) {
             m->mu_x = m->mu_y = 1000.;
             m->Bdata = {0.,.5,1.,1.5,2.};
             m->Hdata = {0.,100.,500.,2000.,10000.};
@@ -58,13 +59,14 @@ std::unique_ptr<FemmProblem> problem(bool sliding, Drive drive)
         p->blockproplist.push_back(std::move(m));
     }
     for (const std::string name : {"field", "armature", "slot"}) {
-        if (name == "slot" && drive != Drive::Independent) continue;
+        if (name == "slot" && drive != Drive::Independent && drive != Drive::NonlinearSlot) continue;
         auto c = std::make_unique<CMCircuit>();
         c->CircName = name;
         c->CircType = 1;
         double amps = name == "field" ? 40. : name == "slot" ? -12. : 24.;
         if (drive == Drive::Open && name == "armature") amps = 0.;
         if (drive == Drive::Saturated) amps *= 2.;
+        if (drive == Drive::NonlinearSlot) amps *= 1.75;
         c->Amps = amps;
         p->circproplist.push_back(std::move(c));
     }
@@ -407,11 +409,7 @@ void oval()
 
 PlanarLoad ageLoad(FPProc &post)
 {
-    CComplex fx, fy;
-    double torque;
-    check(post.gapDCForceIntegral("band",fx,fy) == FPProcError::NoError &&
-          post.gapDCTorqueIntegral("band",torque) == FPProcError::NoError, "missing AGE load");
-    return {fx.re,fy.re,torque,0.,0.};
+    return xfemm_test::motionLoad(post,"band");
 }
 
 // Split the rotor-side air from the four solids so the moving middle
@@ -641,6 +639,142 @@ double winding(FPProc &post, int circuit)
     return value;
 }
 
+// Combine the independent stator quadrant from K6 with the same five-point
+// steel law as its saturation case. Keep the original full annulus.
+void nonlinearMotion()
+{
+    using Path = xfemm_test::NewtonPath;
+    using Motion = AnalysisSession::RotorMotion;
+    using Field = xfemm_test::NonlinearField;
+    constexpr int level = 2;
+    const auto sliding = [] {
+        auto mesh = machine(level);
+        mesh.instances[4].regionOverrides[0].circuit = 2;
+        return mesh;
+    };
+    struct Point {
+        const char *name;
+        Motion motion;
+        double angle, slot;
+        bool eligible;
+    };
+    Motion m{rotor+1.e-12,.0415-1.e-12,0.,0.,.0003,-.00015};
+    std::vector<Point> points{{"initial",m,0.,42.,false},{"rigid",m,13.125,42.,true}};
+    m.fixedRadius = .04125;
+    points.push_back({"collar",m,13.125,42.,false});
+    m.staticX = .0002;
+    points.push_back({"mixed",m,-6.375,42.,false});
+    points.push_back({"asymmetric",m,-6.375,37.,true});
+    m.radialAmplitude = .00012;
+    points.push_back({"oval",m,-6.375,37.,false});
+    points.push_back({"repeat",m,-6.375,37.,true});
+    m.phaseDegrees = 17.;
+    m.order = 3;
+    points.push_back({"lobed",m,0.,37.,false});
+    const auto drive = [](Run &run, const Point &p) {
+        auto &s = run.session;
+        s.setEccentricPosition(s.model().airGap("band"),p.motion,p.angle);
+        s.setCircuitCurrent(s.model().circuit("slot"),p.slot);
+    };
+    // Redraw at the physical centre. The dynamic displacement is specified
+    // in the rotor frame, while the redraw takes stator-frame coordinates.
+    std::vector<Field> controls;
+    for (const auto &p : points) {
+        Run fresh(sliding(),true,true,Drive::NonlinearSlot);
+        fresh.session.setNativeWarmStart(true);
+        drive(fresh,p);
+        // Keep the original G5 controls independent of the checked M7
+        // stopping rule. Compare converged fields across the two rules.
+        Run flat(sliding(),true,false,Drive::NonlinearSlot), band(sliding(),true,true,Drive::NonlinearSlot);
+        drive(flat,p);
+        drive(band,p);
+        xfemm_test::CircuitEnergyOptions options;
+        options.field.maximumRelativeResidual = .02;
+        TrialSolution materialised;
+        const auto same = xfemm_test::compareCircuitEnergySessions(
+            flat.session,*flat.backend,band.session,*band.backend,options,&materialised);
+        check(same.passed,same.message);
+        const auto &f = p.motion;
+        const double angle = p.angle*rad;
+        Pose pose{p.angle,f.staticX+f.dynamicX*std::cos(angle)-f.dynamicY*std::sin(angle),
+                  f.staticY+f.dynamicX*std::sin(angle)+f.dynamicY*std::cos(angle),
+                  f.radialAmplitude,f.phaseDegrees,f.order};
+        auto d = drawing(level,pose);
+        d.templateLabels[0][6].InCircuit = 2;
+        Run redraw(std::move(d),false,false,Drive::NonlinearSlot);
+        redraw.session.setCircuitCurrent(redraw.session.model().circuit("slot"),p.slot);
+        FPProc a,b;
+        controls.push_back(xfemm_test::solveMotion(fresh.session,*fresh.backend,Path::Ordinary,
+                            "fresh",p.name,false,"band",{70.,42.,p.slot},nullptr,a));
+        const auto &field = controls.back();
+        const auto nodal = xfemm_test::compareNodalSolutions(materialised,field.trial);
+        check(nodal.passed,nodal.message);
+        check(field.peak > 1.5 && field.peak <= 2.,"iron outside saturation test range");
+        redraw.session.solve();
+        redraw.open(b);
+        const auto stress = weightedLoad(b);
+        const double ref = coenergy(b), energy = std::abs(coenergy(a)-ref)/ref;
+        const auto &age = field.load;
+        const double force = .1+.15*std::max(std::abs(stress.fx),std::abs(stress.fy));
+        double flux = 0.;
+        for (int i : {0,1,2}) {
+            const double truth = b.GetFluxLinkage(i).re;
+            const double diff = std::abs(field.flux[i]-truth);
+            const double limit = 2.e-6+.05*std::abs(truth);
+            check(diff < limit && std::abs(winding(a,i)-winding(b,i)) < limit,
+                  "independent nonlinear linkage mismatch");
+            flux = std::max(flux,diff);
+        }
+        std::cout << "N4 redraw=" << p.name << " Fx=" << stress.fx << " Fy=" << stress.fy
+                  << " torque=" << stress.torque << " relW=" << energy << " dFlux=" << flux
+                  << " dA=" << nodal.maxAbsoluteError << " g5_dB=" << same.baseline.maximumBError
+                  << " g5_dH=" << same.baseline.maximumHError << std::endl;
+        check(energy < .03 && std::abs(age.fx-stress.fx) < force && std::abs(age.fy-stress.fy) < force &&
+              std::abs(age.torque-stress.torque) < .02+.15*std::abs(stress.torque),
+              "independent nonlinear stress mismatch");
+    }
+    struct Method { Path path; bool global; const char *name; };
+    for (const auto method : {Method{Path::Ordinary,false,"ordinary"},
+                              Method{Path::Exact,false,"panels"}, Method{Path::Exact,true,"global"},
+                              Method{Path::Hybrid,true,"hybrid"}, Method{Path::Lagged,false,"lagged"}}) {
+        const auto path = method.path;
+        for (bool warm : {false,true}) {
+            Run run(sliding(),true,true,Drive::NonlinearSlot);
+            auto &s = run.session;
+            auto &backend = *run.backend;
+            s.setNativeWarmStart(true);
+            s.prepareMesh();
+            if (path != Path::Ordinary) {
+                const auto plan = collarPlan(*s.logicalView(),method.global);
+                if (path == Path::Exact)
+                    backend.setNativeNewtonPartition(plan,false,{},true);
+                else if (path == Path::Hybrid)
+                    backend.setNativeHybridPartition(plan);
+                else
+                    backend.setNativeLaggedPartition(plan);
+            }
+            const std::string name = std::string(method.name) + (warm ? "-warm" : "-cold");
+            for (std::size_t i = 0; i < points.size(); ++i) {
+                const auto &p = points[i];
+                if (!warm && i) {
+                    s.setNativeWarmStart(false);
+                    s.setNativeWarmStart(true);
+                }
+                drive(run,p);
+                FPProc post;
+                const auto field = xfemm_test::solveMotion(s,backend,path,name,p.name,warm && p.eligible,
+                                      "band",{70.,42.,p.slot},&controls[i],post);
+                check(field.peak > 1.5 && field.peak <= 2.,"lost in-range saturation");
+                if (std::string(p.name) == "oval")
+                    xfemm_test::rejectMotion(s,backend,"band",p.motion,field);
+                if (warm && std::string(p.name) == "repeat")
+                    check(backend.nativeSolveReport().first.assemblies == 1,
+                          "rejected motion lost the converged seed");
+            }
+        }
+    }
+}
+
 void drives()
 {
     struct Case { const char *name; Drive drive; Pose p; };
@@ -827,6 +961,10 @@ int main(int argc, char **argv)
 {
     try {
         std::cout << std::setprecision(12);
+        if (argc == 2 && std::string(argv[1]) == "--nonlinear-motion") {
+            nonlinearMotion();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--linear-motion") {
             linearMotion();
             return 0;

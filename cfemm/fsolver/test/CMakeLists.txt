@@ -103,6 +103,10 @@ set_tests_properties(native_equivalence_harness PROPERTIES
 # invoked explicitly with --full, using the same test executable.
 add_executable(eccentric_machine_test eccentric_machine_test.cpp)
 target_link_libraries(eccentric_machine_test PRIVATE native_equivalence)
+add_test(NAME eccentric_machine_nonlinear_motion COMMAND eccentric_machine_test --nonlinear-motion)
+set_tests_properties(eccentric_machine_nonlinear_motion PROPERTIES TIMEOUT 600
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N4"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME eccentric_machine_linear_motion COMMAND eccentric_machine_test --linear-motion)
 set_tests_properties(eccentric_machine_linear_motion PROPERTIES TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;AGE;N3"
@@ -219,6 +223,12 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         FIXTURES_SETUP g58_independent_fixture
         LABELS "magnetics;RNFoundry;G5.8;extended-machine")
     add_test(NAME eccentric_machine_loads COMMAND eccentric_machine_test --loads)
+    add_test(NAME native_machine_nonlinear_motion
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --nonlinear-ring)
+    set_tests_properties(native_machine_nonlinear_motion PROPERTIES
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;N4;extended-machine")
     add_test(NAME native_machine_eccentric_ring
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --eccentric-ring
           "${g58_prepared_fixture}")
