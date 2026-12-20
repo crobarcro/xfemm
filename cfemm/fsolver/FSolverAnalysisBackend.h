@@ -27,6 +27,16 @@ public:
     FSolverAnalysisBackend();
     ~FSolverAnalysisBackend() override;
     void setGeometryPending(bool pending) override { m_geometryPending = pending; }
+    void configureNativeMethod(NativeMethod method,
+                               std::shared_ptr<const mesh::ElementPartition> plan) override;
+    /** Aggregate the successful attempt only. A negative residual is unmeasured. */
+    struct NativeStatistics {
+        bool coldRetry = false;
+        std::size_t assemblies = 0, iterations = 0, retainedDofs = 0;
+        std::size_t factorBuilds = 0, factorHits = 0, symbolicHits = 0, laggedBuilds = 0;
+        double residual = -1.;
+    };
+    NativeStatistics nativeStatistics() const;
     void invalidateResult() override;
     PreparationWork preparationWork() const override {
         return {m_orderings + m_nativeOrderingBuilds, m_topologyImports,
