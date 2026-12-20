@@ -88,10 +88,12 @@ public:
     void constrain(int a, int b, bool anti);
     // M1 diagnostic. Owners use full solver order and ElementPartition::Global.
     // Recover the solution of the given RHS (field or increment) into field.
+    // For hybrid solves, linear is scratch space local to one Newton
+    // attempt. Only exact private operators may survive between steps.
     static NativeRetainedResult solveNewtonStep(
         LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
         const std::vector<std::size_t> &owners, double precision,
-        NativeSymbolicCache *symbolic = nullptr);
+        NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr);

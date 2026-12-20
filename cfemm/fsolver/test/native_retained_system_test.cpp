@@ -167,6 +167,55 @@ void analyticalNewton()
     reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, global}, 1.e-12); });
 }
 
+// M4. F = (2x-t-1, 4t-x-y-4, 3y+y^3-t+5). Only y changes
+// tangent. The hybrid solve eliminates x and retains both t and y.
+void analyticalHybrid()
+{
+    constexpr auto g = mesh::ElementPartition::Global;
+    NativeBlockCache linear;
+    std::vector<double> u{0., 0., -.25};
+    for (int step = 0; step < 8; ++step) {
+        const double y = u[2], d = 3. + 3.*y*y, f = -5. + 2.*y*y*y;
+        const double t = (4.5 + f/d)/(3.5 - 1./d);
+        const std::vector<double> exact{.5*(1. + t), t, (t + f)/d};
+        for (bool correction : {false, true}) {
+            auto field = create_backend<double>(default_backend_kind());
+            check(field && field->create(3, 0));
+            field->set_precision(1.e-13);
+            field->put(2., 0, 0);
+            field->put(-1., 0, 1);
+            field->put(4., 1, 1);
+            field->put(-1., 1, 2);
+            field->put(d, 2, 2);
+            auto &rhs = field->rhs();
+            rhs[0] = correction ? 1. - 2.*u[0] + u[1] : 1.;
+            rhs[1] = correction ? 4. + u[0] - 4.*u[1] + y : 4.;
+            rhs[2] = correction ? -5. - 3.*y - y*y*y + u[1] : f;
+            check(field->solve({}).converged);
+            const auto &x = field->solution();
+            for (int j = 0; j < 3; ++j)
+                close(x[j], exact[j] - (correction ? u[j] : 0.));
+            for (bool hybrid : {false, true}) {
+                auto trace = create_backend<double>(default_backend_kind());
+                check(bool(trace));
+                const auto result = NativeRetainedSystem::solveNewtonStep(
+                    *field, *trace, {0, g, hybrid ? g : 1}, 1.e-13, nullptr, hybrid ? &linear : nullptr);
+                const auto &r = result.reuse;
+                const bool hit = hybrid && (step || correction);
+                check(result.recovered && result.fullRows.size() == (hybrid ? 2u : 1u));
+                check(r.loadBuilds == (hybrid ? 1u : 2u) && r.factorHits == hit &&
+                      r.schurHits == hit && r.factorBuilds + r.factorHits == r.loadBuilds);
+                for (int j = 0; j < 3; ++j)
+                    close(x[j], exact[j] - (correction ? u[j] : 0.));
+            }
+        }
+        u = exact;
+    }
+    close(u[0], 1.);
+    close(u[1], 1.);
+    close(u[2], -1.);
+}
+
 void implicitActions()
 {
     // Two private rows, two traces in reverse solver order. Kii^-1 =
@@ -296,6 +345,7 @@ int main()
     try {
         reuseOperators();
         analyticalNewton();
+        analyticalHybrid();
         implicitActions();
         std::vector<double> x;
         for (auto policy : {NativeRecovery::KeepFactors, NativeRecovery::Refactor, NativeRecovery::Implicit}) {

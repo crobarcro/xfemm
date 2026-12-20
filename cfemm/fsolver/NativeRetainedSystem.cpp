@@ -279,8 +279,11 @@ void NativeRetainedSystem::reserveSignedEdges()
 // that acquired a new neighbour during signed averaging.
 NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
-    const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic)
+    const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
+    NativeBlockCache *linear)
 {
+    if (symbolic && linear)
+        throw std::invalid_argument("conflicting Newton reuse policies");
     if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
         throw std::invalid_argument("incomplete Newton row ownership");
     constexpr auto global = mesh::ElementPartition::Global;
@@ -302,7 +305,7 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
             d.block.rows.push_back({field.rhs()[row], {}});
         }
     }
-    NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors);
+    NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors, linear);
     system.symbolicCache = symbolic;
     for (int row : system.full)
         system.addLoad(row, field.rhs()[row]);
@@ -347,7 +350,11 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
         system.addBlock(item.first, b, d.boundary, std::move(d.rows));
         d = {};
     }
-    return system.solve(trace, precision, &field);
+    auto result = system.solve(trace, precision, &field);
+    // Only the next step of this attempt can see the operators. A failed
+    // full residual check aborts the attempt and discards the cache.
+    system.commitReuse();
+    return result;
 }
 
 NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
