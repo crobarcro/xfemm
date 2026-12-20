@@ -507,20 +507,29 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
 
     # M4 checks both recovered paths against each other and a cold
     # ordinary solution, including the M2 local saturation fixture.
-    foreach(mode hybrid hybrid-tooth)
+    # M5 also checks exact-repeat exits, changed drives and an explicit
+    # retry budget. Both series keep the same cold physical controls.
+    foreach(mode hybrid hybrid-tooth warm warm-tooth)
+        if(mode MATCHES "^warm")
+            set(milestone M5)
+        else()
+            set(milestone M4)
+        endif()
         add_test(NAME instanced_newton_${mode}
             COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
                 --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
                 --verify-newton tiles ${mode})
         set_tests_properties(instanced_newton_${mode} PROPERTIES
-            LABELS "magnetics;solver;instanced;native;AGE;machine;M4;extended-machine"
+            LABELS "magnetics;solver;instanced;native;AGE;machine;${milestone};extended-machine"
             TIMEOUT 4200 RUN_SERIAL TRUE
             ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
             FAIL_REGULAR_EXPRESSION "benchmark failed")
     endforeach()
     set_tests_properties(instanced_newton_hybrid PROPERTIES
         PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=2 nodes=40329 retained=29606 domains=14")
-    set_tests_properties(instanced_newton_hybrid-tooth PROPERTIES
+    set_tests_properties(instanced_newton_warm PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=5 nodes=40329 retained=29606 domains=14")
+    set_tests_properties(instanced_newton_hybrid-tooth instanced_newton_warm-tooth PROPERTIES
         PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=1 nodes=40329 retained=29606 domains=14")
 endif()
 

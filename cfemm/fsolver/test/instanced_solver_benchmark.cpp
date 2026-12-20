@@ -96,7 +96,9 @@ struct Options {
     bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
-    bool tooth() const { return newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth"; }
+    bool tooth() const {
+        return newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth" || newton == "warm-tooth";
+    }
 };
 
 struct Report {
@@ -743,6 +745,7 @@ struct ToothSurvey {
     const std::vector<std::size_t> bases;
     std::vector<int> visits;
     int iteration = 0;
+    bool seeded = false;
     std::size_t saturated = 0;
     double matrixError = 0., loadError = 0., muError = 0.;
     struct Tooth {
@@ -767,16 +770,23 @@ struct ToothSurvey {
     {
         std::fill(visits.begin(), visits.end(), 0);
         iteration = 0;
+        seeded = false;
         matrixError = loadError = muError = 0.;
         teeth = {};
     }
 
     void observe(const femm::NativeTangentSample &s)
     {
-        if (++visits.at(s.element) != s.iteration || s.iteration < iteration)
+        // Warm iteration zero evaluates the B-H curve. A cold retry
+        // begins a separate survey after the rejected warm trajectory.
+        if (seeded && !s.seeded)
+            reset();
+        seeded = s.seeded;
+        const int evaluation = s.iteration + (seeded ? 1 : 0);
+        if (++visits.at(s.element) != evaluation || evaluation < iteration)
             throw std::runtime_error("missing or repeated tooth tangent");
-        if (iteration != s.iteration) {
-            iteration = s.iteration;
+        if (iteration != evaluation) {
+            iteration = evaluation;
             saturated = 0;
             teeth = {};
         }
@@ -821,7 +831,7 @@ struct ToothSurvey {
                 throw std::runtime_error("incomplete steel coverage");
             steel += nonlinear;
         }
-        if (!steel || iteration + 1 != static_cast<int>(assemblies))
+        if (!steel || iteration + (seeded ? 0 : 1) != static_cast<int>(assemblies))
             throw std::runtime_error("missing final tangent assembly");
         if (std::max({matrixError, loadError, muError}) > 1.e-8)
             throw std::runtime_error("independent tangent comparison failed");
@@ -891,7 +901,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
     const auto view = session.logicalView();
     const auto plan = machinePartition(session, model, options);
     const bool tooth = options.tooth();
-    const bool compareHybrid = options.newton == "hybrid" || options.newton == "hybrid-tooth";
+    const bool warm = options.newton == "warm" || options.newton == "warm-tooth";
+    const bool compareHybrid = warm || options.newton == "hybrid" || options.newton == "hybrid-tooth";
     const bool symbolic = options.newton == "symbolic" || compareHybrid;
     std::shared_ptr<ToothSurvey> survey;
     if (tooth) {
@@ -921,6 +932,10 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         hybrid = std::make_unique<AnalysisSession>(machineProblem(model), mixed);
         hybrid->setInstancedMesh(session.instancedMesh().value());
         hybrid->setNativeInstanced(true);
+        if (warm) {
+            session.setNativeWarmStart(true);
+            hybrid->setNativeWarmStart(true);
+        }
         hybrid->synchronize();
         mixedSurvey = std::make_shared<ToothSurvey>(*hybrid);
         mixed->setNativeHybridPartition(linearRegions(*hybrid), true,
@@ -928,6 +943,9 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
     }
     if (tooth)
         steps = {{5.25, 0., 0., 0., 5.}, {5.25, 0., 0., 0., -5.}};
+    else if (warm)
+        steps = {loads.at(1), loads.at(1), loads.at(4), loads.at(3),
+                 {5.5, -1.25, .5, .25, 0.}, loads.at(1)};
     else if (options.newton == "series")
         steps = {loads.at(0), loads.at(2), loads.at(4), loads.at(3), {8., 1.25, -.625, -.625, 1.25}};
     for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -936,15 +954,23 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         control.setInstancedMesh(session.instancedMesh().value());
         control.setNativeInstanced(true);
         control.setNativeWarmStart(true); // cold first solve with nonlinear residual checks
-        for (auto *path : {&control, &session, hybrid.get()}) {
-            if (!path)
-                continue;
+        const auto drive = [&](AnalysisSession *path) {
             path->setAirGapAngle(path->model().airGap(gap), steps[i].angle, 0.);
             path->setCircuitCurrent(femm::CircuitId{0}, CComplex(steps[i].a));
             path->setCircuitCurrent(femm::CircuitId{1}, CComplex(steps[i].b));
             path->setCircuitCurrent(femm::CircuitId{2}, CComplex(steps[i].c));
             if (tooth)
                 path->setCircuitCurrent(femm::CircuitId{3}, CComplex(steps[i].slot));
+        };
+        drive(&control);
+        drive(&session);
+        if (hybrid)
+            drive(hybrid.get());
+        const bool repeat = warm && !tooth && i == 1;
+        const bool forceRetry = warm && !tooth && i + 1 == steps.size();
+        if (forceRetry) {
+            backend.setNativeNewtonWarmAssemblyLimit(1);
+            mixed->setNativeNewtonWarmAssemblyLimit(1);
         }
         const auto reference = control.solve();
         if (survey)
@@ -959,13 +985,73 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         const auto circuits = compareCircuits(ordinaryCircuits, fullCircuits);
         const double torqueError = std::abs(a.torque - b.torque);
         const auto &ordinary = direct->nativeSolveReport().first;
-        const auto &report = backend.nativeSolveReport().first;
+        // Check the seed decision and compare each changed warm point
+        // directly with a new cold session using the identical partition.
+        const auto checkedAttempt = [&](const FSolverAnalysisBackend &solver, bool isHybrid,
+                                        const TrialSolution &trial, const std::vector<CircuitOutput> &outputs,
+                                        double torque) -> const femm::NativeStaticSolveReport & {
+            using Status = femm::NativeStaticSolveReport::Status;
+            const auto &attempts = solver.nativeSolveReport();
+            const auto &first = attempts.first;
+            const auto &retry = attempts.coldRetry;
+            const auto &result = forceRetry ? retry : first;
+            if (first.seedUsed != (warm && i != 0) || retry.seedUsed ||
+                (forceRetry ? first.status != Status::IterationLimit || first.assemblies != 1 ||
+                              first.newtonSteps.size() != 1 || !first.newtonSteps.front().traceSeedUsed
+                            : retry.status != Status::NotRun) ||
+                result.status != Status::Converged || result.newtonSteps.empty() != repeat ||
+                result.assemblies != result.newtonSteps.size() + 1 ||
+                (repeat && (result.linearIterations || !(result.initialNonlinearResidual <= model.precision))) ||
+                (!repeat && (result.newtonSteps.front().correction || !result.newtonSteps.back().correction)))
+                throw std::runtime_error("unexpected Newton seed, retry or correction sequence");
+            for (std::size_t j = 0; j < result.newtonSteps.size(); ++j)
+                if (result.newtonSteps[j].traceSeedUsed != (result.seedUsed && j == 0))
+                    throw std::runtime_error("unexpected retained initial guess");
+            if (!warm)
+                return result;
+            const std::string name = isHybrid ? "hybrid" : options.reusePartition;
+            std::cout << std::setprecision(17) << "warm_attempt plan=" << name << " point=" << i
+                      << " seed=" << first.seedUsed << " retry=" << forceRetry
+                      << " initial=" << first.initialNonlinearResidual
+                      << " rejected_steps=" << (forceRetry ? first.newtonSteps.size() : 0)
+                      << " rejected_iterations=" << (forceRetry ? first.linearIterations : 0)
+                      << " trace_seed=" << (!first.newtonSteps.empty() && first.newtonSteps.front().traceSeedUsed)
+                      << " iterations=" << result.linearIterations << std::endl;
+            if (!i || repeat)
+                return result;
+            auto cold = makeBackend();
+            AnalysisSession baseline(machineProblem(model), cold);
+            baseline.setInstancedMesh(session.instancedMesh().value());
+            baseline.setNativeInstanced(true);
+            drive(&baseline);
+            baseline.synchronize();
+            if (isHybrid)
+                cold->setNativeHybridPartition(linearRegions(baseline), true);
+            else
+                cold->setNativeNewtonPartition(plan, true, {}, true);
+            const auto coldTrial = baseline.solve();
+            const auto error = xfemm_test::compareNodalSolutions(coldTrial, trial);
+            MachineLoads loads;
+            const auto physical = compareCircuits(nativeCircuits(baseline, *cold, &loads, gap), outputs);
+            const auto &r = cold->nativeSolveReport().first;
+            if (!error.passed || r.seedUsed || !(r.finalNonlinearResidual >= 0. &&
+                r.finalNonlinearResidual <= model.precision) || r.retainedDofs != result.retainedDofs ||
+                !(std::abs(torque - loads.torque) <= 1.e-7 + 1.e-3 * std::abs(loads.torque)) ||
+                (forceRetry && (r.linearIterations != result.linearIterations ||
+                                r.assemblies != result.assemblies || result.newtonSteps.front().factorHits)))
+                throw std::runtime_error("warm path differs from same-partition cold solve");
+            std::cout << "cold_check plan=" << name << " point=" << i
+                      << " assemblies=" << r.assemblies << " iterations=" << r.linearIterations
+                      << " residual=" << r.finalNonlinearResidual << " max_A=" << error.maxAbsoluteError
+                      << " max_flux_Wb=" << physical.first << " max_voltage_V=" << physical.second
+                      << " torque_error_Nm=" << std::abs(torque - loads.torque) << std::endl;
+            return result;
+        };
+        const auto &report = checkedAttempt(backend, false, candidate, fullCircuits, b.torque);
         if (!(torqueError <= 1.e-7 + 1.e-3 * std::abs(a.torque)) ||
-            ordinary.seedUsed || report.seedUsed || session.logicalView() != view ||
+            ordinary.seedUsed || session.logicalView() != view ||
             control.materializationCount() || session.materializationCount() ||
-            backend.nativeOrderingBuildCount() != 1 || report.newtonSteps.empty() ||
-            report.newtonSteps.front().correction || !report.newtonSteps.back().correction ||
-            report.assemblies != report.newtonSteps.size() + 1)
+            backend.nativeOrderingBuildCount() != 1 || session.solveParameters().initialState)
             throw std::runtime_error("invalid Newton sector result");
         for (const auto *r : {&ordinary, &report})
             if (r->status != femm::NativeStaticSolveReport::Status::Converged ||
@@ -1004,7 +1090,7 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 throw std::runtime_error("Newton step was not independently checked");
             printStep(options.reusePartition, iteration++, s);
         }
-        if (symbolic && !hits)
+        if (symbolic && !repeat && !hits)
             throw std::runtime_error("no symbolic hits on repeated steel tangents");
         if (tooth)
             survey->finish(report.assemblies, options.reusePartition, steps[i].slot);
@@ -1021,11 +1107,12 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
             continue;
         mixedSurvey->reset();
         const auto solution = hybrid->solve();
-        const auto &r = mixed->nativeSolveReport().first;
-        if (r.status != femm::NativeStaticSolveReport::Status::Converged || r.seedUsed ||
+        MachineLoads c;
+        const auto outputs = nativeCircuits(*hybrid, *mixed, &c, gap);
+        const auto &r = checkedAttempt(*mixed, true, solution, outputs, c.torque);
+        if (hybrid->solveParameters().initialState ||
             !(r.finalNonlinearResidual >= 0. && r.finalNonlinearResidual <= model.precision) ||
-            r.newtonSteps.empty() || r.newtonSteps.front().correction || !r.newtonSteps.back().correction ||
-            r.assemblies != r.newtonSteps.size() + 1 || !r.domains || !r.localElements ||
+            (!repeat && !r.domains) || !r.localElements ||
             r.localElements + r.globalElements != view->elementCount() ||
             r.retainedDofs <= report.retainedDofs || r.retainedDofs >= view->nodeCount() ||
             hybrid->materializationCount() || mixed->nativeOrderingBuildCount() != 1)
@@ -1042,8 +1129,6 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         // corners at both loads. Use the M2 tooth contrast for saturation.
         const auto steel = tooth ? mixedSurvey->finish(r.assemblies, "hybrid", steps[i].slot)
                                  : mixedSurvey->checkCoverage(r.assemblies);
-        MachineLoads c;
-        const auto outputs = nativeCircuits(*hybrid, *mixed, &c, gap);
         const auto hybridField = xfemm_test::compareNodalSolutions(reference, solution);
         const auto pairedField = xfemm_test::compareNodalSolutions(candidate, solution);
         const auto physical = compareCircuits(ordinaryCircuits, outputs);
@@ -1554,7 +1639,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1583,7 +1668,7 @@ int main(int argc, char **argv)
             options.newton = next("--verify-newton");
             if ((options.reusePartition != "tiles" && options.reusePartition != "triples") ||
                 (options.newton != "loaded" && options.newton != "series" &&
-                 options.newton != "hybrid" && !options.tooth()))
+                 options.newton != "hybrid" && options.newton != "warm" && !options.tooth()))
                 return 2;
         }
         else if (argument == "--qualify") {
