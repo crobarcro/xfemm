@@ -76,7 +76,11 @@ bool CoordinateSnapshot::checkDistortion(const InstancedMesh &mesh,
             continue;
         const auto &a = *entry.second.collar;
         const double gap = a.outerRadius - a.innerRadius;
-        const double offset = std::hypot(a.innerX-a.outerX, a.innerY-a.outerY);
+        // Conservative for mixed motion: the largest lobe need not
+        // line up with the translation at the specified angle.
+        const auto &shape = entry.second.harmonic;
+        const double offset = std::hypot(a.innerX-a.outerX, a.innerY-a.outerY) +
+                              (shape ? std::abs(shape->radial) : 0.);
         if (!(gap-offset > limits.minimumClearanceMetres))
             return fail("insufficient collar clearance on instance " + std::to_string(entry.first), entry.first);
         m_quality.maximumOffsetFraction = std::max(m_quality.maximumOffsetFraction, offset/gap);

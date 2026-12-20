@@ -964,6 +964,11 @@ void AnalysisSession::setEccentricPosition(AirGapId id, const RotorMotion &motio
     field.originX = gap.centerXMetres;
     field.originY = gap.centerYMetres;
     field.collar = mesh::Displacement2D::Collar{motion.rotorRadius, motion.fixedRadius, x, y};
+    if (motion.order < 2 || !std::isfinite(motion.phaseDegrees))
+        throw std::invalid_argument("rotor shape needs a finite phase and order >= 2");
+    if (motion.radialAmplitude != 0.)
+        field.harmonic = mesh::Displacement2D::Harmonic{
+            motion.order, 1, motion.rotorRadius, motion.phaseDegrees, motion.radialAmplitude, 0.};
     mesh::Displacements fields;
     for (std::size_t i = 0; i < m_instanced->instances.size(); ++i)
         if (m_instanced->instances[i].templateIndex == gap.innerTemplate)

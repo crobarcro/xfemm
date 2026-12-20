@@ -681,7 +681,7 @@ the failed element, seam or clearance check.
 - [x] **K3** Implement static, dynamic and mixed eccentricity. Depends on
   K2. Sweep fractional and wrapped angles in both directions. Compare
   fresh, reused and eligible warm solves at the same physical position.
-- [ ] **K4** Add rotor-fixed ovality. Depends on K3. Check phase, clearance
+- [x] **K4** Add rotor-fixed ovality. Depends on K3. Check phase, clearance
   extrema and field samples against a rotated redraw.
 - [ ] **K5** Optional mapped interface. Depends on K6 and a documented
   limitation of K2. Require a separate weak form, post-processing design

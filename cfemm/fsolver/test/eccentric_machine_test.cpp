@@ -27,6 +27,8 @@ void check(bool condition, const std::string &message)
 
 struct Pose {
     double degrees = 0., x = .0006, y = -.0003;
+    double amplitude = 0., phase = 0.;
+    unsigned order = 2;
 };
 
 std::unique_ptr<FemmProblem> problem(bool sliding)
@@ -194,8 +196,10 @@ InstancedMesh drawing(int level, Pose p)
         const double w = std::clamp((stator-r)/(stator-rotor),0.,1.);
         for (int j = 0; j < n; ++j) {
             const double a = j*step + w*angle + (1.-w)*shift*step;
+            const double radius = r + w*std::min(r/rotor,1.)*p.amplitude*
+                std::cos(p.order*(j*step-p.phase*rad));
             current.push_back(mesh.nodes.size());
-            mesh.nodes.push_back({w*p.x+r*std::cos(a),w*p.y+r*std::sin(a),pin ? 2 : 0});
+            mesh.nodes.push_back({w*p.x+radius*std::cos(a),w*p.y+radius*std::sin(a),pin ? 2 : 0});
         }
         for (int j = 0; j < n; ++j) {
             const int k = (j+1)%n, statorIndex = (j+shift+n)%n;
@@ -311,6 +315,81 @@ void sweep()
     }
 }
 
+// Compare Cartesian B in the stator frame at common physical locations.
+// The inner probes are on the rotating side of the sliding band.
+double fieldError(FPProc &band, FPProc &redraw, double angle)
+{
+    band.Smooth = redraw.Smooth = true;
+    double delta = 0., norm = 0.;
+    for (double r : {.04075,.04325}) {
+        const double a = r < middle ? angle : 0.;
+        for (int j = 0; j < 64; ++j) {
+            const double t = (j+.37)*2*pi/64;
+            CMPointVals b, ref;
+            check(band.GetPointValues(r*std::cos(t-a),r*std::sin(t-a),b) &&
+                  redraw.GetPointValues(r*std::cos(t),r*std::sin(t),ref), "missing field probe");
+            const double dx = b.B1.re*std::cos(a)-b.B2.re*std::sin(a)-ref.B1.re;
+            const double dy = b.B1.re*std::sin(a)+b.B2.re*std::cos(a)-ref.B2.re;
+            delta += dx*dx+dy*dy;
+            norm += ref.B1.re*ref.B1.re+ref.B2.re*ref.B2.re;
+        }
+    }
+    return std::sqrt(delta/norm);
+}
+
+void oval()
+{
+    constexpr int level = 2, count = 16*level;
+    Run band(machine(level),true,true);
+    auto &s = band.session;
+    const auto id = s.model().airGap("band");
+    AnalysisSession::RotorMotion motion{rotor,middle-.001/level-1.e-12};
+    motion.radialAmplitude = .0002;
+    motion.phaseDegrees = 22.5;
+    for (unsigned order : {2u,3u}) {
+        motion.order = order;
+        for (double degrees : {13.125,-28.75}) {
+            s.setEccentricPosition(id,motion,degrees);
+            s.solve();
+            const auto view = s.logicalView();
+            double lo = stator, hi = 0.;
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j <= count; ++j) {
+                    double x,y;
+                    view->nodeCoordinates(view->nodeFor(i,1+(8*level-1)*(count+1)+j),x,y);
+                    const double theta = (90.*(i+double(j)/count)+degrees)*rad;
+                    const double radius = rotor+motion.radialAmplitude*
+                        std::cos(order*(theta-(motion.phaseDegrees+degrees)*rad));
+                    const double gap = stator-std::hypot(x,y);
+                    check(std::abs(gap-(stator-radius)) < 1.e-14, "incorrect rotor phase");
+                    lo = std::min(lo,gap);
+                    hi = std::max(hi,gap);
+                }
+            }
+            check(std::abs(lo-.0038) < 1.e-14 && std::abs(hi-.0042) < 1.e-14, "wrong extrema");
+            Run other(drawing(level,{degrees,0.,0.,motion.radialAmplitude,motion.phaseDegrees,order}),
+                      false,false);
+            other.session.solve();
+            FPProc a,b;
+            band.open(a);
+            other.open(b);
+            const double field = fieldError(a,b,degrees*rad);
+            const double ref = coenergy(b), energy = std::abs(coenergy(a)-ref)/ref;
+            std::cout << "K4 order=" << order << " angle=" << degrees << " B_relative=" << field
+                      << " energy_relative=" << energy << std::endl;
+            check(field < .05 && energy < .03, "shape disagrees with rotated redraw");
+        }
+    }
+    check(band.backend->preparationWork().orderings == 1, "shape reordered graph");
+    motion.radialAmplitude = .002;
+    try {
+        s.setEccentricPosition(id,motion,0.);
+        throw std::runtime_error("accepted oversized lobe");
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("clearance") != std::string::npos, e.what());
+    }
+}
+
 void convergence()
 {
     double first = 0., error = 0.;
@@ -340,6 +419,7 @@ int main()
 {
     try {
         std::cout << std::setprecision(12);
+        oval();
         sweep();
         convergence();
     } catch (const std::exception &e) {

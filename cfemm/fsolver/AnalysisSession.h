@@ -352,6 +352,9 @@ public:
         double rotorRadius, fixedRadius;
         double staticX = 0., staticY = 0.;
         double dynamicX = 0., dynamicY = 0.;
+        // Radial cosine displacement in the drawn rotor frame (metres).
+        double radialAmplitude = 0., phaseDegrees = 0.;
+        unsigned order = 2;
     };
     /** Specify an absolute mechanical position with a stationary stator.
      * Replaces the entire displacement map and both AGE angles. */

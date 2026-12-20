@@ -372,7 +372,7 @@ field.collar = femm::mesh::Displacement2D::Collar{0.05, 0.052, 0.0001, 0.};
 session.setDisplacements({{0, field}, {1, field}});
 ```
 
-The collar is exclusive of other fields on the same occurrence. The
+The collar admits only the [radial mode](#k4-rotor-fixed-shapes) below as an additional field. The
 80-node test checks both solid layers, both traces and the mid-gap
 interpolation on four welded tiles with different inner and outer shifts.
 
@@ -490,3 +490,25 @@ seeds only at unchanged drawn geometry. The largest nodal A difference
 from fresh materialised solutions was 5.17e-14 Wb/m. At both signed
 fractional angles, coenergy agreed within 0.28% of the independent
 rotated drawing. A rejected position retained both the field and angle.
+
+## K4 rotor-fixed shapes
+
+Set `motion.radialAmplitude` (metres), `phaseDegrees` (mechanical) and
+`order` (2 for ovality, 3 or higher for more lobes). The radial shift
+at the rotor surface is amplitude times the cosine of order times
+the angle from the specified rotor-fixed axis. It scales linearly with
+radius inside the rotor and tapers linearly to zero at the fixed ring.
+The translation and shape use the same undeformed reference coordinates.
+This prescribes geometry only. Keep material directions explicit.
+
+The clearance guard subtracts both the relative translation magnitude
+and the absolute amplitude. It can reject an otherwise feasible position
+if the largest lobe faces away from the offset. It also checks signed
+areas and triangle quality. Resolve the chosen order on the actual mesh.
+
+In the compact machine a 0.2 mm mode at 22.5° gave clearances of
+3.8–4.2 mm for both orders 2 and 3. At +13.125° and −28.75° the
+normalised RMS difference of smoothed Cartesian B from the independent
+drawing was 0.69–0.81% over 64 points on each of the 40.75 and 43.25 mm
+circles. Inner samples and vectors were rotated into stator axes.
+Coenergy differed by at most 0.073%. Both packed PCG and PETSc passed.

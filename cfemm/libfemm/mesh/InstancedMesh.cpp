@@ -734,19 +734,20 @@ bool Displacement2D::valid() const
     if (followAffineRotation && (collar || harmonic || dx[3] || dy[3] ||
         !((1.+dx[1])*(1.+dy[2]) - dx[2]*dy[1] > 0.)))
         return false;
-    if (collar) {
-        const auto &a = *collar;
-        const std::array<double, 4> zero{};
-        return frame == Frame::World && !harmonic && dx == zero && dy == zero &&
-               finite(originX) && finite(originY) && finite(a.innerRadius) && finite(a.outerRadius) &&
-               a.innerRadius > 0. && a.outerRadius > a.innerRadius &&
-               finite(a.innerX) && finite(a.innerY) && finite(a.outerX) && finite(a.outerY);
-    }
     if (harmonic) {
         const auto &h = *harmonic;
         if (!h.power || !finite(h.radius) || h.radius <= 0. || !finite(h.phaseDegrees) ||
             !finite(h.radial) || !finite(h.tangential))
             return false;
+    }
+    if (collar) {
+        const auto &a = *collar;
+        const std::array<double, 4> zero{};
+        return frame == Frame::World && dx == zero && dy == zero &&
+               (!harmonic || (harmonic->radius == a.innerRadius && harmonic->tangential == 0.)) &&
+               finite(originX) && finite(originY) && finite(a.innerRadius) && finite(a.outerRadius) &&
+               a.innerRadius > 0. && a.outerRadius > a.innerRadius &&
+               finite(a.innerX) && finite(a.innerY) && finite(a.outerX) && finite(a.outerY);
     }
     return (frame == Frame::World || frame == Frame::Template) &&
            finite(originX) && finite(originY) &&
@@ -768,6 +769,16 @@ void Displacement2D::apply(double &x, double &y) const
         const double r = std::hypot(X, Y);
         const double w = r <= a.innerRadius ? 0. : r >= a.outerRadius ? 1. :
                          (r - a.innerRadius) / (a.outerRadius - a.innerRadius);
+        // A rotor-fixed radial mode follows the solid up to its
+        // reference radius and decays to zero inside the air collar.
+        if (harmonic && r > 0. && w < 1.) {
+            const auto &h = *harmonic;
+            const double phase = std::remainder(h.phaseDegrees, 360.) * Pi / 180.;
+            const double dr = (1.-w)*h.radial*std::pow(std::min(1., r/h.radius), h.power)
+                              * std::cos(h.order*(std::atan2(Y,X)-phase));
+            x += dr*(X/r);
+            y += dr*(Y/r);
+        }
         x += (1.-w)*a.innerX + w*a.outerX;
         y += (1.-w)*a.innerY + w*a.outerY;
         return;
