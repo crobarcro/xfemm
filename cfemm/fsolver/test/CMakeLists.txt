@@ -219,6 +219,13 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         TIMEOUT 4200 RUN_SERIAL TRUE
         ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;K6;extended-machine")
+    add_test(NAME native_machine_partition_shift
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --trace-shift
+          "${g58_prepared_fixture}")
+    set_tests_properties(native_machine_partition_shift PROPERTIES
+        FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;instanced;native;N1;extended-machine")
     add_test(NAME native_machine_static_offset
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --static-offset
           "${g58_prepared_fixture}")

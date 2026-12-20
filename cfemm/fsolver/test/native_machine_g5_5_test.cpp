@@ -1795,7 +1795,142 @@ void eccentricRing(const std::string &path, const std::string &external)
     check(passed, "eccentric ring disagrees with the independent meshed-air drawing");
 }
 
-void staticOffsets(const std::string &path, const std::string &external, bool sensitivity)
+// Independent cold L3 observer. The cold and baseline assemblies traverse
+// the same logical elements in the same order. Compare every stored entry,
+// including zeros, without using the diagnostic's sorted-row comparison.
+struct BlockDifferences {
+    double peakK = 0., deltaK = 0., peakF = 0., deltaF = 0.;
+};
+
+BlockDifferences checkRebuiltBlock(const NativeLocalBlock &before, const NativeLocalBlock &after,
+                                   const NativePartitionChanges::Domain &reported)
+{
+    check(before.nodes == after.nodes && before.interior == after.interior &&
+          !reported.layout && !reported.interiorPattern, "unexpected domain layout change");
+    BlockDifferences error;
+    bool ii = false, ib = false, bb = false, fi = false, fb = false;
+    for (std::size_t i = 0; i < after.rows.size(); ++i) {
+        const auto &a = before.rows.at(i), &b = after.rows[i];
+        check(a.upper.size() == b.upper.size(), "row length changed");
+        error.peakF = std::max(error.peakF,std::abs(a.rhs));
+        error.deltaF = std::max(error.deltaF,std::abs(a.rhs-b.rhs));
+        if (a.rhs != b.rhs)
+            (i < after.interior ? fi : fb) = true;
+        for (std::size_t k = 0; k < a.upper.size(); ++k) {
+            const auto j = a.upper[k].first;
+            check(j == b.upper[k].first, "row structure changed");
+            const double x = a.upper[k].second, y = b.upper[k].second;
+            error.peakK = std::max(error.peakK,std::abs(x));
+            error.deltaK = std::max(error.deltaK,std::abs(x-y));
+            if (a.upper[k].second != b.upper[k].second) {
+                if (i >= after.interior) bb = true;
+                else if (j >= after.interior) ib = true;
+                else ii = true;
+            }
+        }
+    }
+    check(ii == reported.ii && ib == reported.ib && bb == reported.bb &&
+          fi == reported.interiorLoad && fb == reported.traceLoad, "incorrect partition invalidation");
+    return error;
+}
+
+mesh::Displacements staticShift(const mesh::AirGapCoupling &gap, std::size_t count, CComplex move)
+{
+    // Keep a micron inside the rounded traces so both solids move rigidly.
+    mesh::Displacement2D f;
+    f.collar = mesh::Displacement2D::Collar{
+        gap.innerRadiusMetres + 1.e-6, gap.outerRadiusMetres - 1.e-6, move.re, move.im};
+    mesh::Displacements fields;
+    for (std::size_t i = 0; i < count; ++i) fields[i] = f;
+    return fields;
+}
+
+void traceStaticShift(const tiled::TiledModel &model, const mesh::InstancedMesh &mesh,
+                      const mesh::AirGapCoupling &gap, const std::vector<double> &amps)
+{
+    using Plan = mesh::ElementPartition;
+    const auto count = mesh.instances.size();
+    check(count == 43 && mesh.airGapCouplings.empty(), "expected J7 ring with air bridge");
+    std::vector<std::size_t> owners;
+    for (std::size_t i = 0; i < count; ++i) owners.push_back(i);
+    const auto plan = [&](AnalysisSession &s) {
+        s.prepareMesh();
+        return std::make_shared<Plan>(Plan::byInstance(*s.logicalView(),owners));
+    };
+    Machine moving(model,mesh);
+    currents(moving,amps);
+    auto &s = moving.native;
+    auto &backend = *moving.nativeBackend;
+    std::map<std::size_t, NativeLocalBlock> original;
+    bool capture = true;
+    backend.setNativeAssemblyPartition(plan(s), [&](std::size_t owner, const NativeLocalBlock &b) {
+        if (capture) original.emplace(owner,b);
+    });
+    backend.setNativePartitionTracing(true);
+    const auto initial = s.solve();
+    check(backend.nativePartitionChanges().cold && original.size() == count, "missing cold blocks");
+    capture = false;
+    const auto shift = staticShift(gap,count,CComplex(.0001,0.));
+    s.setDisplacements(shift);
+    moving.reference.setDisplacements(shift);
+    xfemm_test::CircuitEnergyOptions options;
+    options.field.compareH = false; // position-dependent theta is evaluated by FPProc
+    options.field.logSolves = true;
+    TrialSolution flat, moved;
+    const auto result = xfemm_test::compareCircuitEnergySessions(
+        moving.reference,*moving.referenceBackend,s,backend,options,&flat,&moved);
+    check(result.passed,result.message);
+    const auto &changes = backend.nativePartitionChanges();
+    check(!changes.cold && changes.domains.size() == count && !changes.interfaceChanged &&
+          !changes.pointLoadsChanged && !changes.prescribedChanged &&
+          backend.nativeOrderingBuildCount() == 1 && !s.materializationCount(), "unexpected graph change");
+
+    // Count welds only once globally, but once per incident local map.
+    const auto &a = initial.real->nodal, &b = moved.real->nodal;
+    std::vector<bool> displaced(a.x.size());
+    for (std::size_t i = 0; i < displaced.size(); ++i) {
+        const auto row = backend.nativeOrdering().at(i);
+        displaced[i] = a.x.at(row) != b.x.at(row) || a.y.at(row) != b.y.at(row);
+    }
+    check(changes.movedNodes == std::size_t(std::count(displaced.begin(),displaced.end(),true)),
+          "wrong canonical motion count");
+    Machine fresh(model,mesh);
+    currents(fresh,amps);
+    fresh.native.setDisplacements(shift);
+    std::size_t checked = 0;
+    fresh.nativeBackend->setNativeAssemblyPartition(plan(fresh.native),
+        [&](std::size_t id, const NativeLocalBlock &block) {
+            const auto &d = changes.domains.at(id);
+            const auto delta = checkRebuiltBlock(original.at(id),block,d);
+            std::size_t movedHere = 0;
+            for (const auto node : block.nodes) movedHere += displaced.at(node);
+            check(d.movedNodes == movedHere, "wrong local motion count");
+            if (id < 6)
+                check(movedHere == block.nodes.size() &&
+                      d.touchedElements == mesh.templates[0].localMesh.elements.size(), "incomplete rotor");
+            else if (id < 42)
+                check(!movedHere && !d.touchedElements && !d.schurInvalid() && !d.loadInvalid(),
+                      "stationary stator invalidated");
+            else
+                check(movedHere == 6*2880 && d.touchedElements == 12*2880 && d.ii && d.ib && d.bb &&
+                      !d.interiorLoad && !d.traceLoad, "missing bridge invalidation");
+            std::cout << "N1 owner=" << id << " moved=" << movedHere << " touched=" << d.touchedElements
+                      << " ii=" << d.ii << " ib=" << d.ib << " bb=" << d.bb
+                      << " fi=" << d.interiorLoad << " fb=" << d.traceLoad
+                      << " peakK=" << delta.peakK << " deltaK=" << delta.deltaK
+                      << " peakF=" << delta.peakF << " deltaF=" << delta.deltaF << std::endl;
+            ++checked;
+        });
+    const auto field = xfemm_test::compareNodalSolutions(fresh.native.solve(),moved);
+    check(field.passed,field.message);
+    check(checked == count, "incomplete rebuild");
+    std::cout << "N1 moved=" << changes.movedNodes << " checked=" << checked
+              << " cold_dA=" << field.maxAbsoluteError << " materialized_dA="
+              << result.baseline.nodal.maxAbsoluteError << " dB=" << result.baseline.maximumBError
+              << " dFlux=" << result.maximumFluxDifference << std::endl;
+}
+
+void staticOffsets(const std::string &path, const std::string &external, const std::string &mode)
 {
     using Clock = std::chrono::steady_clock;
     const auto seconds = [](Clock::time_point t) {
@@ -1808,7 +1943,7 @@ void staticOffsets(const std::string &path, const std::string &external, bool se
     checkConventionalMaterialLaws(*readConventional(external), model);
     linearizeSteel(model.materialProps);
     const std::vector<double> amps{1.25, -.625, -.625};
-    if (sensitivity)
+    if (mode == "--static-refinement")
         return staticRefinement(model, external, amps);
     refineCoggingTileMesh(model, model.minAngle, .125, .0004, .000125);
     const auto start = Clock::now();
@@ -1826,6 +1961,8 @@ void staticOffsets(const std::string &path, const std::string &external, bool se
     m.displacementLimits.minimumClearanceMetres = .0004;
     m.displacementLimits.minimumAreaRatio = .5;
     m.displacementLimits.minimumAngleDegrees = 15.;
+    if (mode == "--trace-shift")
+        return traceStaticShift(model,m,gap,amps);
     Machine machine(model, std::move(m));
     currents(machine, amps);
     std::cout << "J7 mesh_s=" << seconds(start) << std::endl;
@@ -1845,14 +1982,7 @@ void staticOffsets(const std::string &path, const std::string &external, bool se
               "redraw still contains constraints");
         std::cout << "J7 redraw_nodes=" << independent->nodes.size()
                   << " redraw_mesh_s=" << seconds(redrawStart) << std::endl;
-        mesh::Displacement2D f;
-        // The tiled file rounds arc endpoints. Leave a micron inside
-        // each trace so all rotor and stator nodes move rigidly.
-        f.collar = mesh::Displacement2D::Collar{
-            gap.innerRadiusMetres + 1.e-6, gap.outerRadiusMetres - 1.e-6, move.re, move.im};
-        mesh::Displacements fields;
-        for (std::size_t i = 0; i < machine.native.instancedMesh()->instances.size(); ++i)
-            fields[i] = f;
+        const auto fields = staticShift(gap, machine.native.instancedMesh()->instances.size(), move);
         machine.reference.setDisplacements(fields);
         machine.native.setDisplacements(fields);
         const auto placement = machine.native.diagnostics();
@@ -2741,13 +2871,14 @@ int main(int argc, char **argv)
         }
     }
     if (argc == 4 && (std::string(argv[2]) == "--static-offset" ||
-                      std::string(argv[2]) == "--static-refinement")) {
+                      std::string(argv[2]) == "--static-refinement" ||
+                      std::string(argv[2]) == "--trace-shift")) {
         try {
             std::cout << std::setprecision(12);
-            staticOffsets(argv[1], argv[3], std::string(argv[2]) == "--static-refinement");
+            staticOffsets(argv[1], argv[3], argv[2]);
             return 0;
         } catch (const std::exception &e) {
-            std::cerr << "J7 FAILED: " << e.what() << '\n';
+            std::cerr << argv[2] << " FAILED: " << e.what() << '\n';
             return 1;
         }
     }
