@@ -61,7 +61,8 @@ femm::tiled::Tile annularTile(const std::string &name, double innerRadius,
     const int innerArcBoundary = airGapOnOuter ? 1 : 2;
     tile.geometry.arcs = {
         {1, 3, sectorDegrees, 2.0, outerArcBoundary, false, 0},
-        {2, 0, sectorDegrees, 2.0, innerArcBoundary, false, 0},
+        // Both arcs are counterclockwise about the same centre.
+        {0, 2, sectorDegrees, 2.0, innerArcBoundary, false, 0},
     };
     tile.geometry.labels = {{"coil", 0.5 * (innerRadius + outerRadius),
                              0.5 * (innerRadius + outerRadius) * 0.1, 0, 0, 1, 0.0, "",

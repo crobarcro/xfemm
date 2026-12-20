@@ -408,3 +408,30 @@ leave the committed report, solver result and trial intact.
 See [displaced frames and winding area](instanced-material-frames.md#j6-displaced-frames-and-winding-area)
 for the opt-in polar frame, moving expression origin and explicit
 series conductor controls.
+
+## K1 circular interface
+
+A generated cross-template AGE must have two positive ordered radii,
+finite centre and angles, and a span in (0, 360] degrees. The builder
+checks every canonical node against its radius within the existing
+one-micron weld tolerance. After sorting it verifies the original
+trace edges form exactly one cycle, temporarily identifying the two
+endpoints of a sector for this check alone. The FEM constraints and
+distinct unknowns on the two traces remain intact. Pitch errors are
+checked against one grid, allowing roundoff up to four times the
+angular weld tolerance and at most 5% of a pitch. Unpositioned
+quadrature must reference both neighbouring nodes of both rings,
+including the wrap sample. Conventional file imports keep their own
+mesh validation and positioning.
+
+The AGE torque is about the declared ring centre. Use
+`femm::PlanarLoad::about` to change the reference point in the same
+Cartesian axes, with lengths in metres. A manufactured two-harmonic
+field checks the harmonic integrals against direct integration of
+Cartesian traction and moments about a nonzero centre and the origin.
+The relative-angle fixture had drawn its inner arc backwards, putting
+intermediate points on another circle. Its corrected arc runs
+counterclockwise like the outer arc. The comparison thresholds are
+unchanged.
+
+Run `ctest --test-dir build -R 'instanced_mesh_(airgap|sector)|native_age_relative_angles|native_force_torque_equivalence'`.

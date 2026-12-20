@@ -742,7 +742,8 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureInstancedMesh()
                 m_meshDiagnostics.push_back(
                     {mesh::MeshDiagnosticSeverity::Error, diagnostic.message, "InstancedMesh",
                      static_cast<int>(diagnostic.category)});
-            throw std::runtime_error("instanced mesh materialisation failed");
+            throw std::runtime_error("instanced mesh materialisation failed: " +
+                                     result.diagnostics.front().message);
         }
         m_canonicalMesh =
             std::make_shared<const mesh::SolverMesh>(std::move(result.mesh));

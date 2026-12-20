@@ -672,7 +672,7 @@ the failed element, seam or clearance check.
 
 ## Milestone K — Eccentric rotation and force
 
-- [ ] **K1** Validate the circular AGE contract. Depends on J5. Test radii,
+- [x] **K1** Validate the circular AGE contract. Depends on J5. Test radii,
   centre, order, angular spacing, closure and quadrature. Retain the
   relative-angle tests and verify the force and torque reference point.
 - [ ] **K2** Keep a circular sliding band inside deformable air. Depends on
