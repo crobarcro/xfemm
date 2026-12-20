@@ -496,6 +496,72 @@ one factor per occurrence and still allow reuse through a sweep. An
 arbitrary time-varying map can require new factors everywhere. In all
 cases compute the actual numerical effect of the canonical welds.
 
+### N1 partition changes
+
+Use the [partition trace](../cfemm/fsolver/NativePartitionChanges.h)
+to compare two **successful native linear session solves** with the same
+element partition. For example, after installing a stationary ring with
+a conforming air collar and preparing its logical view,
+
+```cpp
+backend->setNativeAssemblyPartition(plan);
+backend->setNativePartitionTracing(true);
+session.solve();                        // establish a cold baseline
+session.setDisplacements(shift);
+session.solve();
+const auto changes = backend->nativePartitionChanges();
+for (const auto &entry : changes.domains) {
+    const auto owner = entry.first;
+    const auto &d = entry.second;
+    if (owner != femm::mesh::ElementPartition::Global && d.factorInvalid()) {
+        // The old private factor for this owner cannot be assumed valid.
+    }
+}
+```
+
+The report describes the inputs to local elimination in logical row
+order, before prescribed values, signed constraints and AGE coupling.
+The [full-ring experiment](benchmarks/partition-shift.md) uses the
+ordinary L3 scatter without elimination. The same trace can accompany
+L7. Tracing makes no cache decisions.
+
+- Count a moved canonical node once globally and once in every incident
+  owner. Count a touched triangle once when any corner moves. Geometry
+  alone cannot prove equality of a material frame or a normalised load.
+- `layout` covers the ordered private and retained node maps.
+  `interiorPattern` includes structural zeros. The flags `ii`, `ib`,
+  `bb`, `interiorLoad` and `traceLoad` compare the actual assembled
+  blocks and RHS with exact equality. A cold or incompatible map
+  invalidates all local dependencies. There is no motion count on a
+  cold solve.
+- A changed private block invalidates its numerical factor. Changes
+  confined to either coupling or trace coefficients invalidate the
+  Schur block while leaving that factor eligible. A pure trace matrix
+  edit leaves the local reduced load unchanged. A current change may
+  affect only the load. Always recompute the recovery with the new
+  interface solution. The flags refer to the same owner across time.
+  L7 can also find an identical operator at another owner.
+- Explicit global volume gets its own entry under
+  `ElementPartition::Global`, with all rows retained and no local
+  factor. Tracing mirrors those contributions without changing their
+  insertion order or exposing them to the local block callback.
+  `interfaceChanged` tracks the remapped interface identities and
+  requested AGE positions. `pointLoadsChanged` and `prescribedChanged`
+  track the actual global insertions. Global terms are still assembled
+  every time.
+- A rejected geometry edit preserves the current result. A failed
+  solve cannot publish a report or replace the comparison baseline.
+  Read the report before the next edit, or take a copy. Reinstalling
+  a plan disables tracing. Turning tracing off frees the history.
+  Switching to materialised assembly or changing the ordering topology
+  also discards the baseline.
+
+This diagnostic holds one previous sparse assembly and its immutable
+compressed view. Both generations can coexist during comparison, plus
+a temporary byte per logical node for a geometry edit. No triangle
+history or per-instance coordinate expansion is stored. Leave tracing
+off in production timing runs.
+
 ## Nonlinear and hybrid paths
 
 At iterate $u$, the current native full-field step solves

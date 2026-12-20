@@ -600,10 +600,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Begin N1 with a [stationary offset](benchmarks/static-offset.md).
-   Trace the changed air elements into the subdomains before reusing any
-   interior factors. Compare against a complete rebuild.
-2. In N2 use the [K3 sweeps](instanced-mesh-distortion.md#k3-eccentric-positions)
+1. Begin N2 with the [N1 full-ring trace](benchmarks/partition-shift.md).
+   Preserve the exact stator hits and compare the moving air and rotor
+   against forced rebuilding. Keep a separate control with global air.
+2. Then use the [K3 sweeps](instanced-mesh-distortion.md#k3-eccentric-positions)
    and [K6 load controls](benchmarks/eccentric-machine.md). A purely dynamic
    orbit holds the volume geometry fixed. Static eccentricity changes
    the collar at most steps. Preserve the ordinary
@@ -765,9 +765,11 @@ ordinary solver wins. Keep approximate solves out of the exact path.
 
 ## Milestone N — Combined qualification and delivery
 
-- [ ] **N1** Map changed nodes, coefficients and loads to affected
+- [x] **N1** Map changed nodes, coefficients and loads to affected
   subdomains. Depends on J7 and L7. Trace a rotor shift through the
   adjoining air and check invalidations against a complete rebuild.
+  [Trace API](instanced-mesh-condensation.md#n1-partition-changes) and
+  [J7 comparison](benchmarks/partition-shift.md).
 - [ ] **N2** Reuse unchanged interiors during motion. Depends on N1 and
   K3. Compare rigid, collar-only and distributed distortions. Verify
   reuse counters and fields with caching on and off.
