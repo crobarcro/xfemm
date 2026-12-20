@@ -464,3 +464,29 @@ pitch and radial resolution together.
 | 64 | 2 | 80 | 2.365184 | 2.370960 | 0.244% |
 | 128 | 1 | 160 | 2.375689 | 2.377225 | 0.0646% |
 | 192 | 0.667 | 240 | 2.377698 | 2.378398 | 0.0294% |
+
+## K3 eccentric positions
+
+Use `AnalysisSession::setEccentricPosition` once for **each** angle.
+It replaces the complete displacement map, holds the outer angle at
+zero and applies rotation once through the AGE. The lower-level
+`setAirGapAngle` alone does not update the collar. Lengths are metres,
+angles mechanical degrees. The fixed radius must lie at or inside the
+inner AGE ring. The argument is an absolute position.
+
+```cpp
+femm::AnalysisSession::RotorMotion motion{.040, .041 - 1.e-12};
+motion.staticX = .00025;
+motion.dynamicY = -.00015;
+session.setEccentricPosition(session.model().airGap("band"), motion, 13.125);
+auto result = session.solve();
+```
+
+The compact machine sweeps 0°, 13.125°, 373.125°, −6.375°, −366.375°,
+359.5°, 0°. The static and mixed cases each built five views. Pure
+dynamic eccentricity kept one view across all seven positions.
+All cases kept one ordering. The diagnostic linear warm option used
+seeds only at unchanged drawn geometry. The largest nodal A difference
+from fresh materialised solutions was 5.17e-14 Wb/m. At both signed
+fractional angles, coenergy agreed within 0.28% of the independent
+rotated drawing. A rejected position retained both the field and angle.

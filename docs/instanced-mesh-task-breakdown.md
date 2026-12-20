@@ -678,7 +678,7 @@ the failed element, seam or clearance check.
 - [x] **K2** Keep a circular sliding band inside deformable air. Depends on
   K1 and J7. Show convergence to a meshed-air redraw and reject a collapsed
   collar even when the physical clearance remains positive.
-- [ ] **K3** Implement static, dynamic and mixed eccentricity. Depends on
+- [x] **K3** Implement static, dynamic and mixed eccentricity. Depends on
   K2. Sweep fractional and wrapped angles in both directions. Compare
   fresh, reused and eligible warm solves at the same physical position.
 - [ ] **K4** Add rotor-fixed ovality. Depends on K3. Check phase, clearance

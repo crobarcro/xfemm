@@ -247,6 +247,70 @@ double coenergy(FPProc &post)
     return post.BlockIntegral(17).re + band.re;
 }
 
+void sweep()
+{
+    using Motion = AnalysisSession::RotorMotion;
+    for (const auto &motion : {Motion{rotor,.041-1.e-12,.00045,-.0002},
+                               Motion{rotor,.041-1.e-12,0.,0.,.00045,-.0002},
+                               Motion{rotor,.041-1.e-12,.00025,.0001,.0003,-.00015}}) {
+        Run reused(machine(1),true,true);
+        auto &s = reused.session;
+        reused.backend->setNativeLinearQualification(true);
+        s.setNativeWarmStart(true);
+        const auto id = s.model().airGap("band");
+        const bool dynamicOnly = motion.staticX == 0. && motion.staticY == 0.;
+        std::size_t step = 0;
+        double worst = 0.;
+        for (double degrees : {0., 13.125, 373.125, -6.375, -366.375, 359.5, 0.}) {
+            s.setEccentricPosition(id, motion, degrees);
+            const auto trial = s.solve();
+            const double a = degrees*rad;
+            const double x = motion.staticX + motion.dynamicX*std::cos(a) - motion.dynamicY*std::sin(a);
+            const double y = motion.staticY + motion.dynamicX*std::sin(a) + motion.dynamicY*std::cos(a);
+            const auto view = s.logicalView();
+            double u,v;
+            view->nodeCoordinates(view->nodeFor(0,0),u,v);
+            check(std::hypot(u*std::cos(a)-v*std::sin(a)-x, u*std::sin(a)+v*std::cos(a)-y) < 1.e-14,
+                  "physical centre differs from specified orbit");
+            const auto &report = reused.backend->nativeSolveReport();
+            const bool eligible = step && (dynamicOnly || step == 2 || step == 4);
+            check(report.first.seedUsed == eligible, "wrong seed eligibility at " + std::to_string(step));
+            Run fresh(machine(1),true,false);
+            fresh.session.setEccentricPosition(fresh.session.model().airGap("band"),motion,degrees);
+            auto checkField = xfemm_test::compareNodalSolutions(fresh.session.solve(), trial);
+            check(checkField.passed,checkField.message);
+            worst = std::max(worst,checkField.maxAbsoluteError);
+            if (step == 1 || step == 3) {
+                Run independent(drawing(1,{degrees,x,y}),false,false);
+                independent.session.solve();
+                FPProc a,b;
+                reused.open(a);
+                independent.open(b);
+                const double w = coenergy(a), ref = coenergy(b);
+                std::cout << "K3 angle=" << degrees << " band_J=" << w << " redraw_J=" << ref << std::endl;
+                check(std::abs(w-ref) < .03*ref, "rotated redraw coenergy mismatch");
+            }
+            check(reused.backend->preparationWork().orderings == 1 && !s.materializationCount(),
+                  "unexpected ordering or expansion during sweep");
+            ++step;
+        }
+        check(s.viewGenerationCount() == (dynamicOnly ? 1u : 5u), "unexpected geometry refresh");
+        const auto before = s.logicalView();
+        auto invalid = motion;
+        invalid.dynamicX = .003;
+        try {
+            s.setEccentricPosition(id, invalid, 25.);
+            throw std::runtime_error("accepted collapsed orbit");
+        } catch (const std::runtime_error &e) {
+            check(std::string(e.what()).find("clearance") != std::string::npos &&
+                  s.logicalView() == before && s.airGapPositioning().at("band").first == 0. &&
+                  reused.backend->hasNativeSessionResult(), "failed motion changed pose or solution");
+        }
+        std::cout << "K3 static_x=" << motion.staticX << " dynamic_x=" << motion.dynamicX
+                  << " views=" << s.viewGenerationCount() << " max_dA=" << worst << std::endl;
+    }
+}
+
 void convergence()
 {
     double first = 0., error = 0.;
@@ -276,6 +340,7 @@ int main()
 {
     try {
         std::cout << std::setprecision(12);
+        sweep();
         convergence();
     } catch (const std::exception &e) {
         std::cerr << "eccentric machine: " << e.what() << '\n';

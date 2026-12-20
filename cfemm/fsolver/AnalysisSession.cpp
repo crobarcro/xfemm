@@ -942,6 +942,42 @@ void AnalysisSession::setCircuitCoupled(CircuitId id)
     invalidate(Dirty::RightHandSide | Dirty::Operator);
 }
 
+void AnalysisSession::setEccentricPosition(AirGapId id, const RotorMotion &motion,
+                                            double mechanicalDegrees)
+{
+    requireAirGap(id);
+    if (!m_instanced || m_instanced->airGapCouplings.size() != 1 ||
+        m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
+        throw std::logic_error("eccentric motion requires one planar static circular coupling");
+    const auto &gap = m_instanced->airGapCouplings.front();
+    if (m_model.problem().lineproplist.at(id.value)->BdryName != gap.boundaryName ||
+        !std::isfinite(mechanicalDegrees))
+        throw std::invalid_argument("incorrect eccentric boundary or angle");
+    double angle = std::remainder(mechanicalDegrees, 360.);
+    if (angle == -180.) angle = 180.;
+    const double a = angle * (std::acos(-1.)/180.);
+    // The AGE turns the rotor frame. Pull the stator-fixed offset back
+    // into that frame, leaving the rotor-fixed contribution untouched.
+    const double x = motion.dynamicX + std::cos(a)*motion.staticX + std::sin(a)*motion.staticY;
+    const double y = motion.dynamicY - std::sin(a)*motion.staticX + std::cos(a)*motion.staticY;
+    mesh::Displacement2D field;
+    field.originX = gap.centerXMetres;
+    field.originY = gap.centerYMetres;
+    field.collar = mesh::Displacement2D::Collar{motion.rotorRadius, motion.fixedRadius, x, y};
+    mesh::Displacements fields;
+    for (std::size_t i = 0; i < m_instanced->instances.size(); ++i)
+        if (m_instanced->instances[i].templateIndex == gap.innerTemplate)
+            fields.emplace(i, field);
+    if (fields.empty())
+        throw std::invalid_argument("missing rotor occurrences");
+    // All potentially rejecting work precedes the angle update. A pure
+    // dynamic orbit has identical drawn geometry and keeps eligible seeds.
+    const auto &previous = m_parameters.airGapPositions.at(id);
+    setDisplacements(std::move(fields));
+    if (previous.innerAngle != angle || previous.outerAngle != 0.)
+        setAirGapAngle(id, angle, 0.);
+}
+
 void AnalysisSession::setAirGapAngle(AirGapId id, double inner, double outer)
 {
     requireAirGap(id);

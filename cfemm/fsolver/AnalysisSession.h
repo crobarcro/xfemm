@@ -345,6 +345,17 @@ public:
     /** Replace all per-occurrence fields in one validated edit. An empty
      * map restores the current rigid placements. No increments accumulate. */
     void setDisplacements(mesh::Displacements fields);
+    /** Stationary and rotating offsets in metres. The rotor is held
+     * rigid through rotorRadius. The air reaches zero displacement at
+     * fixedRadius, at or inside the inner circular trace. */
+    struct RotorMotion {
+        double rotorRadius, fixedRadius;
+        double staticX = 0., staticY = 0.;
+        double dynamicX = 0., dynamicY = 0.;
+    };
+    /** Specify an absolute mechanical position with a stationary stator.
+     * Replaces the entire displacement map and both AGE angles. */
+    void setEccentricPosition(AirGapId id, const RotorMotion &motion, double mechanicalDegrees);
     /** Stage one placement. Validate all staged welds together at the next
      * mesh preparation or synchronization, so a welded body can move as one. */
     void setInstanceTransform(std::size_t instance, const mesh::RigidTransform2D &transform);
