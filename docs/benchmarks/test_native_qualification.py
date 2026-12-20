@@ -6,6 +6,7 @@ import numpy as np
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
+from motion_cost import check_point, summarize, check_anchor
 
 
 class QualificationTests(unittest.TestCase):
@@ -35,6 +36,47 @@ class QualificationTests(unittest.TestCase):
             wrong[i, 0] += .001
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
+
+    def test_motion_flux_limit(self):
+        ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1.)
+        for j in range(3):
+            ref.update({f"name{j}": str(j + 1), f"current{j}": j + 1,
+                        f"flux{j}": 0., f"voltage{j}": 2.})
+        field = np.array([[0., 1.], [0., 0.], [1., 2.]])
+        trial = ([dict(ref, flux2=5e-9)], field)
+        compare(trial, ([ref], field))
+        with self.assertRaises(ValueError):
+            compare(trial, ([ref], field), flux_limits=(1e-9, 1e-5))
+
+    def test_motion_check(self):
+        row = dict(variant="exact", petsc=0, point=1, repeat=0, angle_deg=5.5,
+                   A=5., B=-2.5, C=-2.5, seed=1, retries=0, nodes=240906, rows=6120,
+                   orders=1, views=2, materializations=0, stored_bytes=2000, peak_T=2.88,
+                   assemblies=6, iterations=1000, factors=210, hits=0, symbolic=210,
+                   symbolic_builds=0, schur=210, loads=210, residual=1e-14, full_R=1e-10,
+                   private_R=1e-10, trace_R=1e-10, reject_check_s=0, mesh_s=0, setup_s=0,
+                   validation_s=0, edit_s=.1, factor_s=.5, local_s=1, expand_s=.1,
+                   post_s=.2, solve_s=3, assembly_s=1, linear_s=1.5, point_s=3.4)
+        check_point(row, "exact", 1)
+        for key, wrong in (("seed", 0), ("retries", 1), ("angle_deg", 5.25), ("hits", 1),
+                           ("symbolic", 168), ("private_R", 1e-7), ("post_s", .5),
+                           ("peak_T", float("nan")), ("orders", 2), ("repeat", 1)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_point(dict(row, **{key: wrong}), "exact", 1)
+        with self.assertRaises(ValueError):
+            check_anchor(dict(fx=-46.39524813))
+
+    def test_motion_cost_excludes_repeat_and_rejection(self):
+        def series(prefix):
+            return ([dict(run=1, setup_s=1, point_s=1, process_s=200, peak_KiB=100,
+                          assemblies=1, iterations=0, factors=0, symbolic=0,
+                          cumulative_s=value, reject_check_s=99) for value in prefix], None)
+        totals = list(summarize(dict(packed=series([4, 6, 10, 10]), gamg=series([5, 8, 9, 9]),
+                                     exact=series([3, 6, 8, 100]))))
+        self.assertEqual(totals[-1]["total_s"], 8)
+        self.assertEqual(totals[-1]["assemblies"], 3)
+        self.assertEqual(totals[-1]["vs_best"], 3)
+        self.assertEqual(totals[-1]["vs_gamg"], 1)
 
     def test_sector_tooth_force_and_circuit(self):
         ref = dict(A=0., B=0., C=0., slot0=-5., fx=18., fy=6., torque=.5, sweep="tooth")

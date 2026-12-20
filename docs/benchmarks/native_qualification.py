@@ -80,7 +80,7 @@ def read_series(root, divisor, sweep, run, variant):
     return points, arrays
 
 
-def compare(series, control):
+def compare(series, control, *, flux_limits=(1e-8, 1e-4)):
     points, fields = series
     ordinary, reference = control
     # L9 exports in template order and M7 in logical order. Require identical
@@ -103,7 +103,7 @@ def compare(series, control):
         for j, name in enumerate(names):
             if p[f"name{j}"] != name or abs(float(p[f"current{j}"]) - float(p[("A", "B", "C", "slot0")[j]])) >= 1e-12:
                 raise ValueError(f"point {i} unexpected circuit {j}")
-        for k, absolute, relative in (("current", 1e-12, 0), ("flux", 1e-8, 1e-4), ("voltage", 1e-10, 1e-6)):
+        for k, absolute, relative in (("current", 1e-12, 0), ("flux", *flux_limits), ("voltage", 1e-10, 1e-6)):
             deltas = []
             for j in range(len(names)):
                 v = float(ref[f"{k}{j}"])

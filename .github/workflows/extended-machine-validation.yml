@@ -13,6 +13,7 @@ on:
           - balanced
           - asymmetric
           - age-relative
+          - motion-cost
           - independent
           - independent-as-authored
           - independent-refined
@@ -35,6 +36,7 @@ permissions:
 
 jobs:
   full-ring:
+    if: inputs.suite != 'motion-cost'
     name: Machine ${{ inputs.suite || github.ref_name }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     container: buildpack-deps:trixie-scm
@@ -174,4 +176,46 @@ jobs:
         with:
           name: machine-${{ matrix.solver }}
           path: machine-${{ matrix.solver }}.log
+          if-no-files-found: ignore
+
+  motion-cost:
+    if: inputs.suite == 'motion-cost'
+    runs-on: ubuntu-24.04
+    container: buildpack-deps:trixie-scm
+    timeout-minutes: 135
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the paired legacy and PETSc benchmark
+        run: |
+          bash .github/scripts/native-toolchain.sh
+          apt-get install -y --no-install-recommends python3-numpy python3-scipy
+          cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=mpicxx \
+            -DXFEMM_USE_PETSc=ON -DXFEMM_MESHER_BACKEND=Tangle
+          cmake --build build --target native_machine_g5_5_test -j2
+      - name: Record machine and input versions
+        run: |
+          mkdir motion
+          {
+            git rev-parse HEAD
+            git -C build/_deps/tangle_upstream-src rev-parse HEAD
+            sha256sum mfemm/testing/radial_machine/data/radial_machine_tiled.json
+            mpicxx --version
+            pkg-config --modversion PETSc
+            lscpu
+          } | tee motion/environment.log
+      - name: Run six serial sweeps and compare recovered fields
+        run: |
+          bash docs/benchmarks/motion_cost.sh motion
+          python3 -B docs/benchmarks/motion_cost.py motion motion
+          cat motion/motion-cost-summary.csv
+      - name: Retain fields, resource records and failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: motion-cost
+          path: motion/
+          retention-days: 14
           if-no-files-found: ignore
