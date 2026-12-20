@@ -25,26 +25,34 @@ def schedule(divisor, sweep):
     return [(5.25, *drive) for drive in drives]
 
 
-def read_series(root, divisor, sweep, run, variant):
-    path, mode = variant.split("-")
-    stem = root / f"{divisor}-{run}-{variant}-{sweep}"
+def load_export(stem, count, n):
+    """Read one isolated process and its native double arrays (L9 and M7)."""
     elapsed, peak = stem.with_suffix(".time").read_text().split()
     if not (0 < float(elapsed) <= 4200 and 0 < int(peak) < 5 * 1024**2):
         raise ValueError(f"{stem} exceeded resource limits")
     points = []
     for line in stem.with_suffix(".log").read_text().splitlines():
+        if "benchmark failed" in line:
+            raise ValueError(line)
         if line.startswith("qualification "):
             points.append(dict(word.split("=", 1) for word in line.split()[1:]))
-    expected = schedule(divisor, sweep)
-    n = 240906 if divisor == 1 else 40329
-    plan = "ordinary" if path in ("gamg", "packed") else path
-    domains = 0 if plan == "ordinary" else (18 if plan == "triples" else 42) // divisor
     binary = stem.with_suffix(".bin")
-    if len(points) != len(expected) or binary.stat().st_size != 8 * (2 + len(points)) * n:
+    if len(points) != count or binary.stat().st_size != 8 * (2 + len(points)) * n:
         raise ValueError(f"{stem} incomplete run")
     arrays = np.memmap(binary, dtype=np.float64, mode="r", shape=(2 + len(points), n))
     if not np.isfinite(arrays).all():
         raise ValueError(f"{stem} non-finite field or coordinate")
+    return points, arrays, elapsed, peak
+
+
+def read_series(root, divisor, sweep, run, variant):
+    path, mode = variant.split("-")
+    stem = root / f"{divisor}-{run}-{variant}-{sweep}"
+    expected = schedule(divisor, sweep)
+    n = 240906 if divisor == 1 else 40329
+    plan = "ordinary" if path in ("gamg", "packed") else path
+    domains = 0 if plan == "ordinary" else (18 if plan == "triples" else 42) // divisor
+    points, arrays, elapsed, peak = load_export(stem, len(expected), n)
     total = float(points[0]["setup_s"])
     for i, p in enumerate(points):
         data = {k: float(v) for k, v in p.items()
@@ -75,7 +83,7 @@ def read_series(root, divisor, sweep, run, variant):
 def compare(series, control):
     points, fields = series
     ordinary, reference = control
-    # All paths use the same logical mesh and DOF ordering. Require identical
+    # L9 exports in template order and M7 in logical order. Require identical
     # coordinates before comparing every node with G5's global reference scale.
     if fields.shape != reference.shape or not np.array_equal(fields[:2], reference[:2]):
         raise ValueError("coordinate or ordering mismatch")
@@ -90,7 +98,8 @@ def compare(series, control):
             if delta > absolute + 1e-3 * abs(float(ref[k])):
                 raise ValueError(f"point {i} {k} mismatch {delta}")
             p[k + "_error"] = max(p.get(k + "_error", 0.), delta)
-        names = ["1", "2", "3"] + (["local_slot0"] if "name3" in ref else [])
+        fourth = "test_tooth" if ref.get("sweep") == "tooth" else "local_slot0"
+        names = ["1", "2", "3"] + ([fourth] if "name3" in ref else [])
         for j, name in enumerate(names):
             if p[f"name{j}"] != name or abs(float(p[f"current{j}"]) - float(p[("A", "B", "C", "slot0")[j]])) >= 1e-12:
                 raise ValueError(f"point {i} unexpected circuit {j}")
@@ -143,8 +152,12 @@ def main(root, output, sector_runs):
                 for points, summary in measure(root, divisor, sweep, run):
                     rows.extend(points)
                     summaries.append(summary)
+    write_tables(output, "native-qualification", rows, summaries)
+
+
+def write_tables(output, prefix, rows, summaries):
     for suffix, data in (("", rows), ("-summary", summaries)):
-        with (output / f"native-qualification{suffix}.csv").open("w", newline="") as f:
+        with (output / f"{prefix}{suffix}.csv").open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for p in data for k in p)),
                                     lineterminator="\n")
             writer.writeheader()

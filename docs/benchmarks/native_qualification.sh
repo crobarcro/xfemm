@@ -25,7 +25,7 @@ for variant in "$@"; do
         packed) plan=ordinary ;;
         gamg) plan=ordinary; export XFEMM_SOLVER_BACKEND=petsc; extra=(--multigrid) ;;
         global) plan=ordinary; export XFEMM_SOLVER_BACKEND=petsc; extra=(--multigrid); ordering=() ;;
-        hybrid-gamg) plan=hybrid; export XFEMM_SOLVER_BACKEND=petsc; extra=(--multigrid) ;;
+        tiles-gamg|triples-gamg|hybrid-gamg) plan=${path%-gamg}; export XFEMM_SOLVER_BACKEND=petsc; extra=(--multigrid) ;;
         tiles|triples|implicit|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples) ;;
         *) exit 2 ;;
     esac
