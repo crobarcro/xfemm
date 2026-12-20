@@ -1717,7 +1717,45 @@ std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, d
     return p;
 }
 
-void staticOffsets(const std::string &path, const std::string &external)
+// Optional redraw sensitivity at the largest positive displacement. Vary
+// area bounds independently while keeping the drawn arcs and currents fixed.
+void staticRefinement(const tiled::TiledModel &model, const std::string &external,
+                      const std::vector<double> &amps)
+{
+    FullRingMeasurements base;
+    for (const std::string pass : {"control", "air", "solids"}) {
+        auto drawing = staticDrawing(external, 0., .0002);
+        for (auto &label : drawing->labellist) {
+            if (label->isHole() || label->MaxArea <= 0.)
+                continue;
+            const bool air = drawing->blockproplist.at(label->BlockType)->BlockName == "Air";
+            const auto r = std::hypot(label->x, label->y);
+            if ((pass == "air" && air && r > .048 && r < .060) || (pass == "solids" && !air))
+                label->MaxArea *= .64;
+        }
+        auto backend = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession redraw(ModelDefinition(std::move(drawing)),
+                               std::make_shared<fmesher::TangleMesherBackend>(), backend);
+        for (std::size_t i = 0; i < amps.size(); ++i)
+            redraw.setCircuitCurrent(redraw.model().circuit(std::to_string(i + 1)), CComplex(amps[i]));
+        const auto trial = redraw.solve();
+        FPProc post;
+        check(post.OpenDocument(redraw.model().problem(), backend->solvedSolver(),
+                                 trial.real->nodal.magneticVectorPotential) && post.agelist.empty() &&
+              redraw.mesh()->periodicConstraints.empty(), "expected a static full redraw");
+        const auto value = measureFullRing(post, model, {});
+        std::cout << "J7 refinement=" << pass << " nodes=" << post.meshnode.size()
+                  << " Fx=" << value.rotorFx << " Fy=" << value.rotorFy
+                  << " T=" << value.rotorTorque << " E=" << value.energy
+                  << " phase1=" << value.circuits.at(0) << std::endl;
+        if (pass == "control")
+            base = value;
+        else
+            check(compareFullRing(base, value, pass.c_str(), false), "redraw sensitivity exceeded limits");
+    }
+}
+
+void staticOffsets(const std::string &path, const std::string &external, bool sensitivity)
 {
     using Clock = std::chrono::steady_clock;
     const auto seconds = [](Clock::time_point t) {
@@ -1729,6 +1767,9 @@ void staticOffsets(const std::string &path, const std::string &external)
     model.precision = 1.e-12;
     checkConventionalMaterialLaws(*readConventional(external), model);
     linearizeSteel(model.materialProps);
+    const std::vector<double> amps{1.25, -.625, -.625};
+    if (sensitivity)
+        return staticRefinement(model, external, amps);
     refineCoggingTileMesh(model, model.minAngle, .125, .0004, .000125);
     const auto start = Clock::now();
     fmesher::TangleMesherBackend mesher;
@@ -1746,7 +1787,6 @@ void staticOffsets(const std::string &path, const std::string &external)
     m.displacementLimits.minimumAreaRatio = .5;
     m.displacementLimits.minimumAngleDegrees = 15.;
     Machine machine(model, std::move(m));
-    const std::vector<double> amps{1.25, -.625, -.625};
     currents(machine, amps);
     std::cout << "J7 mesh_s=" << seconds(start) << std::endl;
     bool passed = true;
@@ -2650,10 +2690,11 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc == 4 && std::string(argv[2]) == "--static-offset") {
+    if (argc == 4 && (std::string(argv[2]) == "--static-offset" ||
+                      std::string(argv[2]) == "--static-refinement")) {
         try {
             std::cout << std::setprecision(12);
-            staticOffsets(argv[1], argv[3]);
+            staticOffsets(argv[1], argv[3], std::string(argv[2]) == "--static-refinement");
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "J7 FAILED: " << e.what() << '\n';
