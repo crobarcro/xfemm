@@ -600,13 +600,15 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start N4 with the [N3 motion sequence](benchmarks/linear-motion.md)
-   on the small sliding machine. Compare cold, eligible warm and fresh
-   nonlinear sessions. Include a rejected move before reusing any field.
-2. Use [K6](benchmarks/eccentric-machine.md) to check both force components
-   and circuit linkage under asymmetric drive, ovality and saturation.
-   Retain the [M7 ordinary controls](benchmarks/native-newton-qualification.md)
-   when measuring recovery and refactorisation costs.
+1. Start N5 with a small, explicit table of supported combinations.
+   Use [N3](benchmarks/linear-motion.md) and
+   [N4](benchmarks/nonlinear-motion.md) to distinguish linear recovery,
+   exact Newton updates, hybrid elimination and lagged PCG. Keep ordinary
+   native controls and opt-in research methods.
+2. Exercise one motion sequence through C++, Python, MATLAB and Octave.
+   Match the displacement frames, seed decisions, load signs and rejected
+   edits. Round-trip existing generator output before extending tiled JSON.
+   Keep the independent compact redraw and the extended ring separate.
 3. Use N6 to decide where to recommend the new paths. K5, M8 and O
    remain optional. Defer M8 until a specific workload justifies
    additional local nonlinear iterations.
@@ -777,9 +779,10 @@ ordinary solver wins. Keep approximate solves out of the exact path.
   materialised, ordinary native, explicit and implicit paths on identical
   geometry, then use an independent distorted full-ring reference.
   [Both air partitions, field errors and redraw checks](benchmarks/linear-motion.md).
-- [ ] **N4** Qualify combined nonlinear solves. Depends on N3, K6 and M7.
+- [x] **N4** Qualify combined nonlinear solves. Depends on N3, K6 and M7.
   Include asymmetric loading, ovality, saturation, force components,
   linkage, warm starts, rejected moves and a fresh-session control.
+  [Compact physical checks and full-machine stress test](benchmarks/nonlinear-motion.md).
 - [ ] **N5** Expose supported combinations in C++, Python, MATLAB and
   Octave. Depends on N4. Version any tiled JSON extension, exercise the
   mfemm/RNFoundry generator, round-trip old inputs unchanged and reject

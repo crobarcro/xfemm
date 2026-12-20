@@ -630,6 +630,28 @@ not replace this iteration. Compare both against the ordinary
 compressed field before interpreting iteration counts. The timings
 include verification overhead and give no general break-even count.
 
+### N4 combined nonlinear qualification
+
+Use [the N4 sequences](benchmarks/nonlinear-motion.md) for three
+separate decisions. An AGE-only turn and a current edit allow a
+previous field as an initial guess. A change in nodal geometry clears
+it. A rejected movement must leave the original state intact, including
+postprocessing and the converged seed.
+
+Exact Newton updates refactor every owner, even when the ordering and
+symbolic pattern survive. Hybrid elimination keeps nonlinear nodes
+global and reuses local linear factors only inside one solve. Lagged
+PCG uses old blocks as a preconditioner for the current full equations.
+Check the current step residuals and final equilibrium in each case.
+
+The compact `eccentric_machine_nonlinear_motion` CTest uses both exact
+air partitions, hybrid global air and lagged panels. The extended
+`native_machine_nonlinear_motion` test compares ordinary and exact
+tile solves on a 12-pole ring. The measured packed advantage there
+deserves a repeat with isolated processes and equal setup costs before
+changing any recommendation. PETSc trace solves were more expensive
+than ordinary PETSc in the same qualification.
+
 ## Nonlinear and hybrid paths
 
 At iterate $u$, the current native full-field step solves
@@ -871,7 +893,7 @@ Use the [M7 runner and validator](benchmarks/native-newton-qualification.md)
 for cost comparisons. A process owns a single solver. The benchmark
 exports the complete field in logical order and compares it with
 separate ordinary solves after timing. Use winding Lorentz forces on
-the sector. Retain the independent full-ring force checks for N4.
+the sector. See [N4](#n4-combined-nonlinear-qualification) for full-ring loads.
 
 For the lagged diagnostic only, `setNativeLaggedTrialLimit` accepts
 1 through 3,999 iterations after installing the partition. The allowance

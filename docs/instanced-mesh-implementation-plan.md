@@ -640,8 +640,9 @@ uses lagged factors only to precondition full PCG. The tooth reversal
 required bounded reuse and fresh factors on restart.
 [M7](benchmarks/native-newton-qualification.md) includes those costs
 in isolated cold and warm measurements. Ordinary solves won both
-sector schedules. Keep the research paths opt-in and revisit the
-nonlinear comparison on the combined N4 workload.
+sector schedules. Keep the research paths opt-in. The
+[N4 ring](benchmarks/nonlinear-motion.md) makes packed exact recovery
+a candidate for isolated follow-up timing.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and
@@ -728,8 +729,15 @@ warm-start eligibility independent of operator reuse.
 against materialised fields and ordinary native solves. It checks the
 two recovered fields independently against remeshed J7 full rings at
 (+0.10, 0) and (0, −0.20) mm. These are cold linear field starts.
-Keep explicit and implicit recovery opt-in. N4 must check nonlinear
-updates, seed eligibility and rejected moves separately.
+Keep explicit and implicit recovery opt-in.
+
+[N4](benchmarks/nonlinear-motion.md) checks saturated nonlinear
+motion with asymmetric loading, ovality and a rejected move. Compare
+every field to a fresh session, including the unchanged repeat. Both
+compact air partitions passed. The independent compact redraw checks
+force, torque, linkage and coenergy. The 12-pole nonlinear case uses
+one owner per tile and exceeds the steel table, so it checks numerical
+consistency only. Preserve these limits in the N5 support matrix.
 
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare
