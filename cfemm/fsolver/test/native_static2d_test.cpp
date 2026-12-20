@@ -1379,6 +1379,85 @@ bool testSymbolicNewton()
     return true;
 }
 
+// Six linear wedges and six B-H wedges. The two halves share both
+// endpoint seams. A second hybrid selection leaves two more wedges global.
+bool testHybridNewton()
+{
+    auto mesh = makeRing(12);
+    mesh.templates.push_back(makeWedgeTemplate(1., 2., 30.));
+    for (auto &element : mesh.templates[1].localMesh.elements)
+        element.regionAttribute = 2;
+    for (int i = 0; i < 6; ++i)
+        mesh.instances[i].templateIndex = 1;
+
+    const auto problem = []() {
+        auto model = makeNonlinearProblem();
+        auto air = std::make_unique<CMMaterialProp>();
+        air->BlockName = "air";
+        air->mu_x = air->mu_y = 1.;
+        model->blockproplist.push_back(std::move(air));
+        auto label = std::make_unique<CMBlockLabel>();
+        label->BlockType = 1;
+        label->BlockTypeName = "air";
+        label->InCircuit = 0;
+        label->Turns = -1;
+        model->labellist.push_back(std::move(label));
+        return model;
+    };
+    auto ordinary = std::make_shared<FSolverAnalysisBackend>();
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession reference(ModelDefinition(problem()), ordinary);
+    AnalysisSession candidate(ModelDefinition(problem()), backend);
+    for (auto *session : {&reference, &candidate}) {
+        session->setInstancedMesh(mesh);
+        session->setNativeInstanced(true);
+        session->setCircuitCurrent(session->model().circuit("phase"), 750.);
+        session->prepareMesh();
+    }
+    reference.setNativeWarmStart(true);
+    const auto expected = reference.solve();
+    const auto view = candidate.logicalView();
+    const auto partition = [&](std::size_t skip) {
+        std::vector<std::size_t> owners(12, 1);
+        std::fill_n(owners.begin(), 6, 0);
+        std::fill_n(owners.begin(), skip, ElementPartition::Global);
+        return std::make_shared<ElementPartition>(ElementPartition::byInstance(*view, owners));
+    };
+    // Selecting only steel must fail even though its initial permeability
+    // is linear. No automatic switch to full condensation or ordinary solve.
+    backend->setNativeHybridPartition(partition(6));
+    try {
+        candidate.solve();
+        REQUIRE(false);
+    } catch (const std::invalid_argument &error) {
+        REQUIRE(std::string(error.what()).find("private and retained") != std::string::npos);
+    }
+    REQUIRE(!backend->hasNativeSessionResult());
+    for (int skip : {0, 2, -1}) {
+        const bool hybrid = skip >= 0;
+        if (hybrid)
+            backend->setNativeHybridPartition(partition(skip), true);
+        else
+            backend->setNativeNewtonPartition(partition(0), true, {}, true);
+        const auto solution = candidate.solve();
+        REQUIRE(xfemm_test::compareNodalSolutions(expected, solution).passed);
+        const auto &r = backend->nativeSolveReport().first;
+        REQUIRE(!r.seedUsed && r.retainedDofs == (hybrid ? 19u + skip : 14u));
+        REQUIRE(r.domains == (hybrid ? 1u : 2u) && r.localElements + r.globalElements == 24);
+        REQUIRE(r.globalElements == (hybrid ? 12u + 2*skip : 0u));
+        REQUIRE(r.newtonSteps.size() > 1 && r.newtonSteps.back().correction);
+        for (std::size_t i = 0; i < r.newtonSteps.size(); ++i) {
+            const auto &s = r.newtonSteps[i];
+            const bool hit = hybrid && i;
+            REQUIRE(s.factorHits == hit && s.schurHits == hit && s.loadBuilds == r.domains);
+            REQUIRE(s.factorBuilds == r.domains - hit && s.schurBuilds == r.domains - hit);
+            REQUIRE(s.traceEntries && s.equationError >= 0. && s.updateError >= 0.);
+        }
+    }
+    REQUIRE(backend->nativeOrderingBuildCount() == 1 && !candidate.materializationCount());
+    return true;
+}
+
 // Checked ordinary and condensed Newton on a signed cut. The full reference
 // starts cold. Each condensed step is also checked at its own iterate.
 bool testNewtonCondensation()
@@ -1631,6 +1710,7 @@ int main()
         {"M1-Newton-condensation", testNewtonCondensation},
         {"M2-occurrence-tangents", testOccurrenceTangents},
         {"M3-symbolic-Newton", testSymbolicNewton},
+        {"M4-hybrid-Newton", testHybridNewton},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},
     };

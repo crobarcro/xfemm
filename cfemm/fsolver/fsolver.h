@@ -78,13 +78,15 @@ struct NativeNewtonCondensation {
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
     NativeSymbolicCache *symbolic = nullptr;
+    bool hybrid = false;
 };
 
 struct NativeNewtonStep {
     bool correction = false;
-    // Every private domain gets a new numerical factor, even on a
-    // symbolic hit. Factor time includes graph checks and any analysis.
-    std::size_t factorBuilds = 0;
+    // Full Newton refactors on symbolic hits. Hybrid may reuse exact
+    // linear operators. Both recompute loads at every step.
+    std::size_t factorBuilds = 0, factorHits = 0, schurBuilds = 0, schurHits = 0;
+    std::size_t loadBuilds = 0, traceEntries = 0;
     std::size_t symbolicBuilds = 0, symbolicHits = 0, symbolicBytes = 0;
     double factorSeconds = 0.;
     int iterations = 0;
@@ -101,7 +103,7 @@ struct NativeStaticSolveReport {
     std::size_t stiffnessReuses = 0;
     std::size_t volumeBatches = 0;
     double volumeAssemblySeconds = 0.;
-    // Partition diagnostics. Element and structural upper counts are linear only.
+    // Partition diagnostics. Structural upper counts are linear only.
     std::size_t domains = 0, retainedDofs = 0;
     std::size_t localElements = 0, globalElements = 0;
     std::size_t iiEntries = 0, ibEntries = 0, bbEntries = 0;

@@ -505,16 +505,36 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         throw std::invalid_argument("partition verification requires linear materials");
 
     std::vector<std::size_t> newtonOwners;
+    femm::NativeBlockCache hybridBlocks; // never survives this attempt
     if (newton) {
         if (!nonlinear || !isotropicNonlinear || PrevType != 0)
             throw std::invalid_argument("Newton condensation requires checked isotropic B-H materials");
         const femm::NativeDofPartition dofs(view, *partition, nodeproplist, lineproplist);
-        if (!dofs.interiorCount() || !dofs.retainedCount())
-            throw std::invalid_argument("Newton condensation needs private and retained rows");
         newtonOwners.resize(nodeCount);
         for (std::size_t i = 0; i < nodeCount; ++i)
             newtonOwners.at(mapped(i)) = dofs.owner(i);
-        report.retainedDofs = dofs.retainedCount();
+        constexpr auto global = femm::mesh::ElementPartition::Global;
+        for (const auto &range : partition->ranges()) {
+            if (range.owner == global) {
+                report.globalElements += range.end - range.first;
+                continue;
+            }
+            if (!newton->hybrid)
+                continue;
+            // Use resolved occurrence materials, including overrides. Even
+            // the cold linearised step must leave all B-H corners global.
+            for (auto e = range.first; e < range.end; ++e) {
+                if (!blockproplist[elementBlock[e]].BHpoints)
+                    continue;
+                ++report.globalElements;
+                for (auto node : view.elementNodes(e))
+                    newtonOwners.at(mapped(node)) = global;
+            }
+        }
+        report.localElements = elementCount - report.globalElements;
+        report.retainedDofs = std::count(newtonOwners.begin(), newtonOwners.end(), global);
+        if (report.retainedDofs == nodeCount || !report.retainedDofs)
+            throw std::invalid_argument("Newton condensation needs private and retained rows");
     }
 
     // Element coordinates and permuted connectivity are computed once and
@@ -1406,7 +1426,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (!trace)
                 throw std::runtime_error("missing Newton trace backend");
             auto recovered = femm::NativeRetainedSystem::solveNewtonStep(
-                L, *trace, newtonOwners, options.tolerance, newton->symbolic);
+                L, *trace, newtonOwners, options.tolerance, newton->symbolic,
+                newton->hybrid ? &hybridBlocks : nullptr);
             auto &step = report.newtonSteps.back();
             step.iterations = recovered.iterations;
             step.factorBuilds = recovered.reuse.factorBuilds;
@@ -1414,7 +1435,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             step.symbolicHits = recovered.reuse.symbolicHits;
             step.symbolicBytes = recovered.reuse.symbolicBytes;
             step.factorSeconds = recovered.reuse.factorSeconds;
-            report.domains = step.factorBuilds; // one fresh factor per private domain
+            step.factorHits = recovered.reuse.factorHits;
+            step.schurBuilds = recovered.reuse.schurBuilds;
+            step.schurHits = recovered.reuse.schurHits;
+            step.loadBuilds = recovered.reuse.loadBuilds;
+            step.traceEntries = recovered.upperEntries;
+            report.domains = step.factorBuilds + step.factorHits;
             step.traceResidual = recovered.residual;
             step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);
             step.interiorResidual = recovered.interiorResidual;

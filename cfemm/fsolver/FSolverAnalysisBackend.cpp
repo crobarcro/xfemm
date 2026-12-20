@@ -526,6 +526,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto symbolic = m_symbolicCache;
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
+        newton.hybrid = m_hybridNewton;
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;
         newton.observeTangent = m_observeTangent;

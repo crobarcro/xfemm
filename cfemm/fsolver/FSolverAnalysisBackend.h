@@ -129,6 +129,7 @@ public:
         m_solveRetained = solveRetained;
         m_symbolicCache.reset();
         m_condenseNewton = false;
+        m_hybridNewton = false;
         m_observeTangent = {};
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -153,6 +154,17 @@ public:
         m_condenseNewton = bool(m_partition);
         m_verifyNewtonSteps = verifySteps;
         m_nativeSeed.clear();
+    }
+
+    /** Condense only selected linear elements. Retain all nodes touching
+     * B-H or Global elements, in addition to the usual trace constraints.
+     * Exact operator reuse is confined to a single cold attempt. */
+    void setNativeHybridPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                  bool verifySteps = false, NativeTangentObserver observeTangent = {}) {
+        if (!plan)
+            throw std::invalid_argument("hybrid condensation requires a partition");
+        setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
+        m_hybridNewton = true;
     }
 
     struct NativeSolveReport {
@@ -211,7 +223,7 @@ private:
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
     bool m_linearQualification = false;
-    bool m_condenseNewton = false, m_verifyNewtonSteps = false;
+    bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     NativeTangentObserver m_observeTangent;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
