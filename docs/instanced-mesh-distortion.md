@@ -1,9 +1,9 @@
 # Distortion of instanced planar meshes
 
-**Proposed design for [I, J, K and N](instanced-mesh-task-breakdown.md#next-work).**
-The existing [rigid placement API](../cfemm/libfemm/mesh/InstancedMesh.h)
-can translate an individual occurrence. That alone cannot model an eccentric
-sliding gap. The first target is a full machine at one prescribed position,
+**Implemented through [J1](#j1-rigid-motion-about-a-declared-centre).**
+Rigid group motion alone cannot model an eccentric sliding gap. The
+[first geometry milestone](instanced-mesh-task-breakdown.md#milestone-j--distorted-meshes-at-a-fixed-position)
+targets a full machine at one prescribed position,
 with a rigid rotor and a conforming triangulated air gap. Retain the reference
 triangles whenever their displaced geometry passes validation.
 
@@ -133,6 +133,76 @@ revision on change and retains the previous field and trial on rejection.
 [Machine tests](../cfemm/fsolver/test/analysis_session_machine_test.cpp)
 exercise six-rotor solves on both paths and check the complete 42-tile
 fixture without a full solve.
+
+### J1 rigid motion about a declared centre
+
+Use [`AnalysisSession::setGroupPose`](../cfemm/fsolver/AnalysisSession.h)
+when the rotation centre and final translation are known separately.
+For a captured world point $p$, centre $c$ and world displacement $d$,
+the new point is $c + R_\alpha(p-c) + d$. The centre itself moves to
+$c+d$. Positive angles are counterclockwise mechanical degrees. All
+lengths are metres, including when the drawing uses different units.
+
+```cpp
+// Two welded occurrences on a mesh without a circular coupling.
+const auto body = session.assemblyGroup({0, 1});
+femm::AnalysisSession::GroupPose pose;
+pose.centerXMetres = 0.012;
+pose.centerYMetres = -0.004;
+pose.rotationDegrees = 15.;
+pose.translationXMetres = 0.0002;
+pose.translationYMetres = -0.0001;
+session.setGroupPose(body, pose);
+session.setGroupPose(body, {});  // restore the capture
+```
+
+Capture once. Each call replaces the pose relative to that capture.
+Use a zero angle for pure translation and zero displacement for rotation
+about a fixed point. Negating all parameters would generally give the
+wrong undo. Angles reduce to $(-180,180]$ before composing placements.
+Whole turns with zero displacement restore the capture. Repeating an
+unchanged placement preserves the current trial and eligible seed.
+
+J1 converts the pose to one world transform and uses the I4 transaction.
+It stores no additional coordinates. Translation preserves the orientation
+bits, including signed zeros used in the identity hashes. Rotation also
+moves constant magnet directions. Changed placements keep the ordering
+when connectivity and parity are unchanged, refresh coordinates and
+invalidate earlier trials and seeds. A nonfinite parameter, split weld or
+motion displacing a coupled AGE centre is rejected before publication.
+There is no air deformation or clearance check here.
+
+#### Regression checks
+
+* [`analysis_session_instanced`](../cfemm/fsolver/test/analysis_session_instanced_test.cpp)
+  moves two welded, previously rotated squares, one reflected, beside a
+  fixed square. A single explicit patch shares their connectivity and
+  supplies independent coordinates and magnetic directions. Compare
+  translation, a 90° turn about (1, 3) m, a clockwise turn with cosine
+  0.8 and sine −0.6 followed by a shift, undo and replay. Both native
+  and materialised paths check coordinates within $10^{-14}$ m and
+  fields with the existing G5 nodal comparison. Also exercise the
+  scalar and bulk coordinate readers, stale trials, warm seeds, rejected
+  changes, ordering and mesh storage.
+* [`analysis_session_machine` and `analysis_session_rotor_group`](../cfemm/fsolver/test/analysis_session_machine_test.cpp)
+  check the circular AGE guard and the checked-in full ring. On pinned
+  Tangle, rotating the six rotor tiles by 5.25° about the origin moved
+  22,494 of 240,906 nodes. The maximum distance from rotating each
+  original point directly was $3.69\times10^{-17}$ m. The stator stayed
+  fixed and undo restored every coordinate exactly. This full-ring
+  check covers geometry and partitions only. J7 will require a separate
+  offset solve with conforming air and an independent redraw.
+
+For a Release build with PETSc enabled, run from the checkout root.
+For a legacy-only build use just the first backend.
+
+```bash
+for backend in legacy petsc; do
+  XFEMM_SOLVER_BACKEND=$backend ctest --test-dir build \
+    -R '^analysis_session_(instanced|machine|rotor_group)$' \
+    --no-tests=error --output-on-failure -V
+done
+```
 
 ## Clearance and mesh acceptance
 

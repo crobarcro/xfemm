@@ -637,8 +637,8 @@ uses lagged factors only to precondition full PCG. The tooth reversal
 required bounded reuse and fresh factors on restart.
 [M7](benchmarks/native-newton-qualification.md) includes those costs
 in isolated cold and warm measurements. Ordinary solves won both
-sector schedules. Keep the research paths opt-in. Proceed with J1
-and revisit the nonlinear comparison on the combined N4 workload.
+sector schedules. Keep the research paths opt-in and revisit the
+nonlinear comparison on the combined N4 workload.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and
@@ -678,8 +678,14 @@ intact. A previous field may only be used as a checked initial guess.
 
 ### Stage 8 geometry
 
-Follow the [distortion design](instanced-mesh-distortion.md). First keep
-the magnetic solids rigid and move the air mesh. Prove a full-ring offset
+[J1](instanced-mesh-distortion.md#j1-rigid-motion-about-a-declared-centre)
+applies a rotation about a fixed world centre followed by a translation.
+It reuses I4's captured placements and checks the resulting coordinates,
+fields and undo against a single explicit patch. J2 should retain this
+control when adding a Cartesian displacement in a named frame.
+
+Follow the [distortion design](instanced-mesh-distortion.md). Keep
+the magnetic solids rigid while first deforming the air mesh. Prove a full-ring offset
 with no sliding element before introducing one. Reject a distorted circular
 air-gap element (AGE) interface. Check physical clearance, mesh quality and
 the room available to deform the air separately. Use full rings wherever
