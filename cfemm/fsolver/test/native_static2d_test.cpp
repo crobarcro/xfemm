@@ -645,10 +645,19 @@ bool testWeldedReuse()
         *b.logicalView(), {0, 0, 0, 0, 1, 1, 1, 1}));
     direct->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
     cached->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
+    cached->setNativePartitionTracing(true);
     const auto compare = [&](std::size_t misses) {
         const auto x = a.solve(), y = b.solve();
         REQUIRE(xfemm_test::compareNodalSolutions(x, y).passed);
         const auto &r = cached->nativeSolveReport().first.retained.reuse;
+        const auto &changes = cached->nativePartitionChanges();
+        std::size_t factors = 0, schurs = 0;
+        for (const auto &d : changes.domains) {
+            factors += d.second.factorInvalid();
+            schurs += d.second.schurInvalid();
+            REQUIRE(changes.cold || !d.second.interiorPattern);
+        }
+        REQUIRE(factors == r.factorBuilds && schurs == r.schurBuilds);
         REQUIRE(r.schurBuilds == misses && r.schurHits == 2 - misses);
         REQUIRE(r.factorBuilds == misses && r.factorHits == 2 - misses);
         return true;
@@ -665,6 +674,8 @@ bool testWeldedReuse()
         session->setInstanceTransform(7, frame);
     REQUIRE(compare(1));
     b.logicalView()->allNodeCoordinates(movedX, movedY);
+    const auto &tensor = cached->nativePartitionChanges();
+    REQUIRE(!tensor.movedNodes && !tensor.domains.at(0).ii && tensor.domains.at(1).ii);
     REQUIRE(x == movedX && y == movedY);
     REQUIRE(compare(0));
 
@@ -676,6 +687,8 @@ bool testWeldedReuse()
         session->setInstanceTransform(1, shifted);
     REQUIRE(compare(1));
     b.logicalView()->allNodeCoordinates(movedX, movedY);
+    const auto &geometry = cached->nativePartitionChanges();
+    REQUIRE(geometry.movedNodes && geometry.domains.at(0).ii && !geometry.domains.at(1).ii);
     REQUIRE(y != movedY);
     REQUIRE(compare(0));
     REQUIRE(cached->nativeOrderingBuildCount() == 1);

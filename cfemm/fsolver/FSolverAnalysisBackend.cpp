@@ -197,6 +197,8 @@ void FSolverAnalysisBackend::synchronizeNative(
     }
     if (m_symbolicCache && (topologyChanged || !m_nativeMode))
         m_symbolicCache.emplace();
+    if (topologyChanged || !m_nativeMode)
+        m_previousPartition.reset();
     if (m_blockCache && (topologyChanged || !m_nativeMode))
         m_blockCache.emplace();
     if (topologyChanged || seedGeometryChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
@@ -237,6 +239,7 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
     invalidateResult();
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
+    m_previousPartition.reset();
     m_nativeMode = false;
     if (m_symbolicCache)
         m_symbolicCache.emplace();
@@ -339,9 +342,12 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
         if (!enabled || m_nativeSeedBackend != kind)
             m_nativeSeed.clear();
+        std::unique_ptr<detail::NativePartitionSnapshot> snapshot;
         const auto attempt = [&](NativeStaticSolveReport &report, const std::vector<double> *seed) {
+            if (m_traceChanges)
+                snapshot = std::make_unique<detail::NativePartitionSnapshot>();
             return runNativeAttempt(*m_nativeView, m_nativeLabelBases, m_nativeAirGapPositions,
-                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed);
+                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed, snapshot.get());
         };
         const auto *seed = m_nativeSeed.empty() ? nullptr : &m_nativeSeed;
         auto &first = m_nativeSolveReport.first;
@@ -389,6 +395,13 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
             if (voltage)
                 realVoltage = voltage->re;
             result.real->circuits.push_back({CircuitId{i}, current.re, 0.0, realVoltage});
+        }
+        // Rejected attempts never become the next comparison baseline.
+        if (snapshot) {
+            snapshot->view = m_nativeView;
+            snapshot->angles = m_nativeAirGapPositions;
+            m_changes = snapshot->compare(*m_partition, m_previousPartition.get());
+            m_previousPartition = std::move(snapshot);
         }
         m_hasNativeSessionResult = true;
         return result;
@@ -488,7 +501,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     const mesh::LogicalMeshView &view, const std::vector<std::size_t> &instanceLabelBase,
     const std::map<std::string, std::pair<double, double>> &airGapPositions,
     const std::vector<std::size_t> &ordering, int bandwidth, BackendKind kind,
-    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed)
+    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed,
+    detail::NativePartitionSnapshot *snapshot)
 {
     m_lastSystem.reset();
     report.status = NativeStaticSolveReport::Status::SetupFailure;
@@ -543,7 +557,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
                                  m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery,
                                  m_blockCache ? &*m_blockCache : nullptr, m_linearQualification,
-                                 m_condenseNewton ? &newton : nullptr) != 1)
+                                 m_condenseNewton ? &newton : nullptr, snapshot) != 1)
         return false;
     if (symbolic)
         m_symbolicCache = std::move(symbolic);

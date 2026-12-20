@@ -53,6 +53,7 @@
 namespace femm {
 class FSolverAnalysisBackend;
 namespace mesh { class ElementPartition; }
+namespace detail { struct NativePartitionSnapshot; }
 struct NativeLocalBlock;
 using NativeBlockObserver = std::function<void(std::size_t, const NativeLocalBlock &)>;
 class LuaInstance;
@@ -217,7 +218,8 @@ public:
                        femm::NativeRecovery recovery = femm::NativeRecovery::None,
                        femm::NativeBlockCache *blockCache = nullptr,
                        bool qualifyLinear = false,
-                       const femm::NativeNewtonCondensation *newton = nullptr);
+                       const femm::NativeNewtonCondensation *newton = nullptr,
+                       femm::detail::NativePartitionSnapshot *snapshot = nullptr);
     /**
      * @brief WriteStatic2D
      * @param L

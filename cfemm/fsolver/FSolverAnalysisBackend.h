@@ -2,6 +2,7 @@
 #define XFEMM_FSOLVERANALYSISBACKEND_H
 
 #include "AnalysisSession.h"
+#include "NativePartitionChanges.h"
 #include "fsolver.h"
 
 #include <cstddef>
@@ -136,8 +137,27 @@ public:
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
         m_observeTangent = {};
+        setNativePartitionTracing(false);
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
+    }
+
+    /** After installing a linear plan, optionally retain one successful
+     * sparse assembly for exact comparison. Installing a plan or toggling
+     * tracing discards the previous comparison baseline. */
+    void setNativePartitionTracing(bool enabled) {
+        if (enabled && (!m_partition || m_condenseNewton))
+            throw std::invalid_argument("partition tracing requires a linear plan");
+        m_traceChanges = enabled;
+        m_previousPartition.reset();
+        m_changes = {};
+    }
+
+    /** Read only after a successful traced native session solve. */
+    const NativePartitionChanges &nativePartitionChanges() const {
+        if (!hasNativeSessionResult() || !m_previousPartition)
+            throw std::logic_error("no current native partition trace");
+        return m_changes;
     }
 
     /** Checked nonlinear diagnostic. Optionally compare each
@@ -237,7 +257,8 @@ private:
                           const std::map<std::string, std::pair<double, double>> &,
                           const std::vector<std::size_t> &, int, BackendKind,
                           NativeStaticSolveReport &, bool checkNonlinearResidual = false,
-                          const std::vector<double> *seed = nullptr);
+                          const std::vector<double> *seed = nullptr,
+                          detail::NativePartitionSnapshot *snapshot = nullptr);
     NativeSolveReport m_nativeSolveReport;
     // The seed is in internal solver units and the cached native DOF ordering.
     std::vector<double> m_nativeSeed;
@@ -250,6 +271,9 @@ private:
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
     std::shared_ptr<const mesh::ElementPartition> m_partition;
+    bool m_traceChanges = false;
+    std::unique_ptr<detail::NativePartitionSnapshot> m_previousPartition;
+    NativePartitionChanges m_changes;
     NativeBlockObserver m_observeBlock;
     std::optional<NativeBlockCache> m_blockCache;
     std::optional<NativeSymbolicCache> m_symbolicCache;
