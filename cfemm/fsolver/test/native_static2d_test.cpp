@@ -604,6 +604,29 @@ bool testNumericReuse()
         session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 20.);
     REQUIRE(compare(1, 1));
     REQUIRE(compare(0, 1));
+
+    // The third square has a distinct material. Move its actual nodes by
+    // exactly representable amounts, then strain every square differently.
+    // Unlike a rotated AGE, this exercises cache hits on changed geometry.
+    using Source = NativeReuseStatistics::Source;
+    Displacement2D translation;
+    translation.dx[0] = .125;
+    translation.dy[0] = .25;
+    for (auto *session : {&a, &b})
+        session->setDisplacements({{2, translation}});
+    REQUIRE(compare(0, 1));
+    const auto &hit = cached->nativeSolveReport().first.retained.reuse.decisions.at(2);
+    REQUIRE(hit.factor == Source::SameOwner && hit.schur == Source::SameOwner);
+    Displacements stretch;
+    for (std::size_t i = 0; i < 3; ++i)
+        stretch[i].dx[1] = .125*(i+1);
+    for (auto *session : {&a, &b})
+        session->setDisplacements(stretch);
+    REQUIRE(compare(3, 0));
+    REQUIRE(cached->nativeSolveReport().first.retained.reuse.factorBuilds == 3);
+    for (auto *session : {&a, &b})
+        session->setDisplacements({});
+    REQUIRE(compare(2, 1)); // only the preceding generation is eligible
     for (auto *session : {&a, &b})
         session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 1000.);
     REQUIRE(compare(0, 2));
