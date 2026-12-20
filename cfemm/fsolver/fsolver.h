@@ -89,6 +89,7 @@ struct NativeNewtonStep {
     // M6 counts preconditioner work separately from exact elimination.
     bool fieldSeedUsed = false;
     std::size_t laggedBuilds = 0, laggedBytes = 0, applications = 0, products = 0;
+    int restartedIterations = 0; // included in iterations
     double pcgResidual = -1.;
     // Full Newton refactors on symbolic hits. Hybrid may reuse exact
     // linear operators. Both recompute loads at every step.

@@ -139,12 +139,19 @@ private:
 };
 
 // Diagnostic full-space PCG. Construct once per Newton attempt from its
-// first constrained tangent. No saved load or field participates in apply().
+// first constrained tangent. Refresh only between PCG runs. No saved
+// load or field participates in apply().
 class NativeLaggedNewton {
 public:
     NativeLaggedNewton(LinearSystemBackend<double> &first, const std::vector<std::size_t> &owners);
     NativeRetainedResult solve(LinearSystemBackend<double> &current, double precision,
                                const std::vector<double> *seed = nullptr, int maxIterations = 4000) const;
+    // Bound a stale preconditioner trial. A restart uses the remaining
+    // iteration budget with fresh factors and a new Krylov space.
+    static constexpr int TrialLimit = 128;
+    NativeRetainedResult solveNext(LinearSystemBackend<double> &current, double precision,
+                                   const std::vector<std::size_t> &owners, int &discarded,
+                                   int trialLimit = TrialLimit);
     std::size_t domains() const { return blocks.recoveryBlocks.size(); }
     std::size_t factorBytes() const { return bytes; }
 

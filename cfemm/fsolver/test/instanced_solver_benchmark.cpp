@@ -1079,7 +1079,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                       << " interior=" << s.interiorResidual << " equation_error=" << s.equationError
                       << " update_error=" << s.updateError;
             if (lagged)
-                std::cout << " lagged_builds=" << s.laggedBuilds << " factor_bytes=" << s.laggedBytes
+                std::cout << " restarted_iterations=" << s.restartedIterations
+                          << " lagged_builds=" << s.laggedBuilds << " factor_bytes=" << s.laggedBytes
                           << " applications=" << s.applications << " products=" << s.products;
             if (compareHybrid)
                 std::cout << " hits=" << s.factorHits << " schur_builds=" << s.schurBuilds
@@ -1090,7 +1091,10 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         std::size_t iteration = 0, hits = 0;
         for (const auto &s : report.newtonSteps) {
             if (lagged) {
-                if (report.domains != domains || s.laggedBuilds != (iteration ? 0 : domains + 1) ||
+                const bool restart = s.restartedIterations != 0;
+                if ((restart && (!iteration || s.restartedIterations != femm::NativeLaggedNewton::TrialLimit ||
+                                 s.iterations <= s.restartedIterations)) ||
+                    report.domains != domains || s.laggedBuilds != (iteration && !restart ? 0 : domains + 1) ||
                     s.factorBuilds || s.factorHits || !s.laggedBytes || s.equationError < 0. || s.updateError < 0. ||
                     s.applications != std::size_t(s.iterations) || s.products != s.applications + 1 + s.fieldSeedUsed ||
                     !(s.pcgResidual >= 0. && s.pcgResidual <= 1.e-5))

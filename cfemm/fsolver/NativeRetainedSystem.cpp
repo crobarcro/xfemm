@@ -537,6 +537,12 @@ void NativeRetainedSystem::multiply(const std::vector<double> &x, std::vector<do
     stats.applySeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
 }
 
+namespace {
+struct PCGIterationLimit : std::runtime_error {
+    PCGIterationLimit() : std::runtime_error("native PCG iteration limit exceeded") {}
+};
+} // namespace
+
 // L8 and M6 both require a fixed SPD preconditioner per linear solve.
 // Recompute the true residual with the supplied current action at exit.
 template<class Multiply, class Precondition>
@@ -560,7 +566,7 @@ static void checkedPCG(const std::vector<double> &rhs, std::vector<double> &x,
     double previousDot = 0.;
     while (dot(residual, residual) > precision * precision * b2) {
         if (result.iterations >= limit)
-            throw std::runtime_error("native PCG iteration limit exceeded");
+            throw PCGIterationLimit();
         auto z = precondition(residual);
         const double rho = dot(residual, z);
         const double beta = result.iterations ? rho / previousDot : 0.;
@@ -797,6 +803,29 @@ std::vector<double> NativeLaggedNewton::apply(const std::vector<double> &r) cons
             z[block.rows[i]] = work[i];
     }
     return z;
+}
+
+NativeRetainedResult NativeLaggedNewton::solveNext(LinearSystemBackend<double> &current, double precision,
+                                                   const std::vector<std::size_t> &owners,
+                                                   int &discarded, int trialLimit)
+{
+    if (trialLimit < 1 || trialLimit >= 4000)
+        throw std::invalid_argument("invalid lagged PCG trial limit");
+    discarded = 0;
+    try {
+        return solve(current, precision, nullptr, trialLimit);
+    } catch (const PCGIterationLimit &) {
+        // Never change the preconditioner inside a CG recurrence. No trial
+        // field was published. Start from zero on the same equation.
+        discarded = trialLimit;
+    }
+    *this = NativeLaggedNewton(current, owners);
+    auto result = solve(current, precision, nullptr, 4000 - discarded);
+    result.iterations += discarded;
+    result.implicit.applications += discarded;
+    result.implicit.preconditionerSolves += discarded;
+    result.implicit.localSolves += 2 * domains() * discarded;
+    return result;
 }
 
 NativeRetainedResult NativeLaggedNewton::solve(LinearSystemBackend<double> &current, double precision,

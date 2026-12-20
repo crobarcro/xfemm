@@ -1444,11 +1444,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     if (!lagged) {
                         lagged = std::make_unique<femm::NativeLaggedNewton>(L, newtonOwners);
                         step.laggedBuilds = lagged->domains() + 1; // private factors and trace
+                        recovered = lagged->solve(L, options.tolerance, guess);
+                    } else {
+                        recovered = lagged->solveNext(L, options.tolerance, newtonOwners, step.restartedIterations);
+                        if (step.restartedIterations)
+                            step.laggedBuilds = lagged->domains() + 1;
                     }
                     step.fieldSeedUsed = guess != nullptr;
                     step.laggedBytes = lagged->factorBytes();
                     report.domains = lagged->domains();
-                    recovered = lagged->solve(L, options.tolerance, guess);
                     step.applications = recovered.implicit.preconditionerSolves;
                     step.products = recovered.implicit.applications;
                     step.pcgResidual = recovered.residual;

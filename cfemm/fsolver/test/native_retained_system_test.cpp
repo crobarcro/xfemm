@@ -127,13 +127,22 @@ void poorLaggedFactors()
     close(x[0], 1.);
     close(x[1], 2.);
     close(x[2], -1.);
+    int discarded = 0;
+    const std::vector<std::size_t> owners{1, mesh::ElementPartition::Global, 2};
+    const auto refreshed = lagged.solveNext(*field, 1.e-13, owners, discarded, 1);
+    check(discarded == 1 && refreshed.iterations == 2 && refreshed.implicit.applications == 3);
+    check(refreshed.implicit.preconditionerSolves == 2 && refreshed.implicit.localSolves == 8);
+    close(x[0], 1.);
+    close(x[1], 2.);
+    close(x[2], -1.);
+    check(lagged.solveNext(*field, 1.e-13, owners, discarded).iterations == 1 && discarded == 0);
     const std::vector<double> exact{1., 2., -1.};
     check(lagged.solve(*field, 1.e-13, &exact).iterations == 0);
     std::fill(b.begin(), b.end(), 0.);
     check(lagged.solve(*field, 1.e-13, &exact).iterations == 0);
     for (double v : x)
         close(v, 0.);
-    field->put(-1., 0, 0);
+    field->put(-4096., 0, 0);
     b[0] = 1.;
     try {
         lagged.solve(*field, 1.e-13);

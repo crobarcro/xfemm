@@ -169,8 +169,8 @@ public:
         m_hybridNewton = true;
     }
 
-    /** M6 diagnostic. Solve on all current rows with native PCG. Freeze
-     * the first block inverse as a preconditioner for this attempt only.
+    /** M6 diagnostic. Solve on all current rows with native PCG. Keep
+     * the block preconditioner within this attempt, refreshing on restart.
      * The selected backend provides assembly and optional verification. */
     void setNativeLaggedPartition(std::shared_ptr<const mesh::ElementPartition> plan,
                                   bool verifySteps = false, NativeTangentObserver observeTangent = {}) {
