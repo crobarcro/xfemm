@@ -611,6 +611,25 @@ change its last bits. Neither a motion type nor a small relative
 difference authorises reuse. Solution seeds have separate eligibility
 rules. N2 runs with cold field starts throughout.
 
+### N3 combined linear qualification
+
+Use [the N3 comparisons](benchmarks/linear-motion.md) to distinguish
+two questions. Does recovery solve the same constrained equations
+on the displaced triangles? Does the resulting field agree with a
+separately meshed model of the physical offset? The compact CTest
+`eccentric_machine_linear_motion` checks the first across six poses.
+The extended `native_machine_linear_motion_panels` and
+`native_machine_linear_motion_global` tests check both on the full
+ring. They retain the [N2](#n2-motion-reuse) plans, cold field starts
+and exact cache rules through a change in offset.
+
+The explicit comparison selects packed PCG or PETSc CG/GAMG for
+the trace. The implicit comparison uses the L8 matrix-free action
+and its own PCG iteration. Changing the full-system backend does
+not replace this iteration. Compare both against the ordinary
+compressed field before interpreting iteration counts. The timings
+include verification overhead and give no general break-even count.
+
 ## Nonlinear and hybrid paths
 
 At iterate $u$, the current native full-field step solves

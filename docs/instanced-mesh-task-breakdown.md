@@ -600,14 +600,13 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start N3 with the [N2 motion cases](benchmarks/motion-reuse.md).
-   Compare materialised and ordinary native solves with explicit and
-   implicit recovery on the same distorted geometry. Include a moving
-   collar and a distributed shape change before scaling to the J7 ring.
-2. Reuse the independent [J7 redraw](benchmarks/static-offset.md) for
-   physical checks. Keep the [K6 load controls](benchmarks/eccentric-machine.md)
-   and ordinary cold and warm [M7 comparisons](benchmarks/native-newton-qualification.md)
-   for N4.
+1. Start N4 with the [N3 motion sequence](benchmarks/linear-motion.md)
+   on the small sliding machine. Compare cold, eligible warm and fresh
+   nonlinear sessions. Include a rejected move before reusing any field.
+2. Use [K6](benchmarks/eccentric-machine.md) to check both force components
+   and circuit linkage under asymmetric drive, ovality and saturation.
+   Retain the [M7 ordinary controls](benchmarks/native-newton-qualification.md)
+   when measuring recovery and refactorisation costs.
 3. Use N6 to decide where to recommend the new paths. K5, M8 and O
    remain optional. Defer M8 until a specific workload justifies
    additional local nonlinear iterations.
@@ -774,9 +773,10 @@ ordinary solver wins. Keep approximate solves out of the exact path.
   reuse counters and fields with caching on and off.
   [Per-owner decisions](instanced-mesh-condensation.md#n2-motion-reuse)
   and [motion controls](benchmarks/motion-reuse.md).
-- [ ] **N3** Qualify combined linear solves. Depends on N2 and L9. Compare
+- [x] **N3** Qualify combined linear solves. Depends on N2 and L9. Compare
   materialised, ordinary native, explicit and implicit paths on identical
   geometry, then use an independent distorted full-ring reference.
+  [Both air partitions, field errors and redraw checks](benchmarks/linear-motion.md).
 - [ ] **N4** Qualify combined nonlinear solves. Depends on N3, K6 and M7.
   Include asymmetric loading, ovality, saturation, force components,
   linkage, warm starts, rejected moves and a fresh-session control.

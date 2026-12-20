@@ -724,6 +724,13 @@ machine operators, a collar edit keeps eight and a distributed rotor
 distortion keeps four. Continue to compare exact coefficients. Keep
 warm-start eligibility independent of operator reuse.
 
+[N3](benchmarks/linear-motion.md) qualifies both linear air partitions
+against materialised fields and ordinary native solves. It checks the
+two recovered fields independently against remeshed J7 full rings at
+(+0.10, 0) and (0, −0.20) mm. These are cold linear field starts.
+Keep explicit and implicit recovery opt-in. N4 must check nonlinear
+updates, seed eligibility and rejected moves separately.
+
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare
 physical observables with a separately drawn full annulus. Finally compare
