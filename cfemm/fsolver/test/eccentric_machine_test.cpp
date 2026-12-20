@@ -440,7 +440,7 @@ void motionReuse()
 
     // N1 compares independently assembled rows on the forced-rebuild side.
     // For this fixture every tile has a distinct exact operator.
-    enum class Change { Cold, Angle, Collar, Rotor, Current };
+    enum class Change { Cold, Angle, Collar, Rotor, Wrap, Current };
     const auto compare = [&](const char *name, Motion m, double degrees, Change change) {
         for (auto *s : {&control.session,&cached.session}) {
             s->setEccentricPosition(s->model().airGap("band"),m,degrees);
@@ -478,7 +478,8 @@ void motionReuse()
         }
         check(r.factorBuilds == factors && r.schurBuilds == schurs &&
               r.factorHits == 12-factors && r.schurHits == 12-schurs &&
-              !r.withinSolveHits && (change != Change::Angle || changes.interfaceChanged),
+              !r.withinSolveHits && (change != Change::Angle || changes.interfaceChanged) &&
+              (change != Change::Wrap || !changes.interfaceChanged),
               "incorrect motion reuse");
         for (auto *run : {&control,&cached})
             check(!run->session.materializationCount() && run->backend->nativeOrderingBuildCount() == 1 &&
@@ -492,9 +493,12 @@ void motionReuse()
         const double energy = std::abs(coenergy(p)-coenergy(q));
         const double fluxDensity = fieldError(p,q,0.); // both use the same drawn frame
         double flux = 0.;
-        for (int i : {0,1})
-            flux = std::max(flux,abs(p.GetFluxLinkage(i)-q.GetFluxLinkage(i)));
-        check(force < 1.e-7 && torque < 1.e-8 && energy < 1.e-8 && flux < 1.e-9 &&
+        for (int i : {0,1}) {
+            const double delta = abs(p.GetFluxLinkage(i)-q.GetFluxLinkage(i));
+            check(delta < 1.e-9, "different recovered circuit linkages");
+            flux = std::max(flux,delta);
+        }
+        check(force < 1.e-7 && torque < 1.e-8 && energy < 1.e-8 &&
               fluxDensity < 1.e-7, "different recovered motion fields or loads");
         std::cout << "N2 pose=" << name << " angle=" << degrees << " moved=" << changes.movedNodes
                   << " builds=" << factors << " hits=" << r.factorHits << " dA=" << field.maxAbsoluteError
@@ -510,6 +514,11 @@ void motionReuse()
     m.staticX = .0002;
     for (double angle : {0.,13.125,-6.375,0.})
         compare("mixed",m,angle,Change::Rotor);
+    m.dynamicX = m.dynamicY = 0.;
+    compare("static",m,0.,Change::Rotor);
+    compare("static",m,13.125,Change::Rotor);
+    compare("wrap",m,373.125,Change::Wrap);
+    compare("static",m,0.,Change::Rotor);
     m.radialAmplitude = .00012;
     compare("oval",m,0.,Change::Rotor);
     m.phaseDegrees = 17.;
