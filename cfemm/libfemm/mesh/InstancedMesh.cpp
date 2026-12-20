@@ -617,9 +617,21 @@ bool remapTopology(const InstancedMesh &instanced,
 
 } // namespace detail
 
+bool Displacement2D::Harmonic::operator==(const Harmonic &other) const
+{
+    return order == other.order && power == other.power && radius == other.radius &&
+           phaseDegrees == other.phaseDegrees && radial == other.radial && tangential == other.tangential;
+}
+
 bool Displacement2D::valid() const
 {
     const auto finite = [](double a) { return std::isfinite(a); };
+    if (harmonic) {
+        const auto &h = *harmonic;
+        if (!h.power || !finite(h.radius) || h.radius <= 0. || !finite(h.phaseDegrees) ||
+            !finite(h.radial) || !finite(h.tangential))
+            return false;
+    }
     return (frame == Frame::World || frame == Frame::Template) &&
            finite(originX) && finite(originY) &&
            std::all_of(dx.begin(), dx.end(), finite) && std::all_of(dy.begin(), dy.end(), finite);
@@ -628,7 +640,7 @@ bool Displacement2D::valid() const
 bool Displacement2D::operator==(const Displacement2D &other) const
 {
     return frame == other.frame && originX == other.originX && originY == other.originY &&
-           dx == other.dx && dy == other.dy;
+           dx == other.dx && dy == other.dy && harmonic == other.harmonic;
 }
 
 void Displacement2D::apply(double &x, double &y) const
@@ -637,6 +649,20 @@ void Displacement2D::apply(double &x, double &y) const
     const auto component = [&](const std::array<double, 4> &a) {
         return a[0] + a[1]*X + (a[2] + a[3]*X)*Y;
     };
+    // Evaluate both terms at the same reference point. A positive
+    // radial power gives a continuous zero limit at the origin.
+    if (harmonic) {
+        const auto &h = *harmonic;
+        const double r = std::hypot(X, Y);
+        if (r > 0.) {
+            const double phase = std::remainder(h.phaseDegrees, 360.) * Pi / 180.;
+            const double wave = std::pow(r / h.radius, h.power) *
+                                std::cos(h.order * (std::atan2(Y, X) - phase));
+            const double c = X / r, s = Y / r;
+            x += wave * (h.radial*c - h.tangential*s);
+            y += wave * (h.radial*s + h.tangential*c);
+        }
+    }
     x += component(dx);
     y += component(dy);
 }
@@ -1109,6 +1135,16 @@ MeshIdentities meshIdentities(const InstancedMesh &mesh,
             geometry.addDouble(value);
         for (double value : field.dy)
             geometry.addDouble(value);
+        geometry.addByte(field.harmonic.has_value());
+        if (field.harmonic) {
+            const auto &h = *field.harmonic;
+            geometry.addSize(h.order);
+            geometry.addSize(h.power);
+            geometry.addDouble(h.radius);
+            geometry.addDouble(h.phaseDegrees);
+            geometry.addDouble(h.radial);
+            geometry.addDouble(h.tangential);
+        }
     }
     keys.orientation = orientation.value();
     geometry.addUint64(keys.orientation);

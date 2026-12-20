@@ -334,3 +334,20 @@ The four rotated squares share a central point and include the seam
 from the last occurrence back to the first. The test checks both
 frames, rejection of a split weld, scalar and bulk coordinate readers,
 materialisation, immutable snapshots, replay, field equivalence and undo.
+
+## J3 affine and harmonic maps
+
+Set `dx[1] = 0.2` and `dy[2] = -0.1` to stretch x by 1.2 and y
+by 0.9 about the declared origin. A polar term can be added at the
+same reference point. With `Harmonic{n, p, R, phaseDegrees, a, b}`
+it contributes
+
+$$
+(r/R)^p\cos(n(\theta-\phi))(a e_r + b e_\theta).
+$$
+
+The order is integral, the radius and integer power are positive and
+the contribution at the origin is zero. Both amplitudes are in metres.
+Use the world frame for a continuous oval across tiles. The regression
+checks axis extrema and diagonal zeros for a two-lobed oval, then a
+phase-shifted quadratic envelope with both components nonzero.

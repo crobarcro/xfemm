@@ -127,12 +127,61 @@ void cartesian()
     assert(session.logicalView()->identities().geometry == b.geometry);
     assert(!session.materializationCount() && backend->nativeOrderingBuildCount() == 1);
 }
+
+void shapeModes()
+{
+    AnalysisSession session(ModelDefinition(problem()), std::make_shared<FSolverAnalysisBackend>());
+    session.setNativeInstanced(true);
+    session.setInstancedMesh(squares());
+    session.prepareMesh();
+    const auto original = session.logicalView();
+    const auto check = [&](MeshIndex node, double X, double Y) {
+        double x, y;
+        session.logicalView()->nodeCoordinates(node, x, y);
+        assert(std::hypot(x-X, y-Y) < 1.e-14);
+    };
+
+    Displacement2D stretch;
+    stretch.originX = .5;
+    stretch.dx[1] = .2;
+    stretch.dy[2] = -.1;
+    session.setDisplacements(all(stretch));
+    check(0, -.1, 0.);
+    check(2, 1.1, .9);
+    check(original->nodeFor(2, 2), -1.3, -.9);
+
+    Displacement2D oval;
+    oval.harmonic = Displacement2D::Harmonic{2, 1, 1., 0., .08, 0.};
+    session.setDisplacements(all(oval));
+    const auto shape = session.logicalView();
+    check(0, 0., 0.);
+    check(1, 1.08, 0.);
+    check(2, 1., 1.);
+    check(3, 0., .92);
+    check(original->nodeFor(2, 1), -1.08, 0.);
+    check(original->nodeFor(3, 1), 0., -.92);
+
+    // At 45 degrees the phase is zero and r^2 = 2. At 135
+    // degrees the wave reverses. Test both components in world axes.
+    Displacement2D mode;
+    mode.harmonic = Displacement2D::Harmonic{2, 2, 1., 45., .01, .02};
+    session.setDisplacements(all(mode));
+    const double q = .01 * std::sqrt(2.);
+    check(2, 1.-q, 1.+3.*q);
+    check(original->nodeFor(1, 2), -1.+3.*q, 1.+q);
+    check(1, 1., 0.);
+    assert(session.logicalView()->identities().geometry != shape->identities().geometry);
+    mode.harmonic->power = 0;
+    reject([&] { session.setDisplacements(all(mode)); }, "invalid displacement");
+    check(2, 1.-q, 1.+3.*q);
+}
 } // namespace
 
 int main()
 {
     try {
         cartesian();
+        shapeModes();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

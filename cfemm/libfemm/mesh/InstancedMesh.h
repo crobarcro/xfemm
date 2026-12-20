@@ -49,6 +49,16 @@ struct Displacement2D {
     double originX = 0., originY = 0.;
     std::array<double, 4> dx{}, dy{};
 
+    /** Optional polar term. Both amplitudes are lengths at the reference
+     * radius. Positive tangential displacement points counterclockwise. */
+    struct Harmonic {
+        unsigned order = 2, power = 1;
+        double radius = 1., phaseDegrees = 0.;
+        double radial = 0., tangential = 0.;
+        bool operator==(const Harmonic &other) const;
+    };
+    std::optional<Harmonic> harmonic;
+
     bool valid() const;
     bool operator==(const Displacement2D &other) const;
     void apply(double &x, double &y) const;

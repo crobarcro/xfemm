@@ -647,7 +647,7 @@ fields or cache hits.
 - [x] **J2** Evaluate a Cartesian displacement from reference coordinates in
   a named frame. Depends on J1. Verify a shared seam, wraparound, origin
   handling and path independence under repeated parameter changes.
-- [ ] **J3** Add affine and radial/tangential harmonic examples. Depends on
+- [x] **J3** Add affine and radial/tangential harmonic examples. Depends on
   J2. Check analytic positions for an oval and a radius-dependent mode.
 - [ ] **J4** Deform a triangulated air layer between prescribed boundaries.
   Depends on J2. Verify both boundary traces, unchanged solid geometry for
