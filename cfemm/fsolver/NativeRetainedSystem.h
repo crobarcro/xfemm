@@ -100,6 +100,10 @@ public:
                                const std::vector<double> *fullSeed = nullptr);
 
 private:
+    friend class NativeLaggedNewton;
+    static NativeRetainedSystem extractNewton(LinearSystemBackend<double> &field,
+        const std::vector<std::size_t> &owners, NativeSymbolicCache *symbolic, NativeBlockCache *linear);
+    std::vector<int> coalesceUpper();
     struct RecoveryBlock {
         struct Coupling {
             std::size_t local;
@@ -132,6 +136,23 @@ private:
     std::map<int, double> fixed;
     std::vector<std::tuple<int, int, bool>> pairs;
     double schurSeconds = 0.;
+};
+
+// Diagnostic full-space PCG. Construct once per Newton attempt from its
+// first constrained tangent. No saved load or field participates in apply().
+class NativeLaggedNewton {
+public:
+    NativeLaggedNewton(LinearSystemBackend<double> &first, const std::vector<std::size_t> &owners);
+    NativeRetainedResult solve(LinearSystemBackend<double> &current, double precision,
+                               const std::vector<double> *seed = nullptr, int maxIterations = 4000) const;
+    std::size_t domains() const { return blocks.recoveryBlocks.size(); }
+    std::size_t factorBytes() const { return bytes; }
+
+private:
+    std::vector<double> apply(const std::vector<double> &residual) const;
+    NativeRetainedSystem blocks;
+    std::unique_ptr<NativeLocalSchur> trace;
+    std::size_t bytes = 0;
 };
 
 } // namespace femm

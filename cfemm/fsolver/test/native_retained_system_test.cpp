@@ -94,12 +94,62 @@ void reject(F operation)
     throw std::runtime_error("invalid retained assembly accepted");
 }
 
+// An identity preconditioner is deliberately poor for the new coupled
+// tangent. Applying it directly would return b instead of (1,2,-1).
+void poorLaggedFactors()
+{
+    auto field = create_backend<double>(default_backend_kind());
+    check(field && field->create(3, 0));
+    for (int i = 0; i < 3; ++i)
+        field->put(1., i, i);
+    NativeLaggedNewton lagged(*field, {1, mesh::ElementPartition::Global, 2});
+    field->put(4096., 0, 0);
+    field->put(-2., 0, 1);
+    field->put(3., 1, 1);
+    field->put(-1., 1, 2);
+    field->put(2., 2, 2);
+    auto &b = field->rhs();
+    b[0] = 4092.;
+    b[1] = 5.;
+    b[2] = -4.;
+    auto &x = field->solution();
+    std::fill(x.begin(), x.end(), 7.);
+    try {
+        lagged.solve(*field, 1.e-13, nullptr, 1);
+        check(false);
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("iteration limit") != std::string::npos);
+    }
+    for (double v : x)
+        close(v, 7.);
+    const auto report = lagged.solve(*field, 1.e-13);
+    check(report.iterations >= 3 && report.residual < 1.e-12);
+    close(x[0], 1.);
+    close(x[1], 2.);
+    close(x[2], -1.);
+    const std::vector<double> exact{1., 2., -1.};
+    check(lagged.solve(*field, 1.e-13, &exact).iterations == 0);
+    std::fill(b.begin(), b.end(), 0.);
+    check(lagged.solve(*field, 1.e-13, &exact).iterations == 0);
+    for (double v : x)
+        close(v, 0.);
+    field->put(-1., 0, 0);
+    b[0] = 1.;
+    try {
+        lagged.solve(*field, 1.e-13);
+        check(false);
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("non-SPD") != std::string::npos);
+    }
+}
+
 // Two cubic interior laws, one shared trace t and a prescribed d=1.25.
 // F = (2a+a^3-t-d-.75, 4t-a-b-4, 3b+b^3-t+5, 2(d-1.25)).
 // After imposing d the exact root is (1,1,-1,1.25).
 void analyticalNewton()
 {
     const auto global = mesh::ElementPartition::Global;
+    std::unique_ptr<NativeLaggedNewton> lagged;
     std::vector<double> u{.5, -.25, .25, 0.};
     for (int step = 0; step < 10; ++step) {
         const double a = u[0], b = u[2];
@@ -135,6 +185,12 @@ void analyticalNewton()
                 close(rhs[3], 2.*(1.25 - u[3]));
             }
             auto &x = field->solution();
+            if (!lagged)
+                lagged = std::make_unique<NativeLaggedNewton>(*field, std::vector<std::size_t>{7, global, 9, global});
+            const auto pcg = lagged->solve(*field, 1.e-13, correction ? nullptr : &u);
+            check(pcg.residual < 1.e-11 && pcg.implicit.preconditionerSolves == std::size_t(pcg.iterations));
+            for (int j = 0; j < 4; ++j)
+                close(x[j], expected[j] - (correction ? u[j] : 0.));
             const auto result = NativeRetainedSystem::solveNewtonStep(
                 *field, *trace, {7, global, 9, global}, 1.e-13);
             check(result.recovered && result.reuse.factorBuilds == 2 &&
@@ -345,6 +401,7 @@ int main()
     try {
         reuseOperators();
         analyticalNewton();
+        poorLaggedFactors();
         analyticalHybrid();
         implicitActions();
         std::vector<double> x;
