@@ -55,13 +55,14 @@ def test_motion_sequence(tmp_path):
         print("motion nodes", first["nodeCount"], "ordinary", ordinary, "recovered", expected)
         np.testing.assert_allclose(initial["A"], reference, atol=1e-7)
         np.testing.assert_allclose(expected, ordinary, atol=1e-6)
-        # Keep the original N5 anchor on its discretisation. Across meshes
-        # use the N4 physical gate on each signed component.
-        anchor = [.92310161, 2.74257021, -7.17401174]
-        if first["nodeCount"] == 17216:
-            np.testing.assert_allclose(expected, anchor, atol=1e-5)
-        else:
-            np.testing.assert_allclose(expected, anchor, rtol=1e-3, atol=1e-7)
+        # Archived ordinary solves on the N5 and Ubuntu 26.04 meshes.
+        # Keep the original absolute limit on each known discretisation.
+        anchors = {
+            17216: [.92310161, 2.74257021, -7.17401174],
+            17188: [.92256466, 2.74268089, -7.17389847],
+        }
+        assert first["nodeCount"] in anchors, "check ordinary loads on new motion discretisation"
+        np.testing.assert_allclose(expected, anchors[first["nodeCount"]], atol=1e-5)
         for options in [("explicit",), ("hybrid", "panels", "air"), ("newton", "tiles", "air"),
                         ("lagged", "global", "air"), ("newton", "global", "steel"),
                         ("newton", "global"), ("newton", "guess"), ("missing",)]:
