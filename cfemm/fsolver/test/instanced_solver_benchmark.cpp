@@ -96,7 +96,7 @@ struct Options {
     bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
-    bool tooth() const { return newton == "tooth" || newton == "symbolic"; }
+    bool tooth() const { return newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth"; }
 };
 
 struct Report {
@@ -828,7 +828,7 @@ struct ToothSurvey {
         return steel;
     }
 
-    void finish(std::size_t assemblies, const std::string &plan, double current) const
+    std::size_t finish(std::size_t assemblies, const std::string &plan, double current) const
     {
         const auto steel = checkCoverage(assemblies);
         std::cout << std::setprecision(17) << "tooth_check plan=" << plan << " current=" << current
@@ -856,6 +856,7 @@ struct ToothSurvey {
         } else if (!(target.flux/target.area < 1. && target.incremental/target.area > 1000.)) {
             throw std::runtime_error("missing unsaturated tooth control");
         }
+        return steel;
     }
 };
 
@@ -890,7 +891,7 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
     const auto view = session.logicalView();
     const auto plan = machinePartition(session, model, options);
     const bool tooth = options.tooth();
-    const bool compareHybrid = options.newton == "hybrid";
+    const bool compareHybrid = options.newton == "hybrid" || options.newton == "hybrid-tooth";
     const bool symbolic = options.newton == "symbolic" || compareHybrid;
     std::shared_ptr<ToothSurvey> survey;
     if (tooth) {
@@ -913,6 +914,7 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
     };
     std::shared_ptr<FSolverAnalysisBackend> mixed;
     std::unique_ptr<AnalysisSession> hybrid;
+    std::shared_ptr<ToothSurvey> mixedSurvey;
     if (compareHybrid) {
         steps = {loads.at(1), loads.at(4), loads.at(3)};
         mixed = makeBackend();
@@ -920,10 +922,11 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         hybrid->setInstancedMesh(session.instancedMesh().value());
         hybrid->setNativeInstanced(true);
         hybrid->synchronize();
-        survey = std::make_shared<ToothSurvey>(*hybrid);
+        mixedSurvey = std::make_shared<ToothSurvey>(*hybrid);
         mixed->setNativeHybridPartition(linearRegions(*hybrid), true,
-            [survey](const femm::NativeTangentSample &s) { survey->observe(s); });
-    } else if (tooth)
+            [mixedSurvey](const femm::NativeTangentSample &s) { mixedSurvey->observe(s); });
+    }
+    if (tooth)
         steps = {{5.25, 0., 0., 0., 5.}, {5.25, 0., 0., 0., -5.}};
     else if (options.newton == "series")
         steps = {loads.at(0), loads.at(2), loads.at(4), loads.at(3), {8., 1.25, -.625, -.625, 1.25}};
@@ -1016,6 +1019,7 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                   << " max_voltage_V=" << circuits.second << " torque_error_Nm=" << torqueError << std::endl;
         if (!hybrid)
             continue;
+        mixedSurvey->reset();
         const auto solution = hybrid->solve();
         const auto &r = mixed->nativeSolveReport().first;
         if (r.status != femm::NativeStaticSolveReport::Status::Converged || r.seedUsed ||
@@ -1034,9 +1038,10 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 throw std::runtime_error("incorrect hybrid linear operator reuse");
             printStep("hybrid", iteration++, s);
         }
-        const auto steel = survey->checkCoverage(r.assemblies);
-        if (i == 1 && !survey->saturated)
-            throw std::runtime_error("missing saturated steel in high-load case");
+        // Balanced excitation can leave the same deeply saturated magnet
+        // corners at both loads. Use the M2 tooth contrast for saturation.
+        const auto steel = tooth ? mixedSurvey->finish(r.assemblies, "hybrid", steps[i].slot)
+                                 : mixedSurvey->checkCoverage(r.assemblies);
         MachineLoads c;
         const auto outputs = nativeCircuits(*hybrid, *mixed, &c, gap);
         const auto hybridField = xfemm_test::compareNodalSolutions(reference, solution);
@@ -1050,9 +1055,9 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         std::cout << "newton_check plan=hybrid point=" << i << " nodes=" << view->nodeCount()
                   << " retained=" << r.retainedDofs << " domains=" << r.domains
                   << " local=" << r.localElements << " global=" << r.globalElements
-                  << " steel=" << steel << " saturated=" << survey->saturated
-                  << " matrix_error=" << survey->matrixError << " load_error=" << survey->loadError
-                  << " mu_error=" << survey->muError << " assemblies=" << r.assemblies
+                  << " steel=" << steel << " saturated=" << mixedSurvey->saturated
+                  << " matrix_error=" << mixedSurvey->matrixError << " load_error=" << mixedSurvey->loadError
+                  << " mu_error=" << mixedSurvey->muError << " assemblies=" << r.assemblies
                   << " residual=" << r.finalNonlinearResidual << " max_A=" << hybridField.maxAbsoluteError
                   << " max_flux_Wb=" << physical.first << " max_voltage_V=" << physical.second
                   << " torque_error_Nm=" << std::abs(a.torque - c.torque)
@@ -1549,7 +1554,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
