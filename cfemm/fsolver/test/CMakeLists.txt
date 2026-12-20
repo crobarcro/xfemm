@@ -203,6 +203,13 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_8_prepare_independent_fixture PROPERTIES
         FIXTURES_SETUP g58_independent_fixture
         LABELS "magnetics;RNFoundry;G5.8;extended-machine")
+    add_test(NAME native_machine_static_offset
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --static-offset
+          "${g58_prepared_fixture}")
+    set_tests_properties(native_machine_static_offset PROPERTIES
+        FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 7200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;J7;extended-machine")
     add_test(NAME native_machine_g5_8_independent_full
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
           "${g58_prepared_fixture}" 0.125 0.0004 --keep-tiled-min-angle

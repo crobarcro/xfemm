@@ -574,8 +574,8 @@ FullRingTraction integrateFullRingTraction(FPProc &post, const std::string &gap,
 void selectFullRingRotor(FPProc &post, const std::string &gap)
 {
     int bound = -1;
-    check(post.AGEBoundNumFromName(gap, bound), "full-ring AGE not found");
-    const auto innerRadius = post.agelist.at(bound).ri;
+    check(gap.empty() || post.AGEBoundNumFromName(gap, bound), "full-ring AGE not found");
+    const auto innerRadius = gap.empty() ? .05716 : post.agelist.at(bound).ri;
     std::size_t rotor = 0;
     for (auto &label : post.blocklist) {
         label.IsSelected = false;
@@ -653,15 +653,17 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
     selectAll(true);
     value.energy = post.BlockIntegral(2).re;
     value.coenergy = post.BlockIntegral(17).re;
-    CComplex gapEnergy, ageFx, ageFy;
-    check(post.gapTimeAvgStoredEnergyIntegral(gap, gapEnergy) == FPProcError::NoError &&
-          post.gapDCTorqueIntegral(gap, value.ageTorque) == FPProcError::NoError &&
-          post.gapDCForceIntegral(gap, ageFx, ageFy) == FPProcError::NoError,
-          "full-ring AGE observables unavailable");
-    value.energy += gapEnergy.re;
-    value.coenergy += gapEnergy.re;
-    value.ageFx = ageFx.re;
-    value.ageFy = ageFy.re;
+    if (!gap.empty()) {
+        CComplex gapEnergy, ageFx, ageFy;
+        check(post.gapTimeAvgStoredEnergyIntegral(gap, gapEnergy) == FPProcError::NoError &&
+              post.gapDCTorqueIntegral(gap, value.ageTorque) == FPProcError::NoError &&
+              post.gapDCForceIntegral(gap, ageFx, ageFy) == FPProcError::NoError,
+              "full-ring AGE observables unavailable");
+        value.energy += gapEnergy.re;
+        value.coenergy += gapEnergy.re;
+        value.ageFx = ageFx.re;
+        value.ageFy = ageFy.re;
+    }
 
     selectFullRingRotor(post, gap);
     check(post.MakeMask() && post.bHasMask, "full-ring rotor stress mask failed");
@@ -699,7 +701,7 @@ void checkFullRingMagnets(FPProc &post, const tiled::TiledModel &model)
 }
 
 bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &b,
-                     const char *path)
+                     const char *path, bool withAge = true)
 {
     bool passed = true;
     const auto checkDifference = [&](const char *name, const std::vector<double> &x,
@@ -723,7 +725,7 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
             scale = std::max(scale, std::max(std::abs(x[i]), std::abs(y[i] + gauge)));
         }
         const double limit = abs + rel * scale;
-        std::cout << "G5.8 path=" << path << " observable=" << name
+        std::cout << (withAge ? "G5.8" : "J7") << " path=" << path << " observable=" << name
                   << " conventional_first=" << x.front() << " tiled_first=" << y.front()
                   << " worst_index=" << worst
                   << " conventional_at_worst=" << x[worst] << " tiled_at_worst=" << y[worst]
@@ -743,9 +745,11 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
     checkDifference("winding_Wbturn", a.winding, b.winding, 2e-6, 0.05);
     checkDifference("energy_J", {a.energy}, {b.energy}, 0., 0.03);
     checkDifference("coenergy_J", {a.coenergy}, {b.coenergy}, 0., 0.03);
-    checkDifference("AGE_torque_Nm", {a.ageTorque}, {b.ageTorque}, 0.02, 0.15);
+    if (withAge)
+        checkDifference("AGE_torque_Nm", {a.ageTorque}, {b.ageTorque}, 0.02, 0.15);
     checkDifference("rotor_torque_Nm", {a.rotorTorque}, {b.rotorTorque}, 0.02, 0.35);
-    checkDifference("AGE_force_N", {a.ageFx, a.ageFy}, {b.ageFx, b.ageFy}, 0.1, 0.15);
+    if (withAge)
+        checkDifference("AGE_force_N", {a.ageFx, a.ageFy}, {b.ageFx, b.ageFy}, 0.1, 0.15);
     checkDifference("rotor_force_N", {a.rotorFx, a.rotorFy}, {b.rotorFx, b.rotorFy}, 0.1, 0.15);
     return passed;
 }
@@ -1583,6 +1587,265 @@ void linearizeSteel(Materials &materials)
     check(changed, "missing 1117 Steel material");
 }
 
+// Replace the full-circle coupling with welded air. Use the actual ordered
+// tile traces so adjacent tiles share even the corner at wraparound.
+void bridgeStaticGap(mesh::InstancedMesh &m, int airMaterial)
+{
+    using namespace mesh;
+    check(m.instances.size() == 42 && m.airGapCouplings.size() == 1,
+          "expected the entire 6+36 machine");
+    const auto gap = m.airGapCouplings.front();
+    std::vector<MaterializationDiagnostic> errors;
+    const auto source = LogicalMeshView::build(m, errors);
+    check(source.valid(), "invalid reference traces");
+    const MeshIndex count = (m.templates.at(gap.innerTemplate).seams.at(gap.innerSeam)
+                            .orderedNodes.size() - 1) * 6;
+    const MeshIndex layers = 6;
+    MeshTemplate air;
+    MeshInstance band;
+    band.templateIndex = m.templates.size();
+    auto &a = air.localMesh;
+    a.nodes.resize(count * (layers + 1));
+    const double turn = 2. * std::acos(-1.);
+    for (std::size_t i = 0; i < m.instances.size(); ++i) {
+        const auto t = m.instances[i].templateIndex;
+        const bool inner = t == gap.innerTemplate;
+        const auto side = inner ? gap.innerSeam : gap.outerSeam;
+        TemplateSeam seam{"air" + std::to_string(i), {}};
+        for (auto local : m.templates.at(t).seams.at(side).orderedNodes) {
+            double x, y;
+            source.nodeCoordinates(source.nodeFor(i, local), x, y);
+            const auto column = std::llround((1. + std::atan2(y, x) / turn) * count) % count;
+            const MeshIndex node = column + (inner ? 0 : count * layers);
+            a.nodes.at(node) = {x, y};
+            seam.orderedNodes.push_back(node);
+        }
+        band.seamConnections.push_back({air.seams.size(), i, side});
+        air.seams.push_back(std::move(seam));
+    }
+    for (MeshIndex j = 0; j < count; ++j) {
+        const auto lo = a.nodes[j], hi = a.nodes[j + layers * count];
+        check(std::abs(std::hypot(lo.x, lo.y) - gap.innerRadiusMetres) < 1.e-6 &&
+              std::abs(std::hypot(hi.x, hi.y) - gap.outerRadiusMetres) < 1.e-6,
+              "missing or nonmatching full-ring column " + std::to_string(j));
+        for (MeshIndex k = 0; k < layers; ++k) {
+            const auto u = double(k) / layers;
+            const MeshIndex p = k * count + j, q = k * count + (j + 1) % count;
+            const MeshIndex r = p + count, s = q + count;
+            if (k) a.nodes[p] = {lo.x + u * (hi.x - lo.x), lo.y + u * (hi.y - lo.y)};
+            a.elements.push_back({{p, r, s}, 1});
+            a.elements.push_back({{p, s, q}, 1});
+            a.edges.push_back({p, q});
+            a.edges.push_back({p, r});
+            a.edges.push_back({p, s});
+            if (k + 1 == layers) a.edges.push_back({r, s});
+        }
+    }
+    // The pinned JSON declares periodic seams and the sliding gap as
+    // properties 0 and 1. Both are ordinary interior edges after welding.
+    for (auto &t : m.templates)
+        for (auto &edge : t.localMesh.edges)
+            if (edge.boundaryMarker == -3 || edge.boundaryMarker == -2)
+                edge.boundaryMarker = 0;
+    for (auto &label : m.templateLabels.at(gap.innerTemplate))
+        if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(0., 0.);
+    CMBlockLabel label;
+    label.x = (gap.innerRadiusMetres + gap.outerRadiusMetres) / 2.;
+    label.y = 0.;
+    label.BlockType = airMaterial;
+    label.BlockTypeName = "Air";
+    label.InCircuit = -1;
+    m.templates.push_back(std::move(air));
+    m.instances.push_back(std::move(band));
+    m.templateLabels.push_back({label});
+    m.airGapCouplings.clear();
+}
+
+// Move the independent drawing's rotor points (including both ends of
+// each arc) before triangulation. Never use candidate nodes or connectivity.
+std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, double dy)
+{
+    auto p = readConventional(path);
+    check(p->LengthUnits == LengthMeters && p->lineproplist.size() == 3 &&
+          dynamic_cast<CMBoundaryProp &>(*p->lineproplist.back()).BdryFormat == 6 &&
+          p->blockproplist.at(0)->BlockName == "Air", "unexpected full drawing");
+    // Tangle otherwise reopens the unmodified sliding drawing.
+    p->pathName.clear();
+    p->Precision = 1.e-12;
+    linearizeSteel(p->blockproplist);
+    for (auto &node : p->nodelist)
+        if (std::hypot(node->x, node->y) < .0575) {
+            node->x += dx;
+            node->y += dy;
+        }
+    for (auto &arc : p->arclist)
+        if (arc->BoundaryMarker == 2) {
+            arc->BoundaryMarker = -1;
+            arc->BoundaryMarkerName = "<None>";
+        }
+    p->lineproplist.resize(1); // outer Dirichlet only, no cut on a full ring
+    bool filled = false;
+    for (auto &base : p->labellist) {
+        if (base->isHole() && std::hypot(base->x, base->y) > .05) {
+            auto air = std::make_unique<CMBlockLabel>();
+            air->x = .0575;
+            air->y = .00005;
+            air->BlockType = 0;
+            air->BlockTypeName = "Air";
+            air->MaxArea = std::acos(-1.) * .00005 * .00005;
+            air->InCircuit = -1;
+            base = std::move(air);
+            filled = true;
+        } else if (std::hypot(base->x, base->y) < .0575) {
+            base->x += dx;
+            base->y += dy;
+            if (!base->isHole()) {
+                auto &label = dynamic_cast<CMBlockLabel &>(*base);
+                if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(dx, dy);
+            }
+        }
+    }
+    check(filled, "missing annular hole");
+    return p;
+}
+
+void staticOffsets(const std::string &path, const std::string &external)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto seconds = [](Clock::time_point t) {
+        return std::chrono::duration<double>(Clock::now() - t).count();
+    };
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> errors;
+    check(tiled::loadTiledModelJson(readFile(path), model, errors), "missing tiled machine");
+    model.precision = 1.e-12;
+    checkConventionalMaterialLaws(*readConventional(external), model);
+    linearizeSteel(model.materialProps);
+    refineCoggingTileMesh(model, model.minAngle, .125, .0004, .000125);
+    const auto start = Clock::now();
+    fmesher::TangleMesherBackend mesher;
+    auto meshed = fmesher::meshTiledModel(model, mesher);
+    check(meshed.ok, "could not mesh tiles");
+    auto &m = meshed.instanced;
+    const auto gap = m.airGapCouplings.at(0);
+    check(model.materialProps.at(0)->BlockName == "Air" &&
+          tiled::boundaryIndexByName(model, gap.boundaryName) == 1 &&
+          tiled::boundaryIndexByName(model, model.tiles.at(0).seamBoundary) == 0 &&
+          tiled::boundaryIndexByName(model, model.tiles.at(1).seamBoundary) == 0,
+          "unexpected material or boundary ordering in tiled machine");
+    bridgeStaticGap(m, 0);
+    m.displacementLimits.minimumClearanceMetres = .0004;
+    m.displacementLimits.minimumAreaRatio = .5;
+    m.displacementLimits.minimumAngleDegrees = 15.;
+    Machine machine(model, std::move(m));
+    const std::vector<double> amps{1.25, -.625, -.625};
+    currents(machine, amps);
+    std::cout << "J7 mesh_s=" << seconds(start) << std::endl;
+    bool passed = true;
+    mesh::MeshIdentities first;
+    for (const CComplex move : {CComplex(0.), CComplex(.0001), CComplex(-.0001),
+                                CComplex(0., .0002), CComplex(0., -.0002)}) {
+        std::cout << "J7 dx_m=" << move.re << " dy_m=" << move.im << std::endl;
+        const auto redrawStart = Clock::now();
+        auto backend = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession redraw(ModelDefinition(staticDrawing(external, move.re, move.im)),
+                               std::make_shared<fmesher::TangleMesherBackend>(), backend);
+        for (std::size_t i = 0; i < amps.size(); ++i)
+            redraw.setCircuitCurrent(redraw.model().circuit(std::to_string(i + 1)), CComplex(amps[i]));
+        const auto independent = redraw.ensureMesh();
+        check(independent->airGaps.empty() && independent->periodicConstraints.empty(),
+              "redraw still contains constraints");
+        std::cout << "J7 redraw_nodes=" << independent->nodes.size()
+                  << " redraw_mesh_s=" << seconds(redrawStart) << std::endl;
+        mesh::Displacement2D f;
+        // The tiled file rounds arc endpoints. Leave a micron inside
+        // each trace so all rotor and stator nodes move rigidly.
+        f.collar = mesh::Displacement2D::Collar{
+            gap.innerRadiusMetres + 1.e-6, gap.outerRadiusMetres - 1.e-6, move.re, move.im};
+        mesh::Displacements fields;
+        for (std::size_t i = 0; i < machine.native.instancedMesh()->instances.size(); ++i)
+            fields[i] = f;
+        machine.reference.setDisplacements(fields);
+        machine.native.setDisplacements(fields);
+        const auto placement = machine.native.diagnostics();
+        const auto &q = placement.quality;
+        std::cout << "J7 angle_deg=" << q.minimumAngleDegrees << " ratio=" << q.minimumAreaRatio
+                  << " clearance_m=" << q.minimumClearanceMetres.value()
+                  << " validation_s=" << placement.validationSeconds << std::endl;
+        xfemm_test::CircuitEnergyOptions options;
+        options.field.compareH = false; // theta expressions require FPProc
+        options.field.logSolves = true;
+        TrialSolution ref, native;
+        const auto result = xfemm_test::compareCircuitEnergySessions(
+            machine.reference, *machine.referenceBackend, machine.native, *machine.nativeBackend,
+            options, &ref, &native);
+        check(result.passed, result.message);
+        const auto &b = result.baseline;
+        const auto view = machine.native.logicalView();
+        if (abs(move) == 0.) first = view->identities();
+        check(first.sameOrdering(view->identities()) && machine.reference.mesh()->airGaps.empty() &&
+              machine.reference.mesh()->periodicConstraints.empty() &&
+              machine.nativeBackend->preparationWork().orderings == 1 &&
+              machine.referenceBackend->preparationWork().orderings == 1,
+              "static full ring changed ordering or has sliding/sector constraints");
+        const auto &geometry = machine.referenceBackend->solvedSolver();
+        const auto &problem = machine.reference.model().problem();
+        const auto hError = compareMachineH(problem, geometry, machine.nativeBackend->solvedSolver(),
+                                             ref, native, options.field.nodal.coordinateTolerance);
+        std::cout << "J7 nodes=" << view->nodeCount() << " elements=" << view->elementCount()
+                  << " reference_s=" << b.referenceSolveSeconds << " native_s=" << b.nativeSolveSeconds
+                  << " stored_B=" << machine.native.diagnostics().storedBytes
+                  << " expanded_B=" << machine.reference.diagnostics().expandedBytes
+                  << " dK=" << b.matrix.maximumMatrixDifference << " dRhs=" << b.matrix.maximumRhsDifference
+                  << " ref_residual=" << b.matrix.referenceRelativeResidual
+                  << " residual=" << b.matrix.nativeRelativeResidual << " dA=" << b.nodal.maxAbsoluteError
+                  << " dB=" << b.maximumBError << " dH=" << hError
+                  << " dFlux=" << result.maximumFluxDifference << std::endl;
+        const auto solveStart = Clock::now();
+        const auto trial = redraw.solve();
+        std::cout << "J7 redraw_s=" << seconds(solveStart) << std::endl;
+        FPProc ext, mat, compressed;
+        xfemm_test::prepareCircuitPostprocessor(ext, redraw.model().problem(), backend->solvedSolver(),
+            backend->solvedSolver(), trial.real->nodal.magneticVectorPotential);
+        xfemm_test::prepareCircuitPostprocessor(mat, problem, geometry, geometry,
+            ref.real->nodal.magneticVectorPotential);
+        check(compressed.OpenNativeDocument(machine.native.model().problem(), *machine.nativeBackend),
+              "failed to open native static solution");
+        const auto truth = measureFullRing(ext, model, {});
+        const auto same = measureFullRing(mat, model, {});
+        const auto actual = measureFullRing(compressed, model, {});
+        passed &= compareFullRing(truth, same, "materialized", false);
+        passed &= compareFullRing(truth, actual, "native", false);
+        check(std::hypot(same.rotorFx - actual.rotorFx, same.rotorFy - actual.rotorFy) < 1.e-5 &&
+              std::abs(same.rotorTorque - actual.rotorTorque) < 1.e-5,
+              "same-mesh static rotor stress mismatch");
+        if (abs(move) > 0.)
+            check(actual.rotorFx * move.re + actual.rotorFy * move.im > 0. &&
+                  truth.rotorFx * move.re + truth.rotorFy * move.im > 0.,
+                  "pull does not follow the signed offset");
+        for (auto v : {&truth, &same, &actual})
+            std::cout << "J7 Fx=" << v->rotorFx << " Fy=" << v->rotorFy
+                      << " T=" << v->rotorTorque << " E=" << v->energy << std::endl;
+    }
+    const auto last = machine.native.logicalView();
+    mesh::Displacement2D excessive;
+    excessive.collar = mesh::Displacement2D::Collar{
+        gap.innerRadiusMetres + 1.e-6, gap.outerRadiusMetres - 1.e-6, .0003, 0.};
+    mesh::Displacements rejected;
+    for (std::size_t i = 0; i < last->instanceCount(); ++i)
+        rejected[i] = excessive;
+    try {
+        machine.native.setDisplacements(rejected);
+        throw std::runtime_error("accepted insufficient air clearance");
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("collar clearance") != std::string::npos &&
+              last == machine.native.logicalView() && machine.nativeBackend->hasNativeSessionResult(),
+              "failed clearance did not preserve the solution");
+        std::cout << "J7 rejected_dx_m=0.0003 diagnostic=" << e.what() << std::endl;
+    }
+    check(passed, "independent static comparison failed");
+}
+
 void runMachine(const std::string &path, const std::string &originalPath,
                 bool full, bool onePosition, bool excited,
                 NativeMachineOptions nativeOptions = {},
@@ -2364,6 +2627,16 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 force probe FAILED: " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 4 && std::string(argv[2]) == "--static-offset") {
+        try {
+            std::cout << std::setprecision(12);
+            staticOffsets(argv[1], argv[3]);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "J7 FAILED: " << e.what() << '\n';
             return 1;
         }
     }
