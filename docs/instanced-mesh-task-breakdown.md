@@ -675,7 +675,7 @@ the failed element, seam or clearance check.
 - [x] **K1** Validate the circular AGE contract. Depends on J5. Test radii,
   centre, order, angular spacing, closure and quadrature. Retain the
   relative-angle tests and verify the force and torque reference point.
-- [ ] **K2** Keep a circular sliding band inside deformable air. Depends on
+- [x] **K2** Keep a circular sliding band inside deformable air. Depends on
   K1 and J7. Show convergence to a meshed-air redraw and reject a collapsed
   collar even when the physical clearance remains positive.
 - [ ] **K3** Implement static, dynamic and mixed eccentricity. Depends on

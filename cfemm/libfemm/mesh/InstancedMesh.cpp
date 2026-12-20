@@ -537,6 +537,17 @@ bool remapTopology(const InstancedMesh &instanced,
                     const MeshIndex global = nodeFor(i, local);
                     double x = 0.0, y = 0.0;
                     coordinates(global, x, y);
+                    if (!instanced.displacements.empty()) {
+                        const auto &p = templates[templateIndex].localMesh.nodes[local];
+                        const auto &t = instances[i].transform;
+                        double a, b, u, v;
+                        t.applyPoint(p.x, p.y, a, b);
+                        placedPoint(t, instanced.displacements, i, p.x, p.y, u, v);
+                        if (a != u || b != v) {
+                            ringError = "displacement moves a circular AGE node";
+                            return false;
+                        }
+                    }
                     const auto r = std::hypot(x - gap.centerX, y - gap.centerY);
                     if (!(std::abs(r - radius) <= InstancedMeshWeldToleranceMetres)) {
                         ringError = "off-circle air-gap node " + std::to_string(global) +
@@ -838,6 +849,31 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
 {
     std::vector<MaterializationDiagnostic> diagnostics;
 
+    // Allow motion only inside a stationary, independently validated
+    // circular band. The displacement vanishes before the AGE trace.
+    const bool sliding = !displacements.empty() && !airGapCouplings.empty();
+    if (sliding) {
+        const auto &gap = airGapCouplings.front();
+        const auto &field = displacements.begin()->second;
+        if (airGapCouplings.size() != 1 || gap.totalArcLengthDegrees != 360. ||
+            gap.periodicity != SolverMesh::Periodicity::Periodic || !periodicClosures.empty() ||
+            !field.collar || field.originX != gap.centerXMetres || field.originY != gap.centerYMetres ||
+            field.collar->outerX || field.collar->outerY ||
+            field.collar->outerRadius > gap.innerRadiusMetres) {
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, 0, 0, 0,
+                          "motion requires one fixed circular AGE and an inner air collar");
+            return diagnostics;
+        }
+        for (std::size_t i = 0; i < instances.size(); ++i) {
+            const auto it = displacements.find(i);
+            const bool rotor = instances[i].templateIndex == gap.innerTemplate;
+            if (rotor != (it != displacements.end()) || (rotor && !(it->second == field))) {
+                addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
+                              "incomplete or inconsistent rotor collar");
+                return diagnostics;
+            }
+        }
+    }
     for (const auto &entry : displacements) {
         const auto i = entry.first;
         if (i >= instances.size() || !entry.second.valid()) {
@@ -849,10 +885,10 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
         if (t >= templates.size())
             continue;
         const auto &local = templates[t].localMesh;
-        if (!local.airGaps.empty() || !airGapCouplings.empty() ||
+        if (!local.airGaps.empty() ||
             !local.periodicConstraints.empty() || !periodicClosures.empty())
             addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
-                          "displacement requires a full mesh without an AGE or sector cut");
+                          "displacement incompatible with local AGE or sector cut");
         for (std::size_t j = 0; j < local.nodes.size(); ++j) {
             double x, y;
             placedPoint(instances[i].transform, displacements, i, local.nodes[j].x, local.nodes[j].y, x, y);

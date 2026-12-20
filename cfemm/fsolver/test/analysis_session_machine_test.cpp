@@ -231,6 +231,35 @@ void rejects(Operation operation)
     } catch (const Error &) {}
 }
 
+void slidingCollar(bool native)
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(makeModel()), backend);
+    session.setNativeInstanced(native);
+    const auto m = makeMachine(true);
+    session.setInstancedMesh(m);
+    const auto initial = session.solve();
+    const auto keys = session.prepared().identities;
+    Displacement2D f;
+    f.collar = Displacement2D::Collar{.04, .05, .002, -.001};
+    Displacements shifts;
+    for (std::size_t i = 0; i < 6; ++i) shifts[i] = f;
+    session.setDisplacements(shifts);
+    const auto moved = session.solve();
+    const auto next = session.prepared().identities;
+    assert(keys.sameOrdering(next) && keys.geometry != next.geometry &&
+           keys.interfaceData == next.interfaceData && keys.interfaceTopology == next.interfaceTopology);
+    assert(backend->preparationWork().orderings == 1);
+    rejects<std::invalid_argument>([&] { session.acceptSolution(initial); });
+    for (auto &entry : shifts) entry.second.collar->innerX = .011;
+    // The rotor still clears the stator at .06 m, but crosses the band at .05 m.
+    rejects<std::runtime_error>([&] { session.setDisplacements(shifts); });
+    for (auto &entry : shifts) entry.second.collar->outerRadius = .053;
+    rejects<std::runtime_error>([&] { session.setDisplacements(shifts); });
+    rejects<std::runtime_error>([&] { session.setDisplacements({{0, f}}); });
+    assert(session.acceptSolution(moved));
+}
+
 void testGroup(bool native)
 {
     auto backend = std::make_shared<FSolverAnalysisBackend>();
@@ -520,6 +549,8 @@ int main(int argc, char **argv)
             return 0;
         }
         testPartitionSupport();
+        slidingCollar(false);
+        slidingCollar(true);
         testGroup(false);
         testGroup(true);
         if (!testIndependentDomainsAndSweep())

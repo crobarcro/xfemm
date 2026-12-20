@@ -393,8 +393,8 @@ boxes tests candidate intersections on the discrete mesh, including
 within a tile. Contact requires shared node IDs. The check uses
 floating-point predicates and the actual straight edges. It cannot
 certify the distance between arbitrary curved surfaces. Displacement
-of a periodic sector or AGE mesh is conservatively unsupported until
-symmetry and interface compatibility can be established.
+of a periodic sector remains unsupported. [K2](#k2-stationary-sliding-band)
+allows an inner collar behind a fixed full-circle interface.
 
 Read `session.diagnostics().quality` for minima and logical element
 indices, minimum collar clearance and maximum fraction of gap used.
@@ -435,3 +435,32 @@ counterclockwise like the outer arc. The comparison thresholds are
 unchanged.
 
 Run `ctest --test-dir build -R 'instanced_mesh_(airgap|sector)|native_age_relative_angles|native_force_torque_equivalence'`.
+
+## K2 stationary sliding band
+
+Use one periodic 360° coupling. Apply a common world-frame collar to
+every occurrence of its inner template and leave the stator unchanged.
+The collar must share the declared centre, end at or inside the inner
+AGE radius and hold its outer face fixed. Leave room for node rounding
+when choosing the outer radius. Every trace node must remain exactly
+fixed. The caller must provide current-free air in the collar and the
+sliding band. Sector cuts, embedded local AGEs and multiple couplings
+are outside this path. The signed triangle and overlap tests still
+apply. A 40 mm rotor shifted by 11 mm clears a 60 mm stator but would
+cross a 50 mm band. The session test rejects it without losing the
+previous solution.
+
+The `eccentric_machine` CTest uses eight independently excited quadrant
+regions with 80 signed turns each, two series circuits, linear iron
+and 80 mm depth. Each circuit has two positive and two negative sides.
+A separate explicitly drawn disk uses a finer angular mesh and no AGE.
+The reference must keep each coil side separate, even for equal signs,
+to preserve the region-wise ampere-turns. Both solvers passed at an
+offset of (0.6, −0.3) mm. Refinement changes the band width, angular
+pitch and radial resolution together.
+
+| AGE intervals | Band width (mm) | Redraw intervals | Band coenergy (J) | Redraw (J) | Relative error |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 2 | 80 | 2.365184 | 2.370960 | 0.244% |
+| 128 | 1 | 160 | 2.375689 | 2.377225 | 0.0646% |
+| 192 | 0.667 | 240 | 2.377698 | 2.378398 | 0.0294% |

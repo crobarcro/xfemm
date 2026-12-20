@@ -101,6 +101,13 @@ set_tests_properties(native_equivalence_harness PROPERTIES
 # G5.5 RNFoundry-derived full-physics cross-fixture check. A 60-degree
 # machine sector runs on every build; the complete 360-degree sweep can be
 # invoked explicitly with --full, using the same test executable.
+add_executable(eccentric_machine_test eccentric_machine_test.cpp)
+target_link_libraries(eccentric_machine_test PRIVATE native_equivalence)
+add_test(NAME eccentric_machine COMMAND eccentric_machine_test)
+set_tests_properties(eccentric_machine PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;K"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
+
 add_executable(native_machine_g5_5_test native_machine_g5_5_test.cpp)
 target_link_libraries(native_machine_g5_5_test PRIVATE native_equivalence)
 add_test(NAME native_machine_g5_5
