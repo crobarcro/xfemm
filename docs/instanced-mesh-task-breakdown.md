@@ -807,6 +807,11 @@ a named workload, comparator and stop condition before implementation.
   retained solve dominates. Measure convergence and coarse problem size.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.
+  The [nine-position stator-fixed study](benchmarks/fixed-motion.md)
+  supports a two-worker experiment. Local elimination and insertion
+  took 35% of total time. Compare with serial exact and both reusable
+  GAMG orderings plus packed PCG. Stop if the proposed 10% saving,
+  memory or correctness checks fail. No parallel result yet.
 - [ ] **O3** Try hierarchical condensation for large interfaces. Measure
   additional fill and recovery cost against one level.
 - [ ] **O4** Differentiate condensed operators with respect to shape.
