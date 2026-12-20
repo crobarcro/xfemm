@@ -4,6 +4,8 @@
 #include "CBlockLabel.h"
 #include "SolverMesh.h"
 
+#include <array>
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -37,6 +39,26 @@ struct RigidTransform2D {
     static RigidTransform2D rotationAbout(double centerXMetres, double centerYMetres,
                                           double angleDegrees);
 };
+
+/** Cartesian displacement from reference positions in metres. World
+ * evaluates after rigid placement, Template before it (including reflection).
+ * Each component uses the basis 1, X, Y, XY relative to the given origin. */
+struct Displacement2D {
+    enum class Frame { World, Template };
+    Frame frame = Frame::World;
+    double originX = 0., originY = 0.;
+    std::array<double, 4> dx{}, dy{};
+
+    bool valid() const;
+    bool operator==(const Displacement2D &other) const;
+    void apply(double &x, double &y) const;
+};
+
+using Displacements = std::map<std::size_t, Displacement2D>;
+
+/** One path for seam checks, compressed geometry, expansion and labels. */
+void placedPoint(const RigidTransform2D &transform, const Displacements &fields,
+                 std::size_t instance, double x, double y, double &outX, double &outY);
 
 /**
  * A named ordered chain of local nodes forming one side of a template seam.
@@ -167,7 +189,8 @@ enum class MaterializationDiagnosticCategory {
     InvalidAirGapCoupling,
     InvalidPeriodicClosure,
     IndexOverflow,
-    PointMarkerConflict
+    PointMarkerConflict,
+    InvalidDisplacement
 };
 
 /** One deterministic, machine-readable reason a materialisation was rejected. */
@@ -240,6 +263,8 @@ struct InstancedMesh {
      * so it is excluded from the layout identity.
      */
     std::vector<std::vector<CMBlockLabel>> templateLabels;
+
+    Displacements displacements; ///< Sparse absolute fields by occurrence.
 
     /** Validate template-local topology, transforms, seams, and connections. */
     std::vector<MaterializationDiagnostic> validate() const;

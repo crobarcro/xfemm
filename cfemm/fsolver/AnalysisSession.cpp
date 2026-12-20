@@ -359,7 +359,8 @@ void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
 {
     // Initial installation stays lazy. Check replacements before discarding
     // the active mesh, accepted revision or postprocessing geometry.
-    auto validated = m_instanced || m_mesh ? validatePlacement(instanced) : nullptr;
+    auto validated = m_instanced || m_mesh || !instanced.displacements.empty()
+                         ? validatePlacement(instanced) : nullptr;
     if (!validated) {
         m_diagnostics.placement = AnalysisDiagnostics::Placement::None;
         m_diagnostics.validationSeconds = 0.;
@@ -471,6 +472,31 @@ void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::
         m_diagnostics.placement = AnalysisDiagnostics::Placement::Unchanged;
     m_pendingTransforms.swap(edits);
     commitTransforms();
+}
+
+void AnalysisSession::setDisplacements(mesh::Displacements fields)
+{
+    using Placement = AnalysisDiagnostics::Placement;
+    m_diagnostics.placement = Placement::Rejected;
+    m_diagnostics.validationSeconds = 0.;
+    if (!m_instanced || !m_pendingTransforms.empty())
+        throw std::logic_error("displacement requires a committed instanced mesh");
+    if (fields == m_instanced->displacements) {
+        m_diagnostics.placement = Placement::Unchanged;
+        return;
+    }
+
+    // Only the sparse parameter set changes. Keep the previous snapshot,
+    // solver and trial live until the entire candidate passes validation.
+    m_instanced->displacements.swap(fields);
+    std::shared_ptr<const mesh::LogicalMeshView> view;
+    try {
+        view = validatePlacement(*m_instanced);
+    } catch (...) {
+        m_instanced->displacements.swap(fields);
+        throw;
+    }
+    meshEdited(Dirty::None, std::move(view));
 }
 
 void AnalysisSession::setInstanceTransform(std::size_t instance,
@@ -782,7 +808,8 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
     if (!m_instanced)
         return;
 
-    for (const auto &instance : m_instanced->instances) {
+    for (std::size_t i = 0; i < m_instanced->instances.size(); ++i) {
+        const auto &instance = m_instanced->instances[i];
         std::vector<CMBlockLabel> templateLabels;
         std::vector<std::size_t> sourceIndices;
         templateLabelsFor(instance.templateIndex, templateLabels, sourceIndices);
@@ -810,7 +837,7 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
             // coordinates matches the materialised mesh.
             double labelX = 0.0;
             double labelY = 0.0;
-            instance.transform.applyPoint(label.x, label.y, labelX, labelY);
+            mesh::placedPoint(instance.transform, m_instanced->displacements, i, label.x, label.y, labelX, labelY);
             label.x = labelX;
             label.y = labelY;
             for (const auto &override : instance.regionOverrides) {

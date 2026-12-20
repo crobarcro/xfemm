@@ -86,6 +86,12 @@ add_library(native_equivalence STATIC NativeEquivalence.cpp NativeMatrixFieldEqu
 target_link_libraries(native_equivalence PUBLIC fsolver fpproc)
 target_include_directories(native_equivalence PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
+add_executable(analysis_session_distortion_test analysis_session_distortion_test.cpp)
+target_link_libraries(analysis_session_distortion_test PRIVATE native_equivalence)
+add_test(NAME analysis_session_distortion COMMAND analysis_session_distortion_test)
+set_tests_properties(analysis_session_distortion PROPERTIES
+    LABELS "magnetics;solver;instanced;native;geometry;unit" TIMEOUT 90)
+
 add_executable(native_equivalence_harness_test native_equivalence_harness_test.cpp)
 target_link_libraries(native_equivalence_harness_test PRIVATE native_equivalence)
 add_test(NAME native_equivalence_harness COMMAND native_equivalence_harness_test)

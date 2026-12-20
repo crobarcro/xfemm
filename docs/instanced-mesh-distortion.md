@@ -301,3 +301,36 @@ area can change the load on other members of the same circuit. Use the
 [physical checks](circuit-verification.md#eccentric-machine-checks) and
 [benchmark protocol](instanced-mesh-benchmark.md#extension-benchmarks)
 to qualify a range of motion for each fixture.
+
+## J2 Cartesian displacements
+
+`AnalysisSession::setDisplacements` takes a complete sparse map from
+occurrence index to a `mesh::Displacement2D`. Omitted occurrences have
+no displacement. Pass an empty map to undo. The map is copied into the
+coordinate snapshot. No field is evaluated on a previously displaced
+point. Only the currently installed rigid transforms participate.
+In `Frame::World` apply the displacement after rigid placement. In
+`Frame::Template` apply it before reflection, rotation and translation.
+This choice determines the axes of both the input and the vector.
+
+For each Cartesian component specify coefficients of $1,X,Y,XY$ in
+`dx` or `dy`. Subtract the specified origin from the reference point to
+obtain $X,Y$. The coefficients have units m, 1, 1 and 1/m. Parameters
+are values, with no persistent executable callbacks. The coordinate
+snapshot accounts for the map payload separately from template nodes.
+The geometric fingerprint includes the fields while the ordering keys
+remain unchanged. Finish any staged placement edits first.
+
+```cpp
+femm::mesh::Displacement2D field;
+field.frame = femm::mesh::Displacement2D::Frame::World;
+field.dx[3] = 0.05;
+session.setDisplacements({{0, field}, {1, field}});
+session.setDisplacements({});
+```
+
+Run `ctest --test-dir build -R '^analysis_session_distortion$' -V`.
+The four rotated squares share a central point and include the seam
+from the last occurrence back to the first. The test checks both
+frames, rejection of a split weld, scalar and bulk coordinate readers,
+materialisation, immutable snapshots, replay, field equivalence and undo.

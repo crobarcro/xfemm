@@ -291,14 +291,16 @@ bool buildWeldPlan(const InstancedMesh &instanced, WeldPlan &plan,
                 const auto &a = firstMesh.nodes[first.orderedNodes[k]];
                 const auto &b = secondMesh.nodes[second.orderedNodes[j]];
                 double ax, ay, bx, by;
-                transform.applyPoint(a.x, a.y, ax, ay);
-                secondTransform.applyPoint(b.x, b.y, bx, by);
-                if (std::abs(ax - bx) > InstancedMeshWeldToleranceMetres ||
+                placedPoint(transform, instanced.displacements, i, a.x, a.y, ax, ay);
+                placedPoint(secondTransform, instanced.displacements, connection.otherInstance, b.x, b.y, bx, by);
+                if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(bx) || !std::isfinite(by) ||
+                    std::abs(ax - bx) > InstancedMeshWeldToleranceMetres ||
                     std::abs(ay - by) > InstancedMeshWeldToleranceMetres) {
                     addDiagnostic(diagnostics,
                                   MaterializationDiagnosticCategory::SeamCoordinateMismatch,
                                   i, connection.seam, k,
-                                  "declared weld nodes do not coincide");
+                                  "declared weld nodes do not coincide at instance " + std::to_string(i) +
+                                  " seam " + std::to_string(connection.seam) + " point " + std::to_string(k));
                 }
             }
         }
@@ -615,6 +617,41 @@ bool remapTopology(const InstancedMesh &instanced,
 
 } // namespace detail
 
+bool Displacement2D::valid() const
+{
+    const auto finite = [](double a) { return std::isfinite(a); };
+    return (frame == Frame::World || frame == Frame::Template) &&
+           finite(originX) && finite(originY) &&
+           std::all_of(dx.begin(), dx.end(), finite) && std::all_of(dy.begin(), dy.end(), finite);
+}
+
+bool Displacement2D::operator==(const Displacement2D &other) const
+{
+    return frame == other.frame && originX == other.originX && originY == other.originY &&
+           dx == other.dx && dy == other.dy;
+}
+
+void Displacement2D::apply(double &x, double &y) const
+{
+    const double X = x - originX, Y = y - originY;
+    const auto component = [&](const std::array<double, 4> &a) {
+        return a[0] + a[1]*X + (a[2] + a[3]*X)*Y;
+    };
+    x += component(dx);
+    y += component(dy);
+}
+
+void placedPoint(const RigidTransform2D &transform, const Displacements &fields,
+                 std::size_t instance, double x, double y, double &outX, double &outY)
+{
+    const auto it = fields.find(instance);
+    if (it != fields.end() && it->second.frame == Displacement2D::Frame::Template)
+        it->second.apply(x, y);
+    transform.applyPoint(x, y, outX, outY);
+    if (it != fields.end() && it->second.frame == Displacement2D::Frame::World)
+        it->second.apply(outX, outY);
+}
+
 bool RigidTransform2D::isFinite() const
 {
     return std::isfinite(rotationDegrees) && std::isfinite(translationXMetres) &&
@@ -660,6 +697,31 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
 {
     std::vector<MaterializationDiagnostic> diagnostics;
 
+    for (const auto &entry : displacements) {
+        const auto i = entry.first;
+        if (i >= instances.size() || !entry.second.valid()) {
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
+                          "invalid displacement for instance " + std::to_string(i));
+            continue;
+        }
+        const auto t = instances[i].templateIndex;
+        if (t >= templates.size())
+            continue;
+        const auto &local = templates[t].localMesh;
+        if (!local.airGaps.empty() || !airGapCouplings.empty() ||
+            !local.periodicConstraints.empty() || !periodicClosures.empty())
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
+                          "displacement requires a full mesh without an AGE or sector cut");
+        for (std::size_t j = 0; j < local.nodes.size(); ++j) {
+            double x, y;
+            placedPoint(instances[i].transform, displacements, i, local.nodes[j].x, local.nodes[j].y, x, y);
+            if (!std::isfinite(x) || !std::isfinite(y)) {
+                addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, j, 0,
+                              "nonfinite displaced node " + std::to_string(j) + " in instance " + std::to_string(i));
+                break;
+            }
+        }
+    }
     for (std::size_t t = 0; t < templates.size(); ++t) {
         const auto &meshTemplate = templates[t];
         const auto &localMesh = meshTemplate.localMesh;
@@ -1035,6 +1097,18 @@ MeshIdentities meshIdentities(const InstancedMesh &mesh,
         geometry.addDouble(t.translationYMetres);
         orientation.addDouble(t.rotationDegrees);
         orientation.addByte(t.reflectY);
+    }
+    // The field changes geometry only. Preserve historical keys when absent.
+    for (const auto &entry : mesh.displacements) {
+        const auto &field = entry.second;
+        geometry.addSize(entry.first);
+        geometry.addByte(static_cast<unsigned char>(field.frame));
+        geometry.addDouble(field.originX);
+        geometry.addDouble(field.originY);
+        for (double value : field.dx)
+            geometry.addDouble(value);
+        for (double value : field.dy)
+            geometry.addDouble(value);
     }
     keys.orientation = orientation.value();
     geometry.addUint64(keys.orientation);

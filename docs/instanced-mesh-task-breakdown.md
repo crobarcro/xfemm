@@ -54,7 +54,8 @@ nonlinear sector drives in isolated processes. Ordinary solvers won
 both schedules in both runs.
 [J1](instanced-mesh-distortion.md#j1-rigid-motion-about-a-declared-centre)
 checks rigid group poses and undo against explicit coordinates.
-J2–J7, K, optional M8, N and O remain open.
+The [J checks](instanced-mesh-distortion.md#j2-cartesian-displacements)
+cover displacement from the undeformed mesh. See the checklist below.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -596,11 +597,8 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [J2](#milestone-j--distorted-meshes-at-a-fixed-position).
-   Evaluate a Cartesian displacement in a named frame from reference
-   coordinates. Keep J1's explicit coordinate and undo controls and check
-   a shared seam, angular wrap and the origin. Demonstrate J7 with
-   ordinary solves.
+1. Complete [stationary geometry](#milestone-j--distorted-meshes-at-a-fixed-position)
+   through the full-ring offset check with ordinary solves.
 2. Begin N1 after J7. Add K for motion and check its invalidations
    before combining geometry and solver changes. Preserve the ordinary
    cold and warm controls from [M7](benchmarks/native-newton-qualification.md)
@@ -646,7 +644,7 @@ fields or cache hits.
 
 - [x] **J1** Apply rigid translation and rotation about a declared centre.
   Depends on I7. Compare with explicit coordinates and undo the transform.
-- [ ] **J2** Evaluate a Cartesian displacement from reference coordinates in
+- [x] **J2** Evaluate a Cartesian displacement from reference coordinates in
   a named frame. Depends on J1. Verify a shared seam, wraparound, origin
   handling and path independence under repeated parameter changes.
 - [ ] **J3** Add affine and radial/tangential harmonic examples. Depends on

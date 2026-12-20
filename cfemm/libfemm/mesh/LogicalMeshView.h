@@ -38,6 +38,7 @@ private:
     void evaluate(std::size_t instance, MeshIndex local, double &x, double &y) const;
     void expand(MaterializationResult &) const;
     std::vector<MeshTemplate> m_templates;
+    Displacements m_displacements;
     std::vector<MeshInstance> m_instances;
     std::size_t m_nodeCount = 0;
     /** First new global node of each instance; size instanceCount + 1. */
