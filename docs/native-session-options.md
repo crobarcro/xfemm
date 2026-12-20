@@ -287,7 +287,9 @@ fixture except for four y coordinates differing by less than 1e−18 m.
 The generated file's SHA-256 was
 `70e1ea92a67d4959942bf7f901af43bf30eca52a6def8158bf45768a0e65b165`.
 With packed PCG and the generated precision of 1e−8, the 240,906-node
-solve used 6,120 retained rows and 11 assemblies. Forces were
+solve used 6,120 retained rows, 11 assemblies and 2,055 linear
+iterations. Python reported 420 numerical factorisations and 378
+symbolic hits. Forces were
 (+46.39524813, +4.55694378) N and torque was +0.0905027534 N m.
 The repeat took one assembly, zero iterations and no new factors.
 This reproduces the N4 oval observables at the file precision.
@@ -296,11 +298,20 @@ The steel extrapolation caveat still applies.
 ### Runtime coverage
 
 Release builds used GCC 14.2 and, where enabled, complex PETSc 3.22.5.
-C++ and Python exercised the motion tests with legacy and PETSc.
-All 22 Python tests passed on each build. The Octave 9.4 session test
-passed with both MEX builds. The compact C++, Python and Octave
-examples agreed on both force components, signed torque and field
-linkage. Only the Python gateway exercised the regenerated full
-machine here. The new MATLAB R2024b test is registered in the
-master-targeting workflow. MATLAB was unavailable locally, so its
-runtime result is open.
+The targeted Tangle CTests passed with legacy and PETSc (28 each,
+including a separate run of `analysis_session_options` for legacy).
+All 27 targeted Triangle tests passed with legacy. All 22 Python
+tests passed on each backend. The Octave 9.4 motion test passed
+with both MEX builds.
+
+The compact C++, Python and Octave examples agreed on both force
+components, signed torque and field linkage. Octave also opened the
+regenerated machine with the Python-written cache using
+`xfemm.femmsession('generated.json', 'generated.mesh', true)`.
+Using the same settings as the Python example, Octave reproduced
+the full-ring force, torque, three flux linkages and cold and warm
+iteration counts.
+
+The MATLAB R2024b test is registered in the master-targeting
+workflow. MATLAB was unavailable locally, so its runtime result
+is open.
