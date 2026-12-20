@@ -1,11 +1,10 @@
 # Distortion of instanced planar meshes
 
-**Implemented through [J1](#j1-rigid-motion-about-a-declared-centre).**
-Rigid group motion alone cannot model an eccentric sliding gap. The
-[first geometry milestone](instanced-mesh-task-breakdown.md#milestone-j--distorted-meshes-at-a-fixed-position)
-targets a full machine at one prescribed position,
-with a rigid rotor and a conforming triangulated air gap. Retain the reference
-triangles whenever their displaced geometry passes validation.
+**Implemented through [J7](benchmarks/static-offset.md) for stationary positions.**
+Use [rigid poses](#j1-rigid-motion-about-a-declared-centre) or
+[displacements](#j2-cartesian-displacements) on a reference mesh.
+The full-machine test moves a rigid rotor inside a conforming air mesh.
+An eccentric rotating interface remains outside this contract.
 
 ## What changes with the motion
 
@@ -190,8 +189,9 @@ There is no air deformation or clearance check here.
   22,494 of 240,906 nodes. The maximum distance from rotating each
   original point directly was $3.69\times10^{-17}$ m. The stator stayed
   fixed and undo restored every coordinate exactly. This full-ring
-  check covers geometry and partitions only. J7 will require a separate
-  offset solve with conforming air and an independent redraw.
+  check covers geometry and partitions only. The separate
+  [J7 test](benchmarks/static-offset.md) solves with conforming air
+  and an independent redraw.
 
 For a Release build with PETSc enabled, run from the checkout root.
 For a legacy-only build use just the first backend.
@@ -231,11 +231,15 @@ silently clamp the displacement, change symmetry or remesh.
 
 ### J7 stationary reference
 
-Triangulate the entire physical air gap with compatible boundary nodes and
-no AGE contribution. Match the solid traces and assign air elements once.
-Compare the zero-offset and displaced meshes with separate redraws. This
-path can test several fixed positions. Large rotations may require a fresh
-air mesh and are outside the fixed-connectivity guarantee.
+The [stationary test](benchmarks/static-offset.md) fills the full
+gap with physical air. The original two traces are now interior edges.
+Connect each to the bridge by a welded seam and remove the AGE coupling.
+The independently drawn conventional case replaces the annular hole
+with air before each remesh. Both solve the full 360° field.
+The measured points cover the centre, ±0.10 mm in x and ±0.20 mm
+in y. This result applies to the tested mesh and linear control.
+Large rotations may require a fresh air mesh and are outside the
+fixed-connectivity guarantee.
 
 ### K1–K4 rotating machine
 

@@ -4,9 +4,10 @@
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
-[task checklist](instanced-mesh-task-breakdown.md#next-work). Distorted
-instances and a production condensed solve remain proposals. The local
-diagnostics leave solver defaults and supported analysis types unchanged.
+[task checklist](instanced-mesh-task-breakdown.md#next-work). Stationary
+distortion is implemented through [J7](benchmarks/static-offset.md).
+Eccentric rotation and a production condensed solve remain proposals.
+Solver defaults are unchanged.
 
 ## Purpose
 
@@ -681,15 +682,19 @@ intact. A previous field may only be used as a checked initial guess.
 [J1](instanced-mesh-distortion.md#j1-rigid-motion-about-a-declared-centre)
 applies a rotation about a fixed world centre followed by a translation.
 It reuses I4's captured placements and checks the resulting coordinates,
-fields and undo against a single explicit patch. J2 should retain this
-control when adding a Cartesian displacement in a named frame.
+fields and undo against a single explicit patch.
+[J2–J6](instanced-mesh-distortion.md#j2-cartesian-displacements) add
+absolute Cartesian, harmonic and collar displacements, validate the
+welded mesh before publication and resolve material and source frames.
+[J7](benchmarks/static-offset.md) qualifies fixed offsets with ordinary
+solves on the full ring. The rotor stays rigid while the middle air
+layer deforms. The comparison uses matching traces and a separate
+Tangle redraw at each position.
 
-Follow the [distortion design](instanced-mesh-distortion.md). Keep
-the magnetic solids rigid while first deforming the air mesh. Prove a full-ring offset
-with no sliding element before introducing one. Reject a distorted circular
-air-gap element (AGE) interface. Check physical clearance, mesh quality and
-the room available to deform the air separately. Use full rings wherever
-the distortion breaks sector symmetry.
+K must establish the circular air-gap element (AGE) contract before
+combining that interface with a moving air layer. Keep checking physical
+clearance, mesh quality and the room available to deform the air
+separately. Use full rings wherever distortion breaks sector symmetry.
 
 ### Stage 9 subdomain solves
 

@@ -54,8 +54,11 @@ nonlinear sector drives in isolated processes. Ordinary solvers won
 both schedules in both runs.
 [J1](instanced-mesh-distortion.md#j1-rigid-motion-about-a-declared-centre)
 checks rigid group poses and undo against explicit coordinates.
-The [J checks](instanced-mesh-distortion.md#j2-cartesian-displacements)
-cover displacement from the undeformed mesh. See the checklist below.
+[J2–J6](instanced-mesh-distortion.md#j2-cartesian-displacements)
+cover displacement from reference coordinates, mesh acceptance and
+physics. [J7](benchmarks/static-offset.md) checks the stationary ring
+with conforming air against an independent redraw. K, N, optional M8
+and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -597,9 +600,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Complete [stationary geometry](#milestone-j--distorted-meshes-at-a-fixed-position)
-   through the full-ring offset check with ordinary solves.
-2. Begin N1 after J7. Add K for motion and check its invalidations
+1. Begin K1 with the circular AGE contract. Preserve the
+   [stationary meshed-air control](benchmarks/static-offset.md) for K2.
+   Use the measured centred torque sensitivity when designing K6.
+2. Begin N1 independently on stationary meshes. Add K for motion and check its invalidations
    before combining geometry and solver changes. Preserve the ordinary
    cold and warm controls from [M7](benchmarks/native-newton-qualification.md)
    for N4.
@@ -658,7 +662,7 @@ fields or cache hits.
 - [x] **J6** Resolve material axes, magnetisation expressions and source
   normalisation. Depends on J5. Test a translated radial magnet, an
   anisotropic tile and unequal conductor areas against explicit references.
-- [ ] **J7** Solve a full-ring static offset with meshed air and no AGE.
+- [x] **J7** Solve a full-ring static offset with meshed air and no AGE.
   Depends on J6. Check zero, positive and negative offsets against the same
   distorted mesh and an independently generated redraw.
 

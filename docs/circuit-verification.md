@@ -70,10 +70,15 @@ separate controls. See [L6 results](benchmarks/native-recovery.md).
 
 ## Eccentric machine checks
 
-**Proposed extension for [J7, K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).**
-The existing jobs above qualify concentric machines. Keep their fixtures
-and tolerances unchanged. Add separate cases for [displaced geometry](instanced-mesh-distortion.md)
-and [recovered subdomain fields](instanced-mesh-condensation.md).
+**[J7 stationary comparison](benchmarks/static-offset.md) implemented.**
+The extended `native_machine_static_offset` test checks a linear
+balanced drive on the whole ring. It compares three phase currents,
+linkages, signed winding integrals, fields, energies, force components
+and torque without sliding elements. It reuses the independent G5.8
+fixture and the applicable limits. The existing jobs above qualify
+concentric machines. Motion, further drives, force convergence and
+[recovered subdomain fields](instanced-mesh-condensation.md) on this
+geometry remain for [K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).
 
 | Check | Reference | Compare |
 | --- | --- | --- |
