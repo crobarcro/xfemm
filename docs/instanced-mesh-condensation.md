@@ -512,10 +512,11 @@ linear solve alone cannot certify nonlinear equilibrium.
 The [M1 diagnostic](benchmarks/native-newton.md) uses
 `FSolverAnalysisBackend::setNativeNewtonPartition(plan, verifySteps)`.
 Supply a plan over the current native logical view. A null plan returns
-to ordinary insertion. The diagnostic requires cold planar magnetostatics,
+to ordinary insertion. The diagnostic requires planar magnetostatics,
 checked isotropic B-H curves and both private and retained rows. It rejects
-warm or prescribed initial state, linear qualification and linear recovery
-options. The ordinary path and its stopping rule are unchanged.
+prescribed initial state, linear qualification and linear recovery options.
+M1 runs cold. [M5](#m5-checked-warm-starts) adds opt-in checked seeds.
+The ordinary path and its stopping rule are unchanged.
 
 1. Map [L2 ownership](#l2-native-classification) into solver order once
    per solve. Assemble the ordinary tangent and load, including sources,
@@ -635,16 +636,51 @@ plan ends hybrid mode.
    number of factors saved. Keep the full Newton and ordinary solves
    as independent controls for subsequent work.
 
+### M5 checked warm starts
+
+Opt in with `AnalysisSession::setNativeWarmStart(true)` after choosing
+full or hybrid condensation. The default remains cold. The
+[M5 measurements](benchmarks/native-warm.md) cover both full partitions
+and the M4 selection.
+
+* The existing native session cache holds the last converged **full**
+  field in solver order and internal units. Recovery, correction and
+  relaxation all precede the final constrained residual check. The
+  scaled potential in the output RHS has different units. Neither it
+  nor a retained vector is a valid substitute for that field.
+* Changes of excitation and AGE angle can keep the field. Installing
+  a plan or leaving condensed mode discards it. The ordinary session
+  invalidations also apply, including changed ordering identity, geometry,
+  interface data, material or circuit preparation, backend, initial state
+  and warm-start policy. A prescribed initial state remains unsupported.
+* Re-evaluate the steel on iteration zero of a seeded attempt. The
+  tangent observer sees iteration zero and `seeded=true`. Check all
+  constrained rows against the new load, including private rows. An
+  exact repeat can finish in one assembly with no local operators or
+  trace solve. Otherwise restrict the saved full field to the first
+  retained field solve. Later trace solves, especially corrections,
+  start from zero. The independent verification solve cannot supply
+  the trace guess.
+* A non-finite field, unsuccessful linear solve, failed recovered
+  residual or exhausted warm budget can trigger one cold retry. Invalid
+  configuration and independent verification mismatches propagate.
+  Reconfigure labels and circuits, allocate fresh systems, and rebuild
+  attempt-local constitutive state, numerical operators and GAMG state.
+  Only previously published M3 symbolic patterns can survive a discarded
+  attempt. The limits are 25 warm and 100 cold assemblies. The diagnostic
+  `setNativeNewtonWarmAssemblyLimit` can reduce the warm limit for a
+  controlled rejection. Plan installation restores 25.
+* The first and retry reports stay distinct. Only a successful solve
+  can replace the saved field and yield a trial. A failed retry publishes
+  no new result. Only `acceptSolution` commits a current trial to session
+  history. Caching a converged guess does not accept that trial.
+
 ### Subsequent nonlinear work
 
 Lagged factors may precondition a solve of the current operator. They
-must never replace its exact action.
-
-Allow a full, compatible converged seed only under the existing warm-start
-rules. Check it against the new equations. On failed warm attempts reset
-trial state and attempt-local numerical caches before a clean cold retry.
-Keep accepted history separate. The current [GAMG interpolation](native-multigrid.md)
-lifetime is one attempt. Any longer reuse requires independent evidence.
+must never replace its exact action. The current
+[GAMG interpolation](native-multigrid.md) lifetime is one attempt.
+Any longer reuse requires independent evidence.
 
 Use [L1 and L9 measurements](instanced-mesh-benchmark.md#extension-benchmarks)
 to decide which variants justify further work. Verify combined

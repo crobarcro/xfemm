@@ -312,8 +312,9 @@ compares individual steel triangles under local saturation.
 symbolic reuse, then changes the partition in the same session.
 [M4](benchmarks/native-hybrid.md) compares ordinary, fully condensed
 and hybrid Newton solutions under light, saturated and asymmetric
-excitation. These diagnostics include additional full solves, which
-preclude timing comparisons with L9.
+excitation. [M5](benchmarks/native-warm.md) repeats those checks with
+full-field seeds, an AGE change and a forced cold retry. These diagnostics
+include additional full solves, which preclude timing comparisons with L9.
 Continue with
 [M7 and N6](instanced-mesh-task-breakdown.md#next-work) as their inputs
 become available. Distorted workloads remain unmeasured. Use the

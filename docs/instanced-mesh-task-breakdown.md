@@ -45,7 +45,9 @@ state and independent tangent assembly under local saturation.
 refactorisation through saturation and partition changes.
 [M4](benchmarks/native-hybrid.md) checks selective linear elimination
 against full condensation and ordinary solves through local saturation.
-J, K, M5–M8, N and O remain open.
+[M5](benchmarks/native-warm.md) checks full-field seeds, invalidation
+and cold retry on the mixed ring and machine sector.
+J, K, M6–M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -587,10 +589,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M5](#milestone-m--nonlinear-and-hybrid-solves) on the small
-   mixed ring. Recover the full seed, reject an incompatible or poor
-   seed, and verify a clean cold retry with unchanged accepted history.
-   Repeat against the [M4 cold controls](benchmarks/native-hybrid.md).
+1. Start [M6](#milestone-m--nonlinear-and-hybrid-solves) with a small
+   changing tangent. Use lagged factors only in the preconditioner.
+   Force a poor approximation, check the current equation independently
+   and compare with the [M5 controls](benchmarks/native-warm.md).
 2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -729,7 +731,7 @@ implementation for tests and revisit the partition or solver.
 - [x] **M4** Condense selected linear regions with other elements left
   global. Depends on M3. Compare with full Newton condensation and the
   ordinary solve for light load, saturation and asymmetric excitation.
-- [ ] **M5** Support checked warm starts. Depends on M4. Recover a full
+- [x] **M5** Support checked warm starts. Depends on M4. Recover a full
   seed, exercise a rejected seed and clean cold retry, and verify that
   rejected steps never become accepted history.
 - [ ] **M6** Evaluate lagged factors only as a preconditioner. Depends on
