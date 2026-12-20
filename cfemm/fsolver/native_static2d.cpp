@@ -1442,11 +1442,16 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             try {
                 if (newton->lagged) {
                     if (!lagged) {
+                        const auto setup = Timer::now();
                         lagged = std::make_unique<femm::NativeLaggedNewton>(L, newtonOwners);
+                        step.preconditionerSetupSeconds = std::chrono::duration<double>(Timer::now() - setup).count();
                         step.laggedBuilds = lagged->domains() + 1; // private factors and trace
                         recovered = lagged->solve(L, options.tolerance, guess);
                     } else {
-                        recovered = lagged->solveNext(L, options.tolerance, newtonOwners, step.restartedIterations);
+                        recovered = lagged->solveNext(L, options.tolerance, newtonOwners,
+                                                       step.restartedIterations, newton->trialLimit);
+                        step.preconditionerSetupSeconds = recovered.implicit.setupSeconds;
+                        step.discardedSeconds = recovered.implicit.discardedSeconds;
                         if (step.restartedIterations)
                             step.laggedBuilds = lagged->domains() + 1;
                     }
@@ -1456,6 +1461,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     step.applications = recovered.implicit.preconditionerSolves;
                     step.products = recovered.implicit.applications;
                     step.pcgResidual = recovered.residual;
+                    step.snapshotSeconds = recovered.implicit.snapshotSeconds;
                 } else {
                     step.traceSeedUsed = guess != nullptr;
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
@@ -1482,6 +1488,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (!newton->lagged) {
                 report.domains = step.factorBuilds + step.factorHits;
                 step.traceResidual = recovered.residual;
+                step.localSeconds = recovered.schurSeconds;
+                step.traceAssemblySeconds = recovered.assemblySeconds;
+                step.traceSeconds = recovered.solveSeconds;
+                step.recoverySeconds = recovered.recoverySeconds;
             }
             step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);
             step.interiorResidual = recovered.interiorResidual;

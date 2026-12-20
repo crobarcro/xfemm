@@ -530,6 +530,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
         newton.lagged = m_laggedNewton;
+        newton.trialLimit = m_laggedTrialLimit;
         newton.warmAssemblyLimit = m_newtonWarmLimit;
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;

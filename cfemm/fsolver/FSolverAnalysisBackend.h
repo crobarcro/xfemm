@@ -85,6 +85,8 @@ public:
     void setNativeMultigrid(bool enabled) { m_nativeMultigrid = enabled; }
     /** Choose the native session ordering before the first synchronization. */
     void setTemplateOrdering(bool enabled);
+    /** Logical node to solver row for the current native session. */
+    const std::vector<std::size_t> &nativeOrdering() const { return m_nativeOrdering; }
     /** System bandwidth of the last native setup. */
     int nativeBandwidth() const { return m_nativeBandwidth; }
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
@@ -132,6 +134,7 @@ public:
         m_condenseNewton = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
+        m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
         m_observeTangent = {};
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -178,6 +181,14 @@ public:
             throw std::invalid_argument("lagged Newton requires a partition");
         setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
         m_laggedNewton = true;
+    }
+
+    /** Bound work on a stale PCG preconditioner. Installing a new
+     * partition restores the default M6 trial budget. */
+    void setNativeLaggedTrialLimit(int limit) {
+        if (!m_laggedNewton || limit < 1 || limit >= 4000)
+            throw std::invalid_argument("invalid lagged PCG trial budget");
+        m_laggedTrialLimit = limit;
     }
 
     /** Diagnostic budget for a seeded Newton attempt. Lowering it can
@@ -248,6 +259,7 @@ private:
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
+    int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
     NativeTangentObserver m_observeTangent;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;

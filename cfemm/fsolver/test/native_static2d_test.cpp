@@ -1508,6 +1508,14 @@ bool testCondensedWarmStart()
         };
         install(*backend, observe);
         install(*fresh, {});
+        for (int limit : {0, 1, 4000}) {
+            if (lagged && limit == 1)
+                continue;
+            try {
+                backend->setNativeLaggedTrialLimit(limit);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+        }
         const auto drive = [&](double current) {
             for (auto *path : {&session, &control})
                 path->setCircuitCurrent(path->model().circuit("phase"), current);
@@ -1521,6 +1529,14 @@ bool testCondensedWarmStart()
         drive(750.);
         const auto first = session.solve();
         REQUIRE(!report.first.seedUsed && !session.solveParameters().initialState);
+        // M7 exports in logical node order even with different orderings.
+        const auto &order = backend->nativeOrdering();
+        REQUIRE(order.size() == session.logicalView()->nodeCount());
+        for (std::size_t node = 0; node < order.size(); ++node) {
+            double x, y;
+            session.logicalView()->nodeCoordinates(node, x, y);
+            REQUIRE(first.real->nodal.x.at(order[node]) == x && first.real->nodal.y.at(order[node]) == y);
+        }
         remember();
         auto repeat = session.solve();
         REQUIRE(seedVisits == 12 && report.first.seedUsed && report.first.assemblies == 1);
@@ -1596,6 +1612,17 @@ bool testCondensedWarmStart()
         session.solve();
         REQUIRE(!report.first.seedUsed && report.coldRetry.status == Status::NotRun);
         REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
+        if (lagged) {
+            backend->setNativeLaggedTrialLimit(1);
+            session.setNativeWarmStart(false);
+            const auto limited = session.solve();
+            REQUIRE(xfemm_test::compareNodalSolutions(retried, limited).passed);
+            REQUIRE(report.first.newtonSteps.at(1).restartedIterations == 1);
+            REQUIRE(report.first.newtonSteps.at(1).laggedBuilds == 3);
+            install(*backend, observe);
+            session.solve();
+            REQUIRE(report.first.newtonSteps.at(1).restartedIterations == 0);
+        }
     }
     return true;
 }

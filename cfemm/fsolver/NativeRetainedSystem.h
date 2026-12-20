@@ -51,6 +51,7 @@ struct NativeImplicitStatistics {
     std::size_t applications = 0, localSolves = 0, preconditionerSolves = 0;
     std::size_t preconditionerBytes = 0, workspaceBytes = 0;
     double applySeconds = 0., preconditionerSeconds = 0., setupSeconds = 0.;
+    double discardedSeconds = 0., snapshotSeconds = 0.;
 };
 
 struct NativeRetainedResult {

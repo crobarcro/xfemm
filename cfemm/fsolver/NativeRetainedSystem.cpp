@@ -812,6 +812,7 @@ NativeRetainedResult NativeLaggedNewton::solveNext(LinearSystemBackend<double> &
     if (trialLimit < 1 || trialLimit >= 4000)
         throw std::invalid_argument("invalid lagged PCG trial limit");
     discarded = 0;
+    const auto trial = RetainedClock::now();
     try {
         return solve(current, precision, nullptr, trialLimit);
     } catch (const PCGIterationLimit &) {
@@ -819,8 +820,12 @@ NativeRetainedResult NativeLaggedNewton::solveNext(LinearSystemBackend<double> &
         // field was published. Start from zero on the same equation.
         discarded = trialLimit;
     }
+    const auto refresh = RetainedClock::now();
     *this = NativeLaggedNewton(current, owners);
+    const auto ready = RetainedClock::now();
     auto result = solve(current, precision, nullptr, 4000 - discarded);
+    result.implicit.discardedSeconds = std::chrono::duration<double>(refresh - trial).count();
+    result.implicit.setupSeconds = std::chrono::duration<double>(ready - refresh).count();
     result.iterations += discarded;
     result.implicit.applications += discarded;
     result.implicit.preconditionerSolves += discarded;
@@ -840,6 +845,7 @@ NativeRetainedResult NativeLaggedNewton::solve(LinearSystemBackend<double> &curr
     // Snapshot the current upper triangle once per step, including signed
     // constraints and AGE entries. Never use the frozen matrix for J*p.
     struct Entry { int i, j; double value; };
+    const auto snapshot = RetainedClock::now();
     std::vector<Entry> entries;
     current.for_each_matrix_entry([&](int i, int j, double value) {
         if (value != 0.)
@@ -852,6 +858,7 @@ NativeRetainedResult NativeLaggedNewton::solve(LinearSystemBackend<double> &curr
     NativeRetainedResult result;
     result.fullRows = blocks.full;
     auto &stats = result.implicit;
+    stats.snapshotSeconds = std::chrono::duration<double>(RetainedClock::now() - snapshot).count();
     stats.preconditionerBytes = bytes;
     const auto multiply = [&](const Vector &v) {
         std::fill(product.begin(), product.end(), 0.);
