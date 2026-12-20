@@ -11,6 +11,7 @@
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
 #include "NativeForceTorqueEquivalence.h"
+#include "LinearMotionCheck.h"
 #include "FullRingTraction.h"
 #include "fpproc.h"
 #include "NativeEquivalence.h"
@@ -1933,19 +1934,9 @@ void traceStaticShift(const tiled::TiledModel &model, const mesh::InstancedMesh 
 // Keep both L6 and L7 on exactly the J7 full-ring geometry. One dense
 // 5760-node bridge trace would dominate storage, so use 80-column panels
 // (one slot pitch) or leave the entire deforming layer global.
-void reuseStaticShift(const tiled::TiledModel &model, mesh::InstancedMesh mesh,
-                      const mesh::AirGapCoupling &gap, const std::vector<double> &amps,
-                      bool globalAir)
+std::shared_ptr<mesh::ElementPartition> bridgePartition(const mesh::LogicalMeshView &view, bool globalAir)
 {
-    using Plan = femm::mesh::ElementPartition;
-    using Source = NativeReuseStatistics::Source;
-    using Clock = std::chrono::steady_clock;
-    Machine machine(model, std::move(mesh));
-    currents(machine, amps);
-    machine.reference.setNativeInstanced(true);
-    machine.reference.prepareMesh();
-    machine.native.prepareMesh();
-    const auto &view = *machine.native.logicalView();
+    using Plan = mesh::ElementPartition;
     std::vector<std::size_t> owners;
     for (std::size_t i = 0; i < 42; ++i) owners.push_back(i);
     owners.push_back(globalAir ? Plan::Global : 42);
@@ -1959,7 +1950,21 @@ void reuseStaticShift(const tiled::TiledModel &model, mesh::InstancedMesh mesh,
             ranges.push_back({first, first + 80*12, 42+j});
         }
     }
-    const auto plan = std::make_shared<Plan>(view, std::move(ranges));
+    return std::make_shared<Plan>(view, std::move(ranges));
+}
+
+void reuseStaticShift(const tiled::TiledModel &model, mesh::InstancedMesh mesh,
+                      const mesh::AirGapCoupling &gap, const std::vector<double> &amps,
+                      bool globalAir)
+{
+    using Source = NativeReuseStatistics::Source;
+    using Clock = std::chrono::steady_clock;
+    Machine machine(model, std::move(mesh));
+    currents(machine, amps);
+    machine.reference.setNativeInstanced(true);
+    machine.reference.prepareMesh();
+    machine.native.prepareMesh();
+    const auto plan = bridgePartition(*machine.native.logicalView(),globalAir);
     machine.referenceBackend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
     machine.nativeBackend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
     const std::size_t count = globalAir ? 42 : 78;
@@ -2020,6 +2025,16 @@ void reuseStaticShift(const tiled::TiledModel &model, mesh::InstancedMesh mesh,
     }
 }
 
+void checkStaticDrive(const FPProc &post, const std::vector<double> &amps)
+{
+    check(post.agelist.empty() && post.circproplist.size() == amps.size(),
+          "unexpected static postprocessor coupling or circuit count");
+    for (std::size_t i = 0; i < amps.size(); ++i)
+        check(post.circproplist[i].CircName == std::to_string(i + 1) &&
+              abs(post.circproplist[i].Amps - CComplex(amps[i])) < 1.e-12,
+              "incorrect phase or current in static comparison");
+}
+
 void staticOffsets(const std::string &path, const std::string &external, const std::string &mode)
 {
     using Clock = std::chrono::steady_clock;
@@ -2055,13 +2070,30 @@ void staticOffsets(const std::string &path, const std::string &external, const s
         return reuseStaticShift(model, std::move(m), gap, amps, mode == "--reuse-global");
     if (mode == "--trace-shift")
         return traceStaticShift(model,m,gap,amps);
+    const bool globalAir = mode == "--linear-global";
+    std::unique_ptr<Machine> reduced;
+    std::vector<CComplex> moves{CComplex(0.), CComplex(.0001), CComplex(-.0001),
+                                CComplex(0., .0002), CComplex(0., -.0002)};
+    if (globalAir || mode == "--linear-panels") {
+        // Two orthogonal nonzero offsets. The second is the largest J7
+        // displacement and checks reuse after a change of direction.
+        moves = {CComplex(.0001), CComplex(0., -.0002)};
+        reduced = std::make_unique<Machine>(model,m);
+        currents(*reduced,amps);
+        reduced->reference.setNativeInstanced(true);
+        reduced->reference.prepareMesh();
+        reduced->native.prepareMesh();
+        const auto plan = bridgePartition(*reduced->native.logicalView(),globalAir);
+        reduced->referenceBackend->setNativeAssemblyPartition(plan,{},true,NativeRecovery::KeepFactors,true);
+        reduced->nativeBackend->setNativeAssemblyPartition(plan,{},true,NativeRecovery::Implicit,true);
+    }
     Machine machine(model, std::move(m));
     currents(machine, amps);
     std::cout << "J7 mesh_s=" << seconds(start) << std::endl;
     bool passed = true;
     mesh::MeshIdentities first;
-    for (const CComplex move : {CComplex(0.), CComplex(.0001), CComplex(-.0001),
-                                CComplex(0., .0002), CComplex(0., -.0002)}) {
+    std::size_t step = 0;
+    for (const CComplex move : moves) {
         std::cout << "J7 dx_m=" << move.re << " dy_m=" << move.im << std::endl;
         const auto redrawStart = Clock::now();
         auto backend = std::make_shared<FSolverAnalysisBackend>();
@@ -2092,7 +2124,7 @@ void staticOffsets(const std::string &path, const std::string &external, const s
         check(result.passed, result.message);
         const auto &b = result.baseline;
         const auto view = machine.native.logicalView();
-        if (abs(move) == 0.) first = view->identities();
+        if (!step) first = view->identities();
         check(first.sameOrdering(view->identities()) && machine.reference.mesh()->airGaps.empty() &&
               machine.reference.mesh()->periodicConstraints.empty() &&
               machine.nativeBackend->preparationWork().orderings == 1 &&
@@ -2121,14 +2153,8 @@ void staticOffsets(const std::string &path, const std::string &external, const s
             ref.real->nodal.magneticVectorPotential);
         check(compressed.OpenNativeDocument(machine.native.model().problem(), *machine.nativeBackend),
               "failed to open native static solution");
-        for (const auto *post : {&ext, &mat, &compressed}) {
-            check(post->agelist.empty() && post->circproplist.size() == amps.size(),
-                  "unexpected static postprocessor coupling or circuit count");
-            for (std::size_t i = 0; i < amps.size(); ++i)
-                check(post->circproplist[i].CircName == std::to_string(i + 1) &&
-                      abs(post->circproplist[i].Amps - CComplex(amps[i])) < 1.e-12,
-                      "incorrect phase or current in static comparison");
-        }
+        for (const auto *post : {&ext, &mat, &compressed})
+            checkStaticDrive(*post,amps);
         const auto truth = measureFullRing(ext, model, {});
         const auto same = measureFullRing(mat, model, {});
         const auto actual = measureFullRing(compressed, model, {});
@@ -2148,6 +2174,53 @@ void staticOffsets(const std::string &path, const std::string &external, const s
         print("redraw", truth);
         print("materialized", same);
         print("native", actual);
+        if (reduced) {
+            // Compare all three native paths directly with both references.
+            // The G5 harness solves the materialised equations afresh for
+            // each pair. Only the native sessions carry local operators.
+            const auto verify = [&](const char *path, NativeRecovery policy,
+                                    const FSolverAnalysisBackend &solver,
+                                    const xfemm_test::CircuitEnergyResult &comparison,
+                                    double h, const FullRingMeasurements &value) {
+                xfemm_test::checkMotionSolve(solver,policy,globalAir ? 42 : 78,
+                                             globalAir ? 34560 : 0,step ? 36 : 0);
+                const double force = std::hypot(same.rotorFx-value.rotorFx,same.rotorFy-value.rotorFy);
+                const double torque = std::abs(same.rotorTorque-value.rotorTorque);
+                check(force < 1.e-5 && torque < 1.e-5,"same-mesh recovery stress mismatch");
+                check(value.rotorFx*move.re + value.rotorFy*move.im > 0.,"incorrect signed pull");
+                std::cout << "N3 dx_m=" << move.re << " dy_m=" << move.im
+                          << " air=" << (globalAir ? "global" : "panels") << " path=" << path
+                          << " redraw_nodes=" << independent->nodes.size()
+                          << " redraw_Fx=" << truth.rotorFx << " redraw_Fy=" << truth.rotorFy
+                          << " redraw_T=" << truth.rotorTorque << " Fx=" << value.rotorFx
+                          << " Fy=" << value.rotorFy << " T=" << value.rotorTorque;
+                xfemm_test::logMotionSolve(comparison,solver,h,force,torque);
+            };
+            verify("native",NativeRecovery::None,*machine.nativeBackend,result,hError,actual);
+            const auto recover = [&](const char *path, NativeRecovery policy,
+                                     AnalysisSession &session, FSolverAnalysisBackend &solver) {
+                std::cout << "N3 recovery " << path << std::endl;
+                session.setDisplacements(fields);
+                TrialSolution reference, recovered;
+                const auto comparison = xfemm_test::compareCircuitEnergySessions(
+                    machine.reference,*machine.referenceBackend,session,solver,options,&reference,&recovered);
+                check(comparison.passed,comparison.message);
+                const auto direct = xfemm_test::compareNodalSolutions(native,recovered);
+                check(direct.passed,direct.message);
+                const auto h = compareMachineH(problem,machine.referenceBackend->solvedSolver(),
+                    solver.solvedSolver(),reference,recovered,options.field.nodal.coordinateTolerance);
+                FPProc post;
+                check(post.OpenNativeDocument(session.model().problem(),solver),
+                      "failed to open recovered field");
+                checkStaticDrive(post,amps);
+                const auto value = measureFullRing(post,model,{});
+                passed &= compareFullRing(truth,value,path,false);
+                verify(path,policy,solver,comparison,h,value);
+            };
+            recover("explicit",NativeRecovery::KeepFactors,reduced->reference,*reduced->referenceBackend);
+            recover("implicit",NativeRecovery::Implicit,reduced->native,*reduced->nativeBackend);
+        }
+        ++step;
     }
     const auto last = machine.native.logicalView();
     mesh::Displacement2D excessive;
@@ -2964,6 +3037,8 @@ int main(int argc, char **argv)
     }
     if (argc == 4 && (std::string(argv[2]) == "--static-offset" ||
                       std::string(argv[2]) == "--static-refinement" ||
+                      std::string(argv[2]) == "--linear-panels" ||
+                      std::string(argv[2]) == "--linear-global" ||
                       std::string(argv[2]) == "--reuse-panels" ||
                       std::string(argv[2]) == "--reuse-global" ||
                       std::string(argv[2]) == "--trace-shift")) {
