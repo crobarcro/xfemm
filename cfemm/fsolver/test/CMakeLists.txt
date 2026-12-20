@@ -210,6 +210,15 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_8_prepare_independent_fixture PROPERTIES
         FIXTURES_SETUP g58_independent_fixture
         LABELS "magnetics;RNFoundry;G5.8;extended-machine")
+    add_test(NAME eccentric_machine_loads COMMAND eccentric_machine_test --loads)
+    add_test(NAME native_machine_eccentric_ring
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --eccentric-ring
+          "${g58_prepared_fixture}")
+    set_tests_properties(native_machine_eccentric_ring PROPERTIES FIXTURES_REQUIRED g58_independent_fixture)
+    set_tests_properties(eccentric_machine_loads native_machine_eccentric_ring PROPERTIES
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;K6;extended-machine")
     add_test(NAME native_machine_static_offset
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --static-offset
           "${g58_prepared_fixture}")

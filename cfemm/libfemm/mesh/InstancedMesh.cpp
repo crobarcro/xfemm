@@ -866,7 +866,7 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
     if (sliding) {
         const auto &gap = airGapCouplings.front();
         const auto &field = displacements.begin()->second;
-        if (airGapCouplings.size() != 1 || gap.totalArcLengthDegrees != 360. ||
+        if (airGapCouplings.size() != 1 || std::abs(gap.totalArcLengthDegrees - 360.) > 1.e-8 ||
             gap.periodicity != SolverMesh::Periodicity::Periodic || !periodicClosures.empty() ||
             !field.collar || field.originX != gap.centerXMetres || field.originY != gap.centerYMetres ||
             field.collar->outerX || field.collar->outerY ||

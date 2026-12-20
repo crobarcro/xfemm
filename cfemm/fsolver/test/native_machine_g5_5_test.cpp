@@ -11,6 +11,7 @@
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
 #include "NativeForceTorqueEquivalence.h"
+#include "FullRingTraction.h"
 #include "fpproc.h"
 #include "NativeEquivalence.h"
 #include "TangleMesherBackend.h"
@@ -530,46 +531,8 @@ struct FullRingMeasurements {
     double ageFx = 0., ageFy = 0.;
 };
 
-struct FullRingTraction {
-    double fx = 0., fy = 0., torque = 0.;
-};
-
-// Integrate T*n in Cartesian axes on the full air circle. Sampling the
-// reconstructed AGE field evaluates the same stress as the harmonic API,
-// but does not use any of that API's force/torque formulas.
-FullRingTraction integrateFullRingTraction(FPProc &post, const std::string &gap,
-                                         double radius, int samples, bool inAge)
-{
-    constexpr double pi = 3.14159265358979323846;
-    constexpr double mu0 = 4. * pi * 1e-7;
-    const double factor = 2. * pi * radius * post.Depth / (mu0 * samples);
-    FullRingTraction force;
-    for (int j = 0; j < samples; ++j) {
-        const auto degrees = (j + .5) * 360. / samples;
-        const double angle = degrees * pi / 180.;
-        const double c = std::cos(angle), s = std::sin(angle);
-        double br, bt;
-        if (inAge) {
-            CComplex radial, tangent;
-            check(post.getAGEflux(gap, degrees, radial, tangent) == FPProcError::NoError,
-                  "AGE force quadrature has no field");
-            br = radial.re;
-            bt = tangent.re;
-        } else {
-            CMPointVals point;
-            check(post.GetPointValues(radius * c, radius * s, point),
-                  "force diagnostic contour is outside the mesh");
-            br = c * point.B1.re + s * point.B2.re;
-            bt = c * point.B2.re - s * point.B1.re;
-        }
-        const double normal = (br * br - bt * bt) / 2.;
-        const double tangent = br * bt;
-        force.fx += factor * (normal * c - tangent * s);
-        force.fy += factor * (normal * s + tangent * c);
-        force.torque += factor * radius * tangent;
-    }
-    return force;
-}
+using xfemm_test::FullRingTraction;
+using xfemm_test::integrateFullRingTraction;
 
 void selectFullRingRotor(FPProc &post, const std::string &gap)
 {
@@ -592,14 +555,16 @@ void selectFullRingRotor(FPProc &post, const std::string &gap)
 }
 
 FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &model,
-                                     const std::string &gap)
+                                     const std::string &gap, double angle = 0.,
+                                     bool bandOnly = false)
 {
     FullRingMeasurements value;
     const double pi = std::acos(-1.);
     for (double radius : {0.0569, 0.05815}) {
         // Both samples are in the *meshed* air-gap halves, not in the AGE.
         for (int i = 0; i < 144; ++i) {
-            const auto theta = (i + 0.5) * 2. * pi / 144.;
+            const double rotation = radius < .0575 ? angle : 0.;
+            const auto theta = (i + 0.5) * 2. * pi / 144. - rotation;
             const double x = radius * std::cos(theta), y = radius * std::sin(theta);
             const int element = post.InTriangle(x, y);
             CMPointVals point;
@@ -607,10 +572,11 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
                   post.GetPointValues(x, y, element, point),
                   "independent full-ring field sample is not inside meshed air");
             value.potential.push_back(point.A.re);
-            value.field.push_back(point.B1.re);
-            value.field.push_back(point.B2.re);
-            value.intensity.push_back(point.H1.re);
-            value.intensity.push_back(point.H2.re);
+            const double c = std::cos(rotation), s = std::sin(rotation);
+            value.field.push_back(c*point.B1.re-s*point.B2.re);
+            value.field.push_back(s*point.B1.re+c*point.B2.re);
+            value.intensity.push_back(c*point.H1.re-s*point.H2.re);
+            value.intensity.push_back(s*point.H1.re+c*point.H2.re);
         }
     }
     const auto regionRms = coilRegionRmsB(post);
@@ -665,6 +631,7 @@ FullRingMeasurements measureFullRing(FPProc &post, const tiled::TiledModel &mode
         value.ageFy = ageFy.re;
     }
 
+    if (bandOnly) return value;
     selectFullRingRotor(post, gap);
     check(post.MakeMask() && post.bHasMask, "full-ring rotor stress mask failed");
     value.rotorFx = post.BlockIntegral(18).re;
@@ -701,7 +668,7 @@ void checkFullRingMagnets(FPProc &post, const tiled::TiledModel &model)
 }
 
 bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &b,
-                     const char *path, bool withAge = true)
+                     const char *path, bool withAge = true, bool redrawToBand = false)
 {
     bool passed = true;
     const auto checkDifference = [&](const char *name, const std::vector<double> &x,
@@ -745,6 +712,11 @@ bool compareFullRing(const FullRingMeasurements &a, const FullRingMeasurements &
     checkDifference("winding_Wbturn", a.winding, b.winding, 2e-6, 0.05);
     checkDifference("energy_J", {a.energy}, {b.energy}, 0., 0.03);
     checkDifference("coenergy_J", {a.coenergy}, {b.coenergy}, 0., 0.03);
+    if (redrawToBand) {
+        checkDifference("stress_to_AGE_Nm", {a.rotorTorque}, {b.ageTorque}, 0.02, 0.15);
+        checkDifference("stress_to_AGE_N", {a.rotorFx,a.rotorFy}, {b.ageFx,b.ageFy}, 0.1, 0.15);
+        return passed;
+    }
     if (withAge)
         checkDifference("AGE_torque_Nm", {a.ageTorque}, {b.ageTorque}, 0.02, 0.15);
     checkDifference("rotor_torque_Nm", {a.rotorTorque}, {b.rotorTorque}, 0.02, 0.35);
@@ -1671,7 +1643,8 @@ void bridgeStaticGap(mesh::InstancedMesh &m, int airMaterial)
 
 // Move the independent drawing's rotor points (including both ends of
 // each arc) before triangulation. Never use candidate nodes or connectivity.
-std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, double dy)
+std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, double dy,
+                                           double angle = 0.)
 {
     auto p = readConventional(path);
     check(p->LengthUnits == LengthMeters && p->lineproplist.size() == 3 &&
@@ -1681,10 +1654,14 @@ std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, d
     p->pathName.clear();
     p->Precision = 1.e-12;
     linearizeSteel(p->blockproplist);
+    const auto move = [&](double &x, double &y) {
+        const double u = x;
+        x = std::cos(angle)*u - std::sin(angle)*y + dx;
+        y = std::sin(angle)*u + std::cos(angle)*y + dy;
+    };
     for (auto &node : p->nodelist)
         if (std::hypot(node->x, node->y) < .0575) {
-            node->x += dx;
-            node->y += dy;
+            move(node->x,node->y);
         }
     for (auto &arc : p->arclist)
         if (arc->BoundaryMarker == 2) {
@@ -1705,8 +1682,7 @@ std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, d
             base = std::move(air);
             filled = true;
         } else if (std::hypot(base->x, base->y) < .0575) {
-            base->x += dx;
-            base->y += dy;
+            move(base->x,base->y);
             if (!base->isHole()) {
                 auto &label = dynamic_cast<CMBlockLabel &>(*base);
                 if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(dx, dy);
@@ -1753,6 +1729,70 @@ void staticRefinement(const tiled::TiledModel &model, const std::string &externa
         else
             check(compareFullRing(base, value, pass.c_str(), false), "redraw sensitivity exceeded limits");
     }
+}
+
+// Use the same independent full drawing as J7. Rotate the solid and the
+// inner air boundary in the drawing, keeping the stator at zero degrees.
+void eccentricRing(const std::string &path, const std::string &external)
+{
+    tiled::TiledModel model;
+    std::vector<tiled::TiledDiagnostic> errors;
+    check(tiled::loadTiledModelJson(readFile(path), model, errors), "missing tiled machine");
+    model.precision = 1.e-12;
+    checkConventionalMaterialLaws(*readConventional(external), model);
+    linearizeSteel(model.materialProps);
+    refineCoggingTileMesh(model, model.minAngle, .125, .0004, .000125);
+    fmesher::TangleMesherBackend mesher;
+    auto meshed = fmesher::meshTiledModel(model, mesher);
+    check(meshed.ok, "could not mesh tiles");
+    auto &m = meshed.instanced;
+    const auto gap = m.airGapCouplings.at(0);
+    for (auto &label : m.templateLabels.at(gap.innerTemplate))
+        if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(0., 0.);
+    Machine machine(model, std::move(m));
+    const std::vector<double> amps{1.25,-.625,-.625};
+    currents(machine, amps);
+    bool passed = true;
+    for (double degrees : {0.,5.25}) {
+        const double angle = degrees*std::acos(-1.)/180.;
+        const double dx = degrees == 0. ? .0001 : 0., dy = dx ? 0. : -.0001;
+        const AnalysisSession::RotorMotion motion{.056501,gap.innerRadiusMetres-1.e-6,dx,dy};
+        std::cout << "K6 ring angle=" << degrees << " dx=" << dx << " dy=" << dy << std::endl;
+        for (auto *s : {&machine.native,&machine.reference})
+            s->setEccentricPosition(s->model().airGap(gap.boundaryName),motion,degrees);
+        xfemm_test::CircuitEnergyOptions options;
+        options.field.compareH = false; // theta expressions require FPProc
+        options.field.maximumRelativeResidual = .02;
+        options.field.logSolves = true;
+        const auto result = xfemm_test::compareCircuitEnergySessions(
+            machine.reference, *machine.referenceBackend, machine.native, *machine.nativeBackend, options);
+        check(result.passed, result.message);
+        check(machine.nativeBackend->preparationWork().orderings == 1 &&
+              machine.referenceBackend->preparationWork().orderings == 1, "reordered ring");
+        auto backend = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession redraw(ModelDefinition(staticDrawing(external,dx,dy,angle)),
+                               std::make_shared<fmesher::TangleMesherBackend>(),backend);
+        for (std::size_t i = 0; i < amps.size(); ++i)
+            redraw.setCircuitCurrent(redraw.model().circuit(std::to_string(i+1)),CComplex(amps[i]));
+        const auto trial = redraw.solve();
+        FPProc ext, compressed;
+        xfemm_test::prepareCircuitPostprocessor(ext, redraw.model().problem(),backend->solvedSolver(),
+            backend->solvedSolver(),trial.real->nodal.magneticVectorPotential);
+        check(ext.agelist.empty() &&
+              compressed.OpenNativeDocument(machine.native.model().problem(), *machine.nativeBackend),
+              "failed to open ring solutions");
+        const auto truth = measureFullRing(ext,model,{});
+        const auto actual = measureFullRing(compressed,model,gap.boundaryName,angle,true);
+        std::cout << "K6 ring nodes=" << compressed.meshnode.size() << " redraw=" << ext.meshnode.size()
+                  << " dA=" << result.baseline.nodal.maxAbsoluteError << " dB=" << result.baseline.maximumBError
+                  << " dFlux=" << result.maximumFluxDifference << " Fx=" << actual.ageFx
+                  << " Fy=" << actual.ageFy << " T=" << actual.ageTorque
+                  << " redrawFx=" << truth.rotorFx << " redrawFy=" << truth.rotorFy
+                  << " redrawT=" << truth.rotorTorque << std::endl;
+        passed &= compareFullRing(truth,actual,"eccentric",true,true);
+        check(actual.ageFx*dx + actual.ageFy*dy > 0., "incorrect direction of pull");
+    }
+    check(passed, "eccentric ring disagrees with the independent meshed-air drawing");
 }
 
 void staticOffsets(const std::string &path, const std::string &external, bool sensitivity)
@@ -2687,6 +2727,16 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 force probe FAILED: " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 4 && std::string(argv[2]) == "--eccentric-ring") {
+        try {
+            std::cout << std::setprecision(12);
+            eccentricRing(argv[1], argv[3]);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "K6 ring FAILED: " << e.what() << '\n';
             return 1;
         }
     }

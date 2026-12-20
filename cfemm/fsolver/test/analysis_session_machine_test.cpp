@@ -236,7 +236,10 @@ void slidingCollar(bool native)
     auto backend = std::make_shared<FSolverAnalysisBackend>();
     AnalysisSession session(ModelDefinition(makeModel()), backend);
     session.setNativeInstanced(native);
-    const auto m = makeMachine(true);
+    auto m = makeMachine(true);
+    // Multiplying a derived tile pitch by the repeat count can round
+    // below 360 even when both traces weld into closed rings.
+    m.airGapCouplings.at(0).totalArcLengthDegrees = std::nextafter(360.,0.);
     session.setInstancedMesh(m);
     const auto initial = session.solve();
     const auto keys = session.prepared().identities;

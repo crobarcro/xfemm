@@ -4,6 +4,7 @@
 #include "NativeCircuitEnergyEquivalence.h"
 #include "CBoundaryProp.h"
 #include "CPointProp.h"
+#include "FullRingTraction.h"
 #include "fpproc.h"
 #include "mesh/PlanarLoad.h"
 
@@ -31,7 +32,9 @@ struct Pose {
     unsigned order = 2;
 };
 
-std::unique_ptr<FemmProblem> problem(bool sliding)
+enum class Drive { Balanced, Open, Reversed, Independent, Saturated };
+
+std::unique_ptr<FemmProblem> problem(bool sliding, Drive drive)
 {
     auto p = std::make_unique<FemmProblem>(FileType::MagneticsFile);
     p->LengthUnits = LengthMeters;
@@ -45,13 +48,24 @@ std::unique_ptr<FemmProblem> problem(bool sliding)
         auto m = std::make_unique<CMMaterialProp>();
         m->BlockName = name;
         m->mu_x = m->mu_y = name == "Iron" ? 50. : 1.;
+        if (name == "Coil") m->Cduct = 56.;
+        if (name == "Iron" && drive == Drive::Saturated) {
+            m->mu_x = m->mu_y = 1000.;
+            m->Bdata = {0.,.5,1.,1.5,2.};
+            m->Hdata = {0.,100.,500.,2000.,10000.};
+            m->BHpoints = 5;
+        }
         p->blockproplist.push_back(std::move(m));
     }
-    for (const std::string name : {"field", "armature"}) {
+    for (const std::string name : {"field", "armature", "slot"}) {
+        if (name == "slot" && drive != Drive::Independent) continue;
         auto c = std::make_unique<CMCircuit>();
         c->CircName = name;
         c->CircType = 1;
-        c->Amps = name == "field" ? 40. : 24.;
+        double amps = name == "field" ? 40. : name == "slot" ? -12. : 24.;
+        if (drive == Drive::Open && name == "armature") amps = 0.;
+        if (drive == Drive::Saturated) amps *= 2.;
+        c->Amps = amps;
         p->circproplist.push_back(std::move(c));
     }
     if (sliding) {
@@ -175,7 +189,7 @@ InstancedMesh machine(int level)
 
 // Redraw from physical radii. Align a fresh stator grid to the nearest
 // rotor column and interpolate the remaining angle in meshed air.
-InstancedMesh drawing(int level, Pose p)
+InstancedMesh drawing(int level, Pose p, int air = 1, int solid = 1)
 {
     InstancedMesh m;
     m.instances.emplace_back();
@@ -216,11 +230,12 @@ InstancedMesh drawing(int level, Pose p)
         }
         previous = std::move(current);
     };
-    for (int k = 1; k <= 8*level; ++k) layer(.032*k/(8*level), 1);
-    for (int k = 1; k <= 3*level; ++k) layer(.032+.008*k/(3*level), 3);
-    for (int k = 1; k <= 4*level; ++k) layer(rotor+.004*k/(4*level), 2);
-    for (int k = 1; k <= 3*level; ++k) layer(stator+.008*k/(3*level), 5);
-    for (int k = 1; k <= 2*level; ++k) layer(.052+.008*k/(2*level), 11, k == 2*level);
+    const int ns = level*solid, na = level*air;
+    for (int k = 1; k <= 8*ns; ++k) layer(.032*k/(8*ns), 1);
+    for (int k = 1; k <= 3*ns; ++k) layer(.032+.008*k/(3*ns), 3);
+    for (int k = 1; k <= 4*na; ++k) layer(rotor+.004*k/(4*na), 2);
+    for (int k = 1; k <= 3*ns; ++k) layer(stator+.008*k/(3*ns), 5);
+    for (int k = 1; k <= 2*ns; ++k) layer(.052+.008*k/(2*ns), 11, k == 2*ns);
     edges(mesh);
     placeLabels(mesh, m.templateLabels.back());
     return m;
@@ -229,8 +244,8 @@ InstancedMesh drawing(int level, Pose p)
 struct Run {
     std::shared_ptr<FSolverAnalysisBackend> backend = std::make_shared<FSolverAnalysisBackend>();
     AnalysisSession session;
-    Run(InstancedMesh m, bool sliding, bool native)
-        : session(ModelDefinition(problem(sliding)), backend)
+    Run(InstancedMesh m, bool sliding, bool native, Drive drive = Drive::Balanced)
+        : session(ModelDefinition(problem(sliding,drive)), backend)
     {
         session.setNativeInstanced(native);
         session.setInstancedMesh(std::move(m));
@@ -390,6 +405,220 @@ void oval()
     }
 }
 
+PlanarLoad ageLoad(FPProc &post)
+{
+    CComplex fx, fy;
+    double torque;
+    check(post.gapDCForceIntegral("band",fx,fy) == FPProcError::NoError &&
+          post.gapDCTorqueIntegral("band",torque) == FPProcError::NoError, "missing AGE load");
+    return {fx.re,fy.re,torque,0.,0.};
+}
+
+PlanarLoad weightedLoad(FPProc &post)
+{
+    // Iron core and all four moving coil regions in the conforming drawing.
+    check(post.blocklist.size() == 11, "unexpected redraw labels");
+    for (std::size_t i = 0; i < post.blocklist.size(); ++i)
+        post.blocklist[i].IsSelected = i == 0 || (i >= 2 && i <= 5);
+    post.bHasMask = false;
+    check(post.MakeMask() && post.bHasMask, "redraw rotor mask");
+    return {post.BlockIntegral(18).re,post.BlockIntegral(19).re,post.BlockIntegral(22).re,0.,0.};
+}
+
+double work(int level, Pose p)
+{
+    Run redraw(drawing(level,p),false,false);
+    redraw.session.solve();
+    FPProc post;
+    redraw.open(post);
+    return coenergy(post);
+}
+
+PlanarLoad derivative(int level, Pose p, double step, double degrees)
+{
+    auto central = [&](double Pose::*member, double h) {
+        auto left = p, right = p;
+        left.*member -= h;
+        right.*member += h;
+        return (work(level,right)-work(level,left))/(2*h);
+    };
+    // Independent translations in stator axes and a rotation holding C fixed.
+    return {central(&Pose::x,step),central(&Pose::y,step),
+            central(&Pose::degrees,degrees)/rad,p.x,p.y};
+}
+
+double winding(FPProc &post, int circuit)
+{
+    double value = 0.;
+    for (auto &l : post.blocklist) l.IsSelected = false;
+    for (auto &l : post.blocklist) {
+        if (l.InCircuit != circuit) continue;
+        l.IsSelected = true;
+        const double area = post.BlockIntegral(5).re;
+        check(area > 0., "empty coil");
+        value += l.Turns*post.BlockIntegral(1).re/area;
+        l.IsSelected = false;
+    }
+    return value;
+}
+
+void drives()
+{
+    struct Case { const char *name; Drive drive; Pose p; };
+    for (const auto &c : {Case{"cancellation",Drive::Open,{0.,0.,0.}},
+                          Case{"open",Drive::Open,{23.,.00045,0.}},
+                          Case{"reversed",Drive::Reversed,{-14.,-.00045,0.}},
+                          Case{"independent",Drive::Independent,{6.,0.,.00045}},
+                          Case{"saturated",Drive::Saturated,{9.,0.,-.00045}}}) {
+        constexpr int level = 2;
+        const Pose p = c.p;
+        auto m = machine(level), d = drawing(level,p);
+        if (c.drive == Drive::Reversed) {
+            m.templateLabels[1][1].Turns *= -1;
+            for (int i = 6; i <= 9; ++i) d.templateLabels[0][i].Turns *= -1;
+        }
+        if (c.drive == Drive::Independent) {
+            m.instances[4].regionOverrides[0].circuit = 2;
+            d.templateLabels[0][6].InCircuit = 2;
+        }
+        Run band(m,true,true,c.drive), flat(m,true,false,c.drive), redraw(d,false,false,c.drive);
+        for (auto *s : {&band.session,&flat.session})
+            s->setEccentricPosition(s->model().airGap("band"),
+                {rotor,middle-.001/level-1.e-12,p.x,p.y},p.degrees);
+        std::cout << "K6 drive=" << c.name << std::endl;
+        xfemm_test::CircuitEnergyOptions options;
+        options.field.maximumRelativeResidual = .02;
+        const auto result = xfemm_test::compareCircuitEnergySessions(
+            flat.session,*flat.backend,band.session,*band.backend,options);
+        check(result.passed,result.message);
+        redraw.session.solve();
+        FPProc a,b,f;
+        band.open(a);
+        flat.open(f);
+        redraw.open(b);
+        const double ref = coenergy(b), delta = std::abs(coenergy(a)-ref)/ref;
+        const auto age = ageLoad(a), stress = weightedLoad(b);
+        std::cout << "K6 energy_error=" << delta << " Fx=" << age.fx << " Fy=" << age.fy
+                  << " T=" << age.torque << " refFx=" << stress.fx << " refFy=" << stress.fy
+                  << " refT=" << stress.torque << " dA=" << result.baseline.nodal.maxAbsoluteError
+                  << " dB=" << result.baseline.maximumBError << std::endl;
+        const auto &expected = band.session.model().problem().circproplist;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const auto &id = dynamic_cast<const CMCircuit &>(*expected[i]);
+            for (auto *post : {&a,&b,&f}) {
+                const auto &circuit = post->circproplist.at(i);
+                check(circuit.CircName == id.CircName && abs(circuit.Amps-id.Amps) < 1.e-12,
+                      "changed excitation or phase");
+            }
+            const auto v = f.GetVoltageDrop(i);
+            const double flux = a.GetFluxLinkage(i).re, truth = b.GetFluxLinkage(i).re;
+            std::cout << "K6 coil=" << id.CircName << " I=" << id.Amps.re << " V=" << v.re
+                      << " flux=" << flux << " redraw=" << truth << std::endl;
+            check(abs(a.GetVoltageDrop(i)-v) < 1.e-10+1.e-6*abs(v) &&
+                  std::abs(flux-f.GetFluxLinkage(i).re) < 1.e-9+1.e-5*std::abs(flux),
+                  "public postprocessors disagree");
+            check(std::abs(flux-truth) < 2.e-6+.05*std::abs(truth) &&
+                  std::abs(winding(a,i)-winding(b,i)) < 2.e-6+.05*std::abs(truth),
+                  "independent linkage or signed winding mismatch");
+            if (i == 1 && c.drive == Drive::Open)
+                check(p.degrees == 0. ? std::abs(flux) < 1.e-8 : std::abs(flux) > .001,
+                      "unexpected open circuit signal");
+        }
+        if (c.drive == Drive::Saturated) {
+            double peak = 0.;
+            for (auto &e : a.meshelem)
+                if (e.blk == 2) peak = std::max(peak,std::hypot(e.B1.re,e.B2.re));
+            std::cout << "K6 iron_peak=" << peak << std::endl;
+            check(peak > 1.5, "saturation control did not reach knee");
+        }
+        const double force = .1+.15*std::max(std::abs(stress.fx),std::abs(stress.fy));
+        check(delta < .03 && std::abs(age.fx-stress.fx) < force && std::abs(age.fy-stress.fy) < force &&
+              std::abs(age.torque-stress.torque) < .02+.15*std::abs(stress.torque),
+              "independent drive mismatch");
+    }
+}
+
+void loads()
+{
+    // Align the unperturbed redraw columns. Neither angular perturbation
+    // changes connectivity or selects a different winding sector.
+    for (const auto &p : {Pose{9.,0.,0.}, Pose{9.,.0006,-.0003}}) {
+        double firstForce = 0., firstTorque = 0.;
+        for (int level : {1,2,3}) {
+            Run band(machine(level),true,true), other(drawing(level,p),false,false);
+            band.session.setEccentricPosition(band.session.model().airGap("band"),
+                {rotor,middle-.001/level-1.e-12,p.x,p.y},p.degrees);
+            band.session.solve();
+            other.session.solve();
+            FPProc a,b;
+            band.open(a);
+            other.open(b);
+            const auto log = [&](const std::string &method, PlanarLoad f) {
+                std::cout << "K6," << p.x << ',' << p.y << ',' << level << ',' << method
+                          << ',' << f.fx << ',' << f.fy << ',' << f.about(0.,0.).torque
+                          << ',' << f.about(p.x,p.y).torque << std::endl;
+            };
+            const auto age = ageLoad(a), stress = weightedLoad(b);
+            log("AGE",age);
+            log("weighted",stress);
+            std::vector<PlanarLoad> comparisons{age,stress};
+            b.Smooth = true;
+            for (double r : {.0416,.042,.0424}) {
+                for (int n : {1024,2048}) {
+                    const auto t = xfemm_test::integrateFullRingTraction(b,"",r,n,false);
+                    const PlanarLoad contour{t.fx,t.fy,t.torque,0.,0.};
+                    comparisons.push_back(contour);
+                    log(std::to_string(r)+"-"+std::to_string(n),contour);
+                }
+            }
+            const auto coarse = derivative(level,p,.00008,.2);
+            const auto fine = derivative(level,p,.00004,.1);
+            log("work80",coarse);
+            log("work40",fine);
+            const auto distance = [](PlanarLoad x, PlanarLoad y) {
+                return std::max(std::abs(x.fx-y.fx),std::abs(x.fy-y.fy));
+            };
+            check(distance(coarse,fine) < .0001 && std::abs(coarse.torque-fine.torque) < .00001,
+                  "virtual work step sensitivity");
+            const double df = distance(age,fine);
+            const double dt = std::abs(age.about(p.x,p.y).torque-fine.torque);
+            if (level == 1) {
+                firstForce = df;
+                firstTorque = dt;
+            }
+            if (level == 3) {
+                check(dt < firstTorque && (!p.x || df < firstForce), "loads did not converge");
+                for (int air : {1,2}) {
+                    Run refined(drawing(level,p,air,3-air),false,false);
+                    refined.session.solve();
+                    FPProc post;
+                    refined.open(post);
+                    comparisons.push_back(weightedLoad(post));
+                    log(air == 2 ? "finerAir" : "finerSolid",comparisons.back());
+                }
+                // Rotate about O instead of holding C fixed. This path
+                // includes the translation term in the work derivative.
+                const auto orbit = [&](double h) {
+                    const double a = h*rad;
+                    return work(level,{p.degrees+h,p.x*std::cos(a)-p.y*std::sin(a),
+                                       p.x*std::sin(a)+p.y*std::cos(a)});
+                };
+                for (double h : {.2,.1}) {
+                    const double torque = (orbit(h)-orbit(-h))/(2*h*rad);
+                    std::cout << "K6 orbit_deg=" << h << " torque_O=" << torque << std::endl;
+                    check(std::abs(torque-fine.about(0.,0.).torque) < .00001, "orbit work mismatch");
+                }
+            }
+            for (const auto &f : comparisons) {
+                check(distance(f,fine) < (p.x ? .1/(level*level) : 1.e-6) &&
+                      std::abs(f.about(p.x,p.y).torque-fine.torque) < .015/(level*level) &&
+                      std::abs(f.about(0.,0.).torque-fine.about(0.,0.).torque) < .015/(level*level),
+                      "load disagrees with fixed-current virtual work");
+            }
+        }
+    }
+}
+
 void convergence()
 {
     double first = 0., error = 0.;
@@ -415,10 +644,16 @@ void convergence()
 }
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
     try {
         std::cout << std::setprecision(12);
+        if (argc == 2 && std::string(argv[1]) == "--loads") {
+            drives();
+            loads();
+            return 0;
+        }
+        check(argc == 1, "unknown eccentric machine option");
         oval();
         sweep();
         convergence();
