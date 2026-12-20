@@ -509,8 +509,11 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     # ordinary solution, including the M2 local saturation fixture.
     # M5 also checks exact-repeat exits, changed drives and an explicit
     # retry budget. Both series keep the same cold physical controls.
-    foreach(mode hybrid hybrid-tooth warm warm-tooth)
-        if(mode MATCHES "^warm")
+    # M6 changes the candidate to full PCG with lagged block factors.
+    foreach(mode hybrid hybrid-tooth warm warm-tooth lagged lagged-tooth)
+        if(mode MATCHES "^lagged")
+            set(milestone M6)
+        elseif(mode MATCHES "^warm")
             set(milestone M5)
         else()
             set(milestone M4)
@@ -527,6 +530,10 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     endforeach()
     set_tests_properties(instanced_newton_hybrid PROPERTIES
         PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=2 nodes=40329 retained=29606 domains=14")
+    set_tests_properties(instanced_newton_lagged PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=5 nodes=40329 retained=1198")
+    set_tests_properties(instanced_newton_lagged-tooth PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
     set_tests_properties(instanced_newton_warm PROPERTIES
         PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=5 nodes=40329 retained=29606 domains=14")
     set_tests_properties(instanced_newton_hybrid-tooth instanced_newton_warm-tooth PROPERTIES

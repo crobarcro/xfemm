@@ -97,7 +97,8 @@ struct Options {
     std::string stiffnessCache;
     bool setAngle = false;
     bool tooth() const {
-        return newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth" || newton == "warm-tooth";
+        return newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth" ||
+               newton == "warm-tooth" || newton == "lagged-tooth";
     }
 };
 
@@ -901,16 +902,21 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
     const auto view = session.logicalView();
     const auto plan = machinePartition(session, model, options);
     const bool tooth = options.tooth();
-    const bool warm = options.newton == "warm" || options.newton == "warm-tooth";
-    const bool compareHybrid = warm || options.newton == "hybrid" || options.newton == "hybrid-tooth";
+    const bool lagged = options.newton == "lagged" || options.newton == "lagged-tooth";
+    const bool warm = lagged || options.newton == "warm" || options.newton == "warm-tooth";
+    const bool compareHybrid = (warm && !lagged) || options.newton == "hybrid" || options.newton == "hybrid-tooth";
     const bool symbolic = options.newton == "symbolic" || compareHybrid;
     std::shared_ptr<ToothSurvey> survey;
+    femm::NativeTangentObserver observer;
     if (tooth) {
         survey = std::make_shared<ToothSurvey>(session);
-        backend.setNativeNewtonPartition(plan, true,
-            [survey](const femm::NativeTangentSample &s) { survey->observe(s); }, symbolic);
+        observer = [survey](const femm::NativeTangentSample &s) { survey->observe(s); };
+    }
+    if (lagged) {
+        backend.setNativeLaggedPartition(plan, true, observer);
+        session.setNativeWarmStart(true);
     } else {
-        backend.setNativeNewtonPartition(plan, true, {}, symbolic);
+        backend.setNativeNewtonPartition(plan, true, observer, symbolic);
     }
     const auto gap = airGapBoundaryName(model);
     const auto loads = machineSteps(options, false);
@@ -970,7 +976,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         const bool forceRetry = warm && !tooth && i + 1 == steps.size();
         if (forceRetry) {
             backend.setNativeNewtonWarmAssemblyLimit(1);
-            mixed->setNativeNewtonWarmAssemblyLimit(1);
+            if (mixed)
+                mixed->setNativeNewtonWarmAssemblyLimit(1);
         }
         const auto reference = control.solve();
         if (survey)
@@ -995,9 +1002,12 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
             const auto &first = attempts.first;
             const auto &retry = attempts.coldRetry;
             const auto &result = forceRetry ? retry : first;
+            const bool used = !first.newtonSteps.empty() &&
+                (lagged ? first.newtonSteps.front().fieldSeedUsed : first.newtonSteps.front().traceSeedUsed);
             if (first.seedUsed != (warm && i != 0) || retry.seedUsed ||
                 (forceRetry ? first.status != Status::IterationLimit || first.assemblies != 1 ||
-                              first.newtonSteps.size() != 1 || !first.newtonSteps.front().traceSeedUsed
+                              first.newtonSteps.size() != 1 || !used ||
+                              (lagged && first.newtonSteps.front().laggedBuilds != first.domains + 1)
                             : retry.status != Status::NotRun) ||
                 result.status != Status::Converged || result.newtonSteps.empty() != repeat ||
                 result.assemblies != result.newtonSteps.size() + 1 ||
@@ -1005,8 +1015,9 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 (!repeat && (result.newtonSteps.front().correction || !result.newtonSteps.back().correction)))
                 throw std::runtime_error("unexpected Newton seed, retry or correction sequence");
             for (std::size_t j = 0; j < result.newtonSteps.size(); ++j)
-                if (result.newtonSteps[j].traceSeedUsed != (result.seedUsed && j == 0))
-                    throw std::runtime_error("unexpected retained initial guess");
+                if (result.newtonSteps[j].traceSeedUsed != (!lagged && result.seedUsed && j == 0) ||
+                    result.newtonSteps[j].fieldSeedUsed != (lagged && result.seedUsed && j == 0))
+                    throw std::runtime_error("unexpected Newton initial guess");
             if (!warm)
                 return result;
             const std::string name = isHybrid ? "hybrid" : options.reusePartition;
@@ -1015,7 +1026,7 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                       << " initial=" << first.initialNonlinearResidual
                       << " rejected_steps=" << (forceRetry ? first.newtonSteps.size() : 0)
                       << " rejected_iterations=" << (forceRetry ? first.linearIterations : 0)
-                      << " trace_seed=" << (!first.newtonSteps.empty() && first.newtonSteps.front().traceSeedUsed)
+                      << (lagged ? " field_seed=" : " trace_seed=") << used
                       << " iterations=" << result.linearIterations << std::endl;
             if (!i || repeat)
                 return result;
@@ -1037,7 +1048,7 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
             if (!error.passed || r.seedUsed || !(r.finalNonlinearResidual >= 0. &&
                 r.finalNonlinearResidual <= model.precision) || r.retainedDofs != result.retainedDofs ||
                 !(std::abs(torque - loads.torque) <= 1.e-7 + 1.e-3 * std::abs(loads.torque)) ||
-                (forceRetry && (r.linearIterations != result.linearIterations ||
+                (forceRetry && !lagged && (r.linearIterations != result.linearIterations ||
                                 r.assemblies != result.assemblies || result.newtonSteps.front().factorHits)))
                 throw std::runtime_error("warm path differs from same-partition cold solve");
             std::cout << "cold_check plan=" << name << " point=" << i
@@ -1064,9 +1075,12 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
                       << " point=" << i << " iteration=" << iteration << " correction=" << s.correction
                       << " builds=" << s.factorBuilds << " iterations=" << s.iterations
                       << " relaxation=" << s.relaxation << " nonlinear=" << s.nonlinearResidual
-                      << " trace=" << s.traceResidual << " full=" << s.fullResidual
+                      << (lagged ? " pcg=" : " trace=") << (lagged ? s.pcgResidual : s.traceResidual) << " full=" << s.fullResidual
                       << " interior=" << s.interiorResidual << " equation_error=" << s.equationError
                       << " update_error=" << s.updateError;
+            if (lagged)
+                std::cout << " lagged_builds=" << s.laggedBuilds << " factor_bytes=" << s.laggedBytes
+                          << " applications=" << s.applications << " products=" << s.products;
             if (compareHybrid)
                 std::cout << " hits=" << s.factorHits << " schur_builds=" << s.schurBuilds
                           << " schur_hits=" << s.schurHits << " loads=" << s.loadBuilds
@@ -1075,6 +1089,15 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         };
         std::size_t iteration = 0, hits = 0;
         for (const auto &s : report.newtonSteps) {
+            if (lagged) {
+                if (report.domains != domains || s.laggedBuilds != (iteration ? 0 : domains + 1) ||
+                    s.factorBuilds || s.factorHits || !s.laggedBytes || s.equationError < 0. || s.updateError < 0. ||
+                    s.applications != std::size_t(s.iterations) || s.products != s.applications + 1 + s.fieldSeedUsed ||
+                    !(s.pcgResidual >= 0. && s.pcgResidual <= 1.e-5))
+                    throw std::runtime_error("invalid lagged preconditioner or unchecked step");
+                printStep(options.reusePartition, iteration++, s);
+                continue;
+            }
             if (s.symbolicBuilds + s.symbolicHits != domains ||
                 ((!symbolic || (i == 0 && iteration == 0)) && s.symbolicHits) ||
                 symbolic != (s.symbolicBytes != 0))
@@ -1639,7 +1662,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1668,7 +1691,8 @@ int main(int argc, char **argv)
             options.newton = next("--verify-newton");
             if ((options.reusePartition != "tiles" && options.reusePartition != "triples") ||
                 (options.newton != "loaded" && options.newton != "series" &&
-                 options.newton != "hybrid" && options.newton != "warm" && !options.tooth()))
+                 options.newton != "hybrid" && options.newton != "warm" &&
+                 options.newton != "lagged" && !options.tooth()))
                 return 2;
         }
         else if (argument == "--qualify") {
