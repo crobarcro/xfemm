@@ -129,6 +129,7 @@ jobs:
         Test_femmsession_instanced;
         Test_tiledmodel_mfemm;
         Test_femmsession_tiled;
+        Test_femmsession_motion;
         Test_mexhsolver;
         Test_radial_machine_sliding_vs_redraw;"
 
@@ -203,6 +204,15 @@ jobs:
           Test_femmsession_instanced;
           fprintf('PASS Test_femmsession_instanced\n');
           Test_femmsession_tiled;
+
+    - name: Test nonlinear motion and recovery
+      timeout-minutes: 5
+      uses: matlab-actions/run-command@v2
+      with:
+        command: >-
+          addpath(fullfile(pwd, 'mfemm'));
+          mfemm_setup('SessionOnly', true);
+          Test_femmsession_motion;
 
   matlab-mex-petsc:
     name: MATLAB MEX interface with PETSc
