@@ -10,10 +10,10 @@ DRIVES = [(5.25, 0, 0, 0), (5.25, 1.25, -.625, -.625), (5.25, 5, -2.5, -2.5),
           (5.25, -1.25, .5, .25), (8, 1.25, -.625, -.625)]
 
 
-def read_series(root, backend, plan, tooth=False):
+def read_series(root, backend, plan, tooth=False, *, combined=None):
     workload = "tooth" if tooth else "series"
     drives = [(5.25, 0, 0, 0)] * 2 if tooth else DRIVES
-    base = root / f"{backend}-{plan}-{workload}"
+    base = combined or root / f"{backend}-{plan}-{workload}"
     survey = {}
     seconds, peak = base.with_suffix(".time").read_text().split()
     if not (0 < float(seconds) <= 4200 and 0 < int(peak) < 5 * 1024**2):
@@ -27,6 +27,8 @@ def read_series(root, backend, plan, tooth=False):
             continue
         tag, *fields = line.split()
         row = dict(field.split("=", 1) for field in fields)
+        if combined and row["plan"] != plan:
+            continue  # M3 checks two complete partitions in one process
         d = {k: float(v) for k, v in row.items() if k != "plan"}
         i = len(rows)
         if (row["plan"] != plan or i >= len(drives)

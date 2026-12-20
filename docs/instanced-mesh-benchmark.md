@@ -307,8 +307,11 @@ and [L9 linear qualification](benchmarks/native-qualification.md)
 include commands, measured data, estimates and limitations. The
 [M1 sector experiment](benchmarks/native-newton.md) checks every nonlinear
 update and the final field. The [M2 winding reversal](benchmarks/native-tooth.md)
-compares individual steel triangles under local saturation. Both diagnostics
-include additional full solves, which preclude timing comparisons with L9.
+compares individual steel triangles under local saturation.
+[M3](benchmarks/native-symbolic.md) repeats the reversal with and without
+symbolic reuse, then changes the partition in the same session. These
+diagnostics include additional full solves, which preclude timing
+comparisons with L9.
 Continue with
 [M7 and N6](instanced-mesh-task-breakdown.md#next-work) as their inputs
 become available. Distorted workloads remain unmeasured. Use the

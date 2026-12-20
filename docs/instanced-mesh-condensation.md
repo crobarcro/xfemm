@@ -546,7 +546,7 @@ constraints handles signed-pair fill and nonzero prescribed increments
 without a second implementation of nonlinear assembly or boundary
 elimination. It costs an extra matrix traversal and full storage. Use
 this path as a reference for later local assembly. L7 operator sharing
-is disabled. All factors and trace matrices are new even if successive
+is disabled. Numerical factors and trace matrices are new even if successive
 tangents happen to agree. Existing H1/H2 optimisations remain available.
 With H3, ordinary full solves keep the existing attempt lifetime while
 the trace hierarchy is rebuilt each step.
@@ -571,6 +571,35 @@ permeabilities and has no B-H evaluation. Installing another plan clears
 the observer. The [M2 verification](benchmarks/native-tooth.md) checks
 the local equations by assembling them again using the prepared
 material curve and canonical welded coordinates. The coverage map exists only in the test.
+
+### M3 symbolic factorisation
+
+The fourth argument to `setNativeNewtonPartition` enables
+[symbolic reuse](benchmarks/native-symbolic.md) in the checked Newton
+path. By default the L4 minimum-degree algorithm still computes a fresh
+ordering at every solve. The nonlinear path never uses the L7 numerical
+operator cache.
+
+* Keep one immutable pattern per private domain. Match the ordered list
+  of private full-system rows and the exact sorted nonzero off-diagonal
+  graph of the constrained interior block. Changing a coefficient to or
+  from zero can change this graph. Rebuild the affected domain on a
+  mismatch. Neither the load nor the coupling to retained rows enters
+  this factorisation. Trace-only changes therefore need no new private
+  ordering.
+* On a miss, record the minimum-degree pivots, column offsets and filled
+  lower row indices from the ordinary local LDLᵀ factorisation. On a hit,
+  scatter the current coefficients into this structure. Locate each
+  update in the earlier pivot's sorted column by binary search. This
+  keeps storage proportional to graph plus fill and preserves the fresh
+  arithmetic order and pivot checks. Recompute the numerical factors,
+  reduced loads, Schur blocks, trace system and recovered field.
+* Installing any partition clears all patterns, even for domains that
+  stay identical. The global ordering has its own lifetime. Changing
+  ordering identity or switching out of native mode clears the cache.
+  Attempts stage shared handles and publish replacements only on success.
+  No pattern contains a field, permeability, factor value or accepted
+  history.
 
 ### Subsequent nonlinear work
 

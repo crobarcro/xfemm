@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M2.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M3.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -623,9 +623,12 @@ sector. It uses the complete constrained tangent as the source for local
 blocks and rebuilds every factor.
 [M2](benchmarks/native-tooth.md) checks the tangent of every steel
 triangle at the actual iterate, including the two neighbours of a
-locally saturated tooth. Keep the M1 and M2 checks for M3. Separate
-symbolic graph reuse from numerical refactorisation. J1 can proceed
-independently.
+locally saturated tooth.
+[M3](benchmarks/native-symbolic.md) reuses the private pivot order and
+fill pattern across changes of permeability. It rebuilds every numerical
+factor and invalidates all patterns on a partition switch. M4 should use
+these checked solves to assess condensing only selected linear regions
+while retaining nonlinear steel globally. J1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

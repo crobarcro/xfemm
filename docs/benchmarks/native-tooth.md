@@ -127,9 +127,9 @@ data or the machine design. Every Newton step rebuilds the numerical
 factors. The process times and peak KiB in the CSV cover both drives
 and all verification solves, repeated on each row. The processes
 shared CPU time with other tests. No speed comparison is intended.
-M3 should compare symbolic reuse with forced rebuilding, count
-numerical refactorisations under this reversal and reject stale
-symbolic information after switching partitions.
+[M3](native-symbolic.md) repeats the reversal with symbolic reuse,
+counts numerical refactorisations and checks invalidation when
+switching partitions.
 
 ## Regression coverage
 

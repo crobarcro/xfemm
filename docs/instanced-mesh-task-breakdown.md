@@ -41,7 +41,9 @@ with isolated memory and cumulative costs against both ordinary solvers.
 relaxation and nonlinear residuals through the machine sector.
 [M2](benchmarks/native-tooth.md) verifies occurrence-specific constitutive
 state and independent tangent assembly under local saturation.
-J, K, M3–M8, N and O remain open.
+[M3](benchmarks/native-symbolic.md) checks symbolic reuse and numerical
+refactorisation through saturation and partition changes.
+J, K, M4–M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -583,10 +585,10 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M3](#milestone-m--nonlinear-and-hybrid-solves) with the
-   [M2 winding reversal](benchmarks/native-tooth.md). Compare symbolic
-   reuse against forced rebuilding at identical tangents. Count numerical
-   refactorisations and test a switch between tiles and triples.
+1. Start [M4](#milestone-m--nonlinear-and-hybrid-solves) with small
+   mixed linear and nonlinear regions. Keep nonlinear steel global.
+   Compare with ordinary and [M3](benchmarks/native-symbolic.md) full
+   Newton condensation at light, saturated and asymmetric sector loads.
 2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -719,7 +721,7 @@ implementation for tests and revisit the partition or solver.
 - [x] **M2** Keep constitutive state per occurrence and element. Depends
   on M1. Drive one repeated tooth into saturation and compare its tangent
   and neighbours with independent assembly at the same iterate.
-- [ ] **M3** Reuse symbolic work where the graph permits it. Depends on
+- [x] **M3** Reuse symbolic work where the graph permits it. Depends on
   M2 and L7. Count numeric refactorisations under changing permeability
   and invalidate symbolic data on a partition change.
 - [ ] **M4** Condense selected linear regions with other elements left
