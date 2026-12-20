@@ -43,6 +43,9 @@ void motion(const char *file)
     FPProc post;
     const auto reference = xfemm_test::solveMotion(*s, *backend, Path::Ordinary, "ordinary",
         "oval", false, "band", amps, nullptr, post);
+    const double peak = backend->nativeSolveReport().first.peakIsotropicB;
+    requireMotion(std::isfinite(peak) && peak >= reference.peak - 1.e-8,
+                  "Newton report missed the converged steel field");
     const auto &load = reference.load;
     requireMotion(std::abs(load.fx - .92310161) < 1.e-5 && std::abs(load.fy - 2.74257021) < 1.e-5 &&
                   std::abs(load.torque + 7.17401174) < 1.e-5, "unexpected signed AGE load");

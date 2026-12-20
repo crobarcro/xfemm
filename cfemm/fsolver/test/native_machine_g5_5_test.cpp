@@ -1734,7 +1734,7 @@ void staticRefinement(const tiled::TiledModel &model, const std::string &externa
     }
 }
 
-// Use the checked-in full 12-pole mesh controls, original B-H table and
+// Use the checked-in full 12-pole mesh controls and
 // all three windings. A sector cut would impose a false force symmetry.
 auto nonlinearMachine(const std::string &path, tiled::TiledModel &model)
 {
@@ -1751,9 +1751,24 @@ auto nonlinearMachine(const std::string &path, tiled::TiledModel &model)
     return meshed;
 }
 
-// N6 runs each candidate in its own process. Use the L9 field export
-// layout so comparison and reference storage stay outside the timed run.
-void motionCost(const std::string &path, const std::string &variant, const std::string &file)
+// After the initial solve, check the actual prepared DC spline. The
+// handbook knots must survive curve preparation unchanged.
+void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
+{
+    const auto &raw = *model.materialProps.at(2);
+    const CMMaterialProp &steel = solver.blockproplist.at(2);
+    check(raw.BlockName == "Carbon steel forgings, annealed" && raw.BHpoints == 29 &&
+          steel.Bdata == raw.Bdata && steel.Hdata == raw.Hdata &&
+          steel.slope.size() == raw.Bdata.size(), "unexpected or repaired steel data");
+    for (int i = 0; i < raw.BHpoints; ++i)
+        check(std::abs(steel.GetH(raw.Bdata[i])-raw.Hdata[i].re) < 1.e-7 &&
+              steel.slope[i].re > 0., "invalid steel interpolation");
+}
+
+// Run each candidate in its own process. N6 exports one coordinate
+// pair. A stator-fixed offset needs a new pair at every position.
+void motionCost(const std::string &path, const std::string &variant, const std::string &file,
+                bool fixed)
 {
     using Clock = std::chrono::steady_clock;
     using Status = NativeStaticSolveReport::Status;
@@ -1763,7 +1778,9 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     };
     const bool exact = variant == "exact";
     const bool petsc = default_backend_kind() == BackendKind::Petsc;
-    check((exact || variant == "packed" || variant == "gamg") && petsc == (variant == "gamg"),
+    const bool global = fixed && variant == "global";
+    check((exact || variant == "packed" || variant == "gamg" || global) &&
+          petsc == (variant == "gamg" || global),
           "wrong motion cost backend");
     std::ofstream out(file,std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -1774,7 +1791,12 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     const auto &mesh = meshed.instanced;
     const auto &gap = mesh.airGapCouplings.at(0);
     auto backend = std::make_shared<FSolverAnalysisBackend>();
-    backend->setTemplateOrdering(true);
+    backend->setTemplateOrdering(!global);
+    if (fixed) {
+        backend->setNativeStiffnessCache(true);
+        backend->setNativeVolumeBatching(true);
+        backend->setNativeMultigrid(petsc);
+    }
     AnalysisSession session(ModelDefinition(sessionProblem(model)),backend);
     session.setInstancedMesh(mesh);
     session.setNativeInstanced(true);
@@ -1785,15 +1807,28 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     const std::vector<double> amps{5.,-2.5,-2.5};
     for (std::size_t j = 0; j < amps.size(); ++j)
         session.setCircuitCurrent(session.model().circuit(std::to_string(j+1)),amps[j]);
-    AnalysisSession::RotorMotion oval{.056501,gap.innerRadiusMetres-1.e-6,0.,0.,.00005,0.};
+    AnalysisSession::RotorMotion oval{.056501,gap.innerRadiusMetres-1.e-6};
+    if (fixed) oval.staticX = .00005;
+    else oval.dynamicX = .00005;
     oval.radialAmplitude = .00005;
     oval.phaseDegrees = 22.5;
     const double setup = seconds(start);
 
-    const std::array<double,3> angles{{5.25,5.5,5.75}};
+    const std::vector<double> angles = fixed
+        ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
+        : std::vector<double>{5.25,5.5,5.75};
     const auto write = [&](const std::vector<double> &v) {
         check(v.size() == 240906,"unexpected ring size");
-        out.write(reinterpret_cast<const char *>(v.data()),v.size()*sizeof(double));
+        if (fixed) {
+            // Compare displaced coordinates and A in logical order, including
+            // welded nodes, regardless of global vs template ordering.
+            std::vector<double> logical;
+            logical.reserve(v.size());
+            for (auto row : backend->nativeOrdering()) logical.push_back(v.at(row));
+            out.write(reinterpret_cast<const char *>(logical.data()),logical.size()*sizeof(double));
+        } else {
+            out.write(reinterpret_cast<const char *>(v.data()),v.size()*sizeof(double));
+        }
     };
     for (std::size_t i = 0; i <= angles.size(); ++i) {
         const bool repeat = i == angles.size();
@@ -1807,11 +1842,17 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         const auto solve = seconds(solveStart);
         const auto postStart = Clock::now();
         double expansion;
+        std::array<double,3> measured;
         {
             FPProc post;
             check(post.OpenNativeDocument(session.model().problem(),*backend),"cannot open ring");
             expansion = seconds(postStart);
             xfemm_test::measureMotion(field,post,gap.boundaryName,amps);
+            for (std::size_t j = 0; j < amps.size(); ++j) {
+                const auto &circuit = post.circproplist.at(j);
+                check(circuit.CircName == std::to_string(j+1),"unexpected phase order");
+                measured[j] = circuit.Amps.re;
+            }
         }
         const auto post = seconds(postStart);
         const auto point = seconds(begin);
@@ -1820,7 +1861,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         const auto &r = attempt.first;
         const auto &stats = backend->solvedSolver().planarStatistics;
         const auto d = session.diagnostics();
-        check(r.seedUsed == (i > 0) && r.status == Status::Converged &&
+        check(r.seedUsed == (fixed ? repeat : i > 0) && r.status == Status::Converged &&
               attempt.coldRetry.status == Status::NotRun && r.finalNonlinearResidual >= 0. &&
               r.finalNonlinearResidual <= model.precision && !d.materializations &&
               backend->nativeOrderingBuildCount() == 1 && backend->nativeSolveCount() == i+1,
@@ -1837,8 +1878,15 @@ void motionCost(const std::string &path, const std::string &variant, const std::
             schur += step.schurBuilds;
             loads += step.loadBuilds;
         }
+        if (fixed) {
+            if (!i) checkSteel(model,backend->solvedSolver());
+            const double limit = model.materialProps.at(2)->Bdata.back();
+            check(field.peak <= limit && r.peakIsotropicB > 0. && r.peakIsotropicB <= limit,
+                  "out-of-range steel at " + std::to_string(angle) + " degrees, final/trial T " +
+                  std::to_string(field.peak) + "/" + std::to_string(r.peakIsotropicB));
+        }
         const auto &nodal = field.trial.real.value().nodal;
-        if (!i) {
+        if (fixed || !i) {
             write(nodal.x);
             write(nodal.y);
         }
@@ -1872,8 +1920,15 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                   << " fx=" << field.load.fx << " fy=" << field.load.fy << " torque=" << field.load.torque;
         for (std::size_t j = 0; j < amps.size(); ++j)
             std::cout << " name" << j << "=" << j+1 << " " << "ABC"[j] << "=" << amps[j]
-                      << " current" << j << "=" << amps[j] << " flux" << j << "=" << field.flux[j]
+                      << " current" << j << "=" << measured[j] << " flux" << j << "=" << field.flux[j]
                       << " voltage" << j << "=" << field.voltage[j];
+        if (fixed)
+            std::cout << " global=" << global << " reusable_gamg=" << petsc
+                      << " h1_reuses=" << r.stiffnessReuses << " batches=" << r.volumeBatches
+                      << " trial_peak_T=" << r.peakIsotropicB
+                      << " min_area_ratio=" << d.quality.minimumAreaRatio
+                      << " clearance_m=" << d.quality.minimumClearanceMetres.value()
+                      << " volume_s=" << r.volumeAssemblySeconds;
         std::cout << std::endl;
     }
     out.close();
@@ -3239,10 +3294,11 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc == 5 && std::string(argv[2]) == "--motion-cost") {
+    if (argc == 5 && (std::string(argv[2]) == "--motion-cost" ||
+                      std::string(argv[2]) == "--fixed-cost")) {
         try {
             std::cout << std::setprecision(17);
-            motionCost(argv[1],argv[3],argv[4]);
+            motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) == "--fixed-cost");
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "N6 benchmark failed: " << e.what() << '\n';

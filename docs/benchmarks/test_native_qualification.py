@@ -1,8 +1,10 @@
 """Run with python3 -B docs/benchmarks/test_native_qualification.py."""
+import json
 import unittest
 
 import numpy as np
 
+from fixed_motion import ANGLES, LIMIT, check_coordinates, check_settings, recipe, validate_curve
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
@@ -65,6 +67,45 @@ class QualificationTests(unittest.TestCase):
                 check_point(dict(row, **{key: wrong}), "exact", 1)
         with self.assertRaises(ValueError):
             check_anchor(dict(fx=-46.39524813))
+
+        moved = dict(row, angle_deg=3.75, views=3, seed=0)
+        check_point(moved, "exact", 1, angles=ANGLES, moving=True)
+        for bad in (dict(seed=1), dict(views=2)):
+            with self.assertRaises(ValueError):
+                check_point(dict(moved, **bad), "exact", 1, angles=ANGLES, moving=True)
+
+    def test_fixed_coordinates(self):
+        origin = np.array([[.04, .0567, .1], [0., 0., 0.]])
+        shift = 50e-6 * np.array([np.cos(np.pi/6)-1., -.5])
+        moved = origin + np.outer(shift, [1., .7, 0.])
+        check_coordinates(origin, moved, 30.)
+        for i in range(3):
+            wrong = moved.copy()
+            wrong[0, i] += 1e-6
+            with self.assertRaises(ValueError):
+                check_coordinates(origin, wrong, 30.)
+        with self.assertRaises(ValueError):
+            check_coordinates(origin, origin, 30.)
+
+    def test_steel(self):
+        bh = json.loads(recipe())["materials"][2]["bh"]
+        self.assertGreater(validate_curve(bh), 600.)
+        bh[2][1] = bh[1][1] + .01  # increasing knots, non-monotone interpolant
+        with self.assertRaisesRegex(ValueError, "non-monotone"):
+            validate_curve(bh)
+        with self.assertRaises(ValueError):
+            validate_curve(bh[:-1])
+
+    def test_fixed_controls(self):
+        p = dict(variant="global", petsc=1, reusable_gamg=1, h1_reuses=50, batches=3,
+                 volume_s=.1, assembly_s=.5, trial_peak_T=2.3, peak_T=2.1,
+                 min_area_ratio=.85, clearance_m=.0005)
+        p["global"] = 1
+        check_settings(p)
+        for key in ("global", "reusable_gamg", "h1_reuses", "batches", "min_area_ratio",
+                    "clearance_m", "trial_peak_T", "peak_T"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_settings(dict(p, **{key: LIMIT+.01 if key.endswith("_T") else 0}))
 
     def test_motion_cost_excludes_repeat_and_rejection(self):
         def series(prefix):

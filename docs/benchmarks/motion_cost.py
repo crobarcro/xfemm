@@ -16,22 +16,23 @@ CONTROLS = ("packed", "gamg")
 NODES = 240906
 
 
-def check_point(p, variant, i):
+def check_point(p, variant, i, *, angles=ANGLES, moving=False):
     """Enforce the N4 gates, including the one residual-only solve after rejection."""
     d = {k: float(v) for k, v in p.items() if k != "variant"}
-    repeat = i == len(ANGLES)
+    repeat = i == len(angles)
     exact = variant == "exact"
     steps = d["assemblies"] - 1
     blocks = 42 * steps if exact else 0
     builds = 42 if exact and not i else 0
     if (not all(math.isfinite(x) for x in d.values())
-            or p["variant"] != variant or d["petsc"] != (variant == "gamg")
+            or p["variant"] != variant or d["petsc"] != (variant in ("gamg", "global"))
             or d["point"] != i or d["repeat"] != repeat
-            or d["angle_deg"] != (ANGLES[-1] if repeat else ANGLES[i])
+            or d["angle_deg"] != (angles[-1] if repeat else angles[i])
             or (d["A"], d["B"], d["C"]) != (5, -2.5, -2.5)
-            or d["seed"] != (i > 0) or d["retries"]
+            or d["seed"] != (repeat if moving else i > 0) or d["retries"]
             or d["nodes"] != NODES or d["rows"] != (6120 if exact else NODES)
-            or d["orders"] != 1 or d["views"] != 2 or d["materializations"]
+            or d["orders"] != 1 or d["materializations"]
+            or d["views"] != 2 + (min(i, len(angles)-1) if moving else 0)
             or d["stored_bytes"] <= 0 or d["peak_T"] <= 0):
         raise ValueError("unexpected motion or session state")
     if (steps < 0 or (steps == 0) != repeat or d["iterations"] < steps
@@ -43,7 +44,7 @@ def check_point(p, variant, i):
             or not 0 <= d["private_R"] <= 1e-8 or not 0 <= d["trace_R"] <= 1e-5):
         raise ValueError("invalid convergence, recovery or factor reuse")
     if (any(x < 0 for k, x in d.items() if k.endswith("_s"))
-            or (d["reject_check_s"] > 0) != (i == len(ANGLES)-1)
+            or (d["reject_check_s"] > 0) != (i == len(angles)-1)
             or (d["mesh_s"] > 0) != (i == 0) or d["mesh_s"] > d["setup_s"]
             or (i and d["setup_s"]) or d["validation_s"] > d["edit_s"]
             or d["factor_s"] > d["local_s"] or d["expand_s"] > d["post_s"]
@@ -67,47 +68,51 @@ def check_anchor(first):
             raise ValueError(f"first position disagrees with N4 {key}")
 
 
-def read_series(root, run, variant):
+def read_series(root, run, variant, *, angles=ANGLES, moving=False):
     stem = root / f"{run}-{variant}"
-    points, fields, elapsed, peak = load_export(stem, len(ANGLES)+1, NODES)
+    points, fields, elapsed, peak = load_export(stem, len(angles)+1, NODES, moving=moving)
     total = 0.
     for i, p in enumerate(points):
         try:
-            check_point(p, variant, i)
+            check_point(p, variant, i, angles=angles, moving=moving)
             if i:
-                change = np.max(np.abs(fields[2+i] - fields[1+i]))
-                if (i == len(ANGLES) and change != 0) or (i < len(ANGLES) and change < 1e-7):
+                a = fields[:, 2] if moving else fields[2:]
+                change = np.max(np.abs(a[i] - a[i-1]))
+                if (i == len(angles) and change != 0) or (i < len(angles) and change < 1e-7):
                     raise ValueError("unexpected field change")
         except (KeyError, ValueError) as exc:
             raise ValueError(f"{stem} point {i}: {exc}") from exc
-        if i < len(ANGLES):
+        if i < len(angles):
             total += float(p["setup_s"]) + float(p["point_s"])
         p.update(run=run, cumulative_s=total, process_s=elapsed, peak_KiB=peak)
-    check_anchor(points[0])
+    if not moving:
+        check_anchor(points[0])
     if total + float(points[-1]["point_s"]) + float(points[-2]["reject_check_s"]) > float(elapsed) + .01:
         raise ValueError(f"{stem} inconsistent process time")
     return points, fields
 
 
-def summarize(series):
+def summarize(series, *, controls=CONTROLS, moving=False):
     # Prefixes charge preparation once. A rejected edit and an unchanged
     # repeat are diagnostic controls, never additional rotor positions.
     costs = {name: [p["cumulative_s"] for p in points[:-1]]
              for name, (points, _) in series.items()}
-    best = [min(pair) for pair in zip(*(costs[name] for name in CONTROLS))]
+    best = [min(pair) for pair in zip(*(costs[name] for name in controls))]
     for name, (points, _) in series.items():
         first = points[0]
-        warm = [float(p["point_s"]) for p in points[1:-1]]
+        moves = [float(p["point_s"]) for p in points[1:-1]]
+        kind = "move" if moving else "warm"
+        lengths = {f"{label}_{kind}_s": fn(moves)
+                   for label, fn in (("median", median), ("min", min), ("max", max))}
         result = dict(run=first["run"], variant=name, setup_s=first["setup_s"],
-                      first_s=first["point_s"], median_warm_s=median(warm),
-                      min_warm_s=min(warm), max_warm_s=max(warm),
+                      first_s=first["point_s"], **lengths,
                       total_s=costs[name][-1], process_s=first["process_s"],
                       peak_KiB=first["peak_KiB"], reject_check_s=points[-2]["reject_check_s"],
                       repeat_s=points[-1]["point_s"])
         for key in ("assemblies", "iterations", "factors", "symbolic"):
             result[key] = sum(int(p[key]) for p in points[:-1])
         if name == "exact":
-            for control in CONTROLS:
+            for control in controls:
                 result["vs_" + control] = sustained(costs[name], costs[control]) or "none"
             result["vs_best"] = sustained(costs[name], best) or "none"
             result["ratio_to_best"] = costs[name][-1] / best[-1]

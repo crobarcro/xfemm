@@ -1152,6 +1152,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
+                    report.peakIsotropicB = std::max(report.peakIsotropicB, B);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
                     state.mu1 = mu;

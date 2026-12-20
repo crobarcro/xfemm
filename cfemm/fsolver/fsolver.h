@@ -116,6 +116,8 @@ struct NativeStaticSolveReport {
     std::size_t stiffnessReuses = 0;
     std::size_t volumeBatches = 0;
     double volumeAssemblySeconds = 0.;
+    // Maximum |B| passed to the isotropic planar B-H law, including trial iterates.
+    double peakIsotropicB = 0.;
     // Partition diagnostics. Structural upper counts are linear only.
     std::size_t domains = 0, retainedDofs = 0;
     std::size_t localElements = 0, globalElements = 0;
