@@ -538,6 +538,18 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=5 nodes=40329 retained=29606 domains=14")
     set_tests_properties(instanced_newton_hybrid-tooth instanced_newton_warm-tooth PROPERTIES
         PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=1 nodes=40329 retained=29606 domains=14")
+
+    # M7 exports logical fields without a second solver in the measured process.
+    add_test(NAME instanced_newton_qualification
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --qualify-newton tooth short-triples warm "${CMAKE_CURRENT_BINARY_DIR}/newton-tooth.bin")
+    set_tests_properties(instanced_newton_qualification PROPERTIES
+        LABELS "magnetics;solver;instanced;native;AGE;machine;M7;extended-machine"
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "qualification sweep=tooth plan=short-triples mode=warm .*point=1 .*seed=1 retry=0 .*budget=32 .*name3=test_tooth current3=-5")
 endif()
 
 add_test(NAME instanced_linear_capture

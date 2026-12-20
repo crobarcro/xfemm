@@ -96,8 +96,9 @@ struct Options {
     bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
+    bool qualifyNewton = false;
     bool tooth() const {
-        return newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth" ||
+        return (qualifyNewton && reuseSweep == "tooth") || newton == "tooth" || newton == "symbolic" || newton == "hybrid-tooth" ||
                newton == "warm-tooth" || newton == "lagged-tooth";
     }
 };
@@ -391,7 +392,7 @@ struct MachineLoads {
 std::vector<CircuitOutput> nativeCircuits(const AnalysisSession &session,
                                           const FSolverAnalysisBackend &backend,
                                           MachineLoads *loads = nullptr,
-                                          const std::string &gap = {}, bool ring = false)
+                                          const std::string &gap = {}, bool ring = false, bool windingForce = false)
 {
     FPProc post;
     if (!post.OpenNativeDocument(session.model().problem(), backend) || post.circproplist.empty())
@@ -399,6 +400,14 @@ std::vector<CircuitOutput> nativeCircuits(const AnalysisSession &session,
     if (loads && (post.gapDCTorqueIntegral(gap, loads->torque) != FPProcError::NoError ||
         (ring && post.gapDCForceIntegral(gap, loads->fx, loads->fy) != FPProcError::NoError)))
         throw std::runtime_error("cannot evaluate machine AGE loads");
+    // AGE force is defined only on a full ring. Select the actual
+    // winding labels for a nontrivial Lorentz force on the sector.
+    if (loads && windingForce) {
+        for (auto &label : post.blocklist)
+            label.IsSelected = label.InCircuit >= 0;
+        loads->fx = post.BlockIntegral(11);
+        loads->fy = post.BlockIntegral(12);
+    }
     std::vector<CircuitOutput> result;
     for (std::size_t i = 0; i < post.circproplist.size(); ++i) {
         const auto &c = post.circproplist[i];
@@ -699,7 +708,7 @@ std::shared_ptr<femm::mesh::ElementPartition> machinePartition(
         throw std::runtime_error("reuse sweep requires the radial machine sector or ring");
     std::vector<std::size_t> owners;
     for (std::size_t i = 0; i < view->instanceCount(); ++i)
-        owners.push_back(i < rotors || options.reusePartition != "triples" ? i : rotors + (i - rotors) / 3);
+        owners.push_back(i < rotors || options.reusePartition.find("triples") == std::string::npos ? i : rotors + (i - rotors) / 3);
     return std::make_shared<Partition>(Partition::byInstance(*view, owners));
 }
 
@@ -893,6 +902,18 @@ std::shared_ptr<femm::mesh::ElementPartition> linearRegions(const AnalysisSessio
     return std::make_shared<Plan>(*view, std::move(ranges));
 }
 
+// M7 uses the M5 operating points with a normal return to light load.
+// Only the qualification process that owns this path holds a solver.
+std::vector<Step> newtonSeries(const Options &options)
+{
+    if (options.tooth())
+        return {{5.25, 0., 0., 0., 5.}, {5.25, 0., 0., 0., -5.}};
+    const auto loads = machineSteps(options, false);
+    auto motion = loads.at(3);
+    motion.angle = 5.5;
+    return {loads.at(1), loads.at(1), loads.at(4), loads.at(3), motion, loads.at(1)};
+}
+
 // M1 compares at two levels. A full solve of each current tangent checks
 // the raw equation and relaxation. A separate session takes its own Newton
 // trajectory and supplies the converged field and physical control.
@@ -947,11 +968,8 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
         mixed->setNativeHybridPartition(linearRegions(*hybrid), true,
             [mixedSurvey](const femm::NativeTangentSample &s) { mixedSurvey->observe(s); });
     }
-    if (tooth)
-        steps = {{5.25, 0., 0., 0., 5.}, {5.25, 0., 0., 0., -5.}};
-    else if (warm)
-        steps = {loads.at(1), loads.at(1), loads.at(4), loads.at(3),
-                 {5.5, -1.25, .5, .25, 0.}, loads.at(1)};
+    if (tooth || warm)
+        steps = newtonSeries(options);
     else if (options.newton == "series")
         steps = {loads.at(0), loads.at(2), loads.at(4), loads.at(3), {8., 1.25, -.625, -.625, 1.25}};
     for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -1179,9 +1197,62 @@ void verifyNewton(AnalysisSession &session, FSolverAnalysisBackend &backend,
     }
 }
 
+void printNewtonWork(const FSolverAnalysisBackend::NativeSolveReport &attempt, int limit)
+{
+    const bool retry = attempt.coldRetry.status != femm::NativeStaticSolveReport::Status::NotRun;
+    const auto &result = retry ? attempt.coldRetry : attempt.first;
+    std::size_t factors = 0, hits = 0, symbolic = 0, sets = 0, corrections = 0;
+    std::size_t restarts = 0, discarded = 0, bytes = 0, peak = 0, applications = 0, products = 0;
+    double local = 0., factor = 0., assembly = 0., trace = 0., recovery = 0.;
+    double setup = 0., snapshot = 0., wasted = 0., full = 0., interior = 0., reduced = 0.;
+    for (const auto *a : {&attempt.first, &attempt.coldRetry}) {
+        std::size_t previous = 0;
+        for (const auto &s : a->newtonSteps) {
+            if (s.equationError >= 0. || s.updateError >= 0.)
+                throw std::runtime_error("unexpected reference solve during qualification");
+            factors += s.factorBuilds + s.laggedBuilds;
+            hits += s.factorHits;
+            symbolic += s.symbolicHits;
+            corrections += s.correction;
+            sets += s.laggedBuilds != 0;
+            restarts += s.restartedIterations != 0;
+            discarded += s.restartedIterations;
+            applications += s.applications;
+            products += s.products;
+            bytes = std::max(bytes, s.laggedBytes);
+            peak = std::max(peak, s.laggedBytes + (s.restartedIterations ? previous : 0));
+            previous = s.laggedBytes;
+            local += s.localSeconds;
+            factor += s.factorSeconds;
+            assembly += s.traceAssemblySeconds;
+            trace += s.traceSeconds;
+            recovery += s.recoverySeconds;
+            setup += s.preconditionerSetupSeconds;
+            snapshot += s.snapshotSeconds;
+            wasted += s.discardedSeconds;
+            if (a == &result) {
+                full = std::max(full, s.fullResidual);
+                interior = std::max(interior, s.interiorResidual);
+                reduced = std::max(reduced, std::max(s.traceResidual, s.pcgResidual));
+            }
+        }
+    }
+    std::cout << " assemblies=" << result.assemblies << " corrections=" << corrections
+              << " rejected_assemblies=" << (retry ? attempt.first.assemblies : 0)
+              << " rejected_iterations=" << (retry ? attempt.first.linearIterations : 0)
+              << " full_residual=" << full << " private_residual=" << interior << " inner_residual=" << reduced
+              << " builds=" << factors << " hits=" << hits << " symbolic_hits=" << symbolic
+              << " local_s=" << local << " factor_s=" << factor << " trace_assembly_s=" << assembly
+              << " trace_s=" << trace << " recovery_s=" << recovery << " budget=" << limit
+              << " sets=" << sets << " restarts=" << restarts << " discarded=" << discarded
+              << " applications=" << applications << " products=" << products
+              << " lagged_bytes=" << bytes << " overlap_bytes=" << peak
+              << " pc_setup_s=" << setup << " snapshot_s=" << snapshot << " discarded_s=" << wasted;
+}
+
 // One process, one numerical path. Persist results for a separate comparison
 // process so no second solver or reference field contributes to peak RSS.
-void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
+void qualifySeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                    const femm::tiled::TiledModel &model, const Options &options,
                    const Report &report, Clock::time_point start)
 {
@@ -1191,14 +1262,30 @@ void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
     const bool warm = options.qualification == "warm";
     const bool reuse = options.qualification != "fresh";
     const auto view = session.logicalView();
-    backend.setNativeLinearQualification(true);
-    session.setNativeWarmStart(warm);
-    session.setMaterialProperty(session.model().material("1117 Steel"),
-                                femm::MaterialProperty::BHCurve, femm::BHCurve{});
-    if (!ordinary)
-        backend.setNativeAssemblyPartition(machinePartition(session, model, options), {}, true,
-            implicit ? femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors, reuse);
-    const auto steps = machineSteps(options, ring);
+    const bool nonlinear = options.qualifyNewton;
+    const auto &plan = options.reusePartition;
+    int limit = 0;
+    // Even cold ordinary solves need the native nonlinear residual check.
+    session.setNativeWarmStart(nonlinear || warm);
+    if (nonlinear) {
+        if (plan == "hybrid")
+            backend.setNativeHybridPartition(linearRegions(session));
+        else if (plan == "tiles" || plan == "triples")
+            backend.setNativeNewtonPartition(machinePartition(session, model, options), false, {}, true);
+        else if (!ordinary) {
+            backend.setNativeLaggedPartition(machinePartition(session, model, options));
+            limit = plan.find("short-") == 0 ? 32 : femm::NativeLaggedNewton::TrialLimit;
+            backend.setNativeLaggedTrialLimit(limit);
+        }
+    } else {
+        backend.setNativeLinearQualification(true);
+        session.setMaterialProperty(session.model().material("1117 Steel"),
+                                    femm::MaterialProperty::BHCurve, femm::BHCurve{});
+        if (!ordinary)
+            backend.setNativeAssemblyPartition(machinePartition(session, model, options), {}, true,
+                implicit ? femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors, reuse);
+    }
+    const auto steps = nonlinear ? newtonSeries(options) : machineSteps(options, ring);
     const auto gap = airGapBoundaryName(model);
     const double setup = elapsed(start);
     std::ofstream out(options.fieldFile, std::ios::binary);
@@ -1206,17 +1293,41 @@ void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
     const auto write = [&](const std::vector<double> &v) {
         if (v.size() != view->nodeCount())
             throw std::runtime_error("incomplete qualification field");
-        out.write(reinterpret_cast<const char *>(v.data()), v.size() * sizeof(double));
+        if (nonlinear) {
+            // Global and template orderings differ, including at coincident
+            // nodes. Export in logical order outside the timed interval.
+            std::vector<double> logical;
+            logical.reserve(v.size());
+            for (auto row : backend.nativeOrdering())
+                logical.push_back(v.at(row));
+            out.write(reinterpret_cast<const char *>(logical.data()), logical.size() * sizeof(double));
+        } else {
+            out.write(reinterpret_cast<const char *>(v.data()), v.size() * sizeof(double));
+        }
     };
     for (std::size_t i = 0; i < steps.size(); ++i) {
         const auto begin = Clock::now();
-        driveMachine(session, steps, i, ring, gap);
+        if (nonlinear) {
+            if (!warm && i) {
+                session.setNativeWarmStart(false);
+                session.setNativeWarmStart(true);
+            }
+            const auto &d = steps[i];
+            session.setAirGapAngle(session.model().airGap(gap), d.angle, 0.);
+            session.setCircuitCurrent(femm::CircuitId{0}, CComplex(d.a));
+            session.setCircuitCurrent(femm::CircuitId{1}, CComplex(d.b));
+            session.setCircuitCurrent(femm::CircuitId{2}, CComplex(d.c));
+            if (options.tooth())
+                session.setCircuitCurrent(femm::CircuitId{3}, CComplex(d.slot));
+        } else {
+            driveMachine(session, steps, i, ring, gap);
+        }
         const auto solveStart = Clock::now();
         const auto trial = session.solve();
         const double solve = elapsed(solveStart);
         const auto postStart = Clock::now();
         MachineLoads loads;
-        const auto circuits = nativeCircuits(session, backend, &loads, gap, ring);
+        const auto circuits = nativeCircuits(session, backend, &loads, gap, ring, nonlinear);
         const double post = elapsed(postStart);
         const double point = elapsed(begin);
         const auto &field = trial.real.value().nodal;
@@ -1233,9 +1344,15 @@ void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
         const auto &stats = backend.solvedSolver().planarStatistics;
         if (session.logicalView() != view || session.materializationCount() || backend.topologyImportCount() ||
             backend.nativeOrderingBuildCount() != 1 || backend.nativeSolveCount() != i + 1 ||
-            attempt.first.seedUsed != (warm && i > 0) || a.linearResidual < 0. ||
+            attempt.first.seedUsed != (warm && i > 0) ||
             a.status != femm::NativeStaticSolveReport::Status::Converged ||
-            circuits.size() != (ring ? 4u : 3u) || (!ordinary &&
+            circuits.size() != (ring || options.tooth() ? 4u : 3u))
+            throw std::runtime_error("unexpected qualification session state");
+        if (nonlinear) {
+            if (!(a.finalNonlinearResidual >= 0. && a.finalNonlinearResidual <= model.precision) ||
+                (!ordinary && a.newtonSteps.size() + 1 != a.assemblies))
+                throw std::runtime_error("unchecked nonlinear qualification result");
+        } else if (a.linearResidual < 0. || (!ordinary &&
             (!z.recovered || !a.domains || r.loadBuilds != a.domains ||
              r.factorHits + r.factorBuilds != a.domains || (reuse && i && r.factorBuilds) ||
              (!reuse && r.factorHits) || (implicit && (r.schurBuilds || r.schurBytes)) ||
@@ -1247,26 +1364,32 @@ void qualifyLinear(AnalysisSession &session, FSolverAnalysisBackend &backend,
                   << " petsc=" << (femm::default_backend_kind() == femm::BackendKind::Petsc)
                   << " gamg=" << options.multigrid << " point=" << i << " nodes=" << view->nodeCount()
                   << " angle_deg=" << step.angle << " A=" << step.a << " B=" << step.b
-                  << " C=" << step.c << " slot0=" << step.slot
+                  << " C=" << step.c << " slot0=" << (nonlinear && !options.tooth() ? 0. : step.slot)
                   << " setup_s=" << setup << " mesh_s=" << report.meshSeconds
                   << " sync_s=" << report.setupSeconds << " order_s=" << backend.orderingSeconds()
                   << " point_s=" << point << " solve_s=" << solve << " post_s=" << post
                   << " assembly_s=" << stats.assemblySeconds << " linear_s=" << stats.linearSeconds
-                  << " volume_s=" << a.volumeAssemblySeconds << " check_s=" << a.linearCheckSeconds
-                  << " residual=" << a.linearResidual << " trace_residual=" << z.residual
-                  << " private_residual=" << z.interiorResidual << " seed=" << attempt.first.seedUsed
+                  << " volume_s=" << a.volumeAssemblySeconds << " seed=" << attempt.first.seedUsed
                   << " retry=" << retry << " iterations=" << stats.iterations
                   << " orders=" << backend.nativeOrderingBuildCount() << " views=" << session.viewGenerationCount()
                   << " materializations=" << session.materializationCount()
                   << " h1_reuses=" << a.stiffnessReuses << " batches=" << a.volumeBatches
-                  << " domains=" << a.domains << " retained=" << a.retainedDofs << " ii=" << a.iiEntries
+                  << " domains=" << a.domains << " retained=" << a.retainedDofs;
+        if (nonlinear) {
+            std::cout << " template=" << options.templateOrdering << " residual=" << a.finalNonlinearResidual;
+            printNewtonWork(attempt, limit);
+        } else {
+            std::cout << " check_s=" << a.linearCheckSeconds << " residual=" << a.linearResidual
+                  << " trace_residual=" << z.residual << " private_residual=" << z.interiorResidual
+                  << " ii=" << a.iiEntries
                   << " factors=" << r.factorEntries << " builds=" << r.factorBuilds << " hits=" << r.factorHits
                   << " schur_builds=" << r.schurBuilds << " schur_hits=" << r.schurHits
                   << " factor_s=" << r.factorSeconds << " local_s=" << z.schurSeconds
                   << " trace_assembly_s=" << z.assemblySeconds << " trace_s=" << z.solveSeconds
                   << " recover_s=" << z.recoverySeconds << " apply_s=" << z.implicit.applySeconds
-                  << " applications=" << z.implicit.applications << " action_solves=" << z.implicit.localSolves
-                  << " torque=" << loads.torque << " fx=" << loads.fx.re << " fy=" << loads.fy.re;
+                  << " applications=" << z.implicit.applications << " action_solves=" << z.implicit.localSolves;
+        }
+        std::cout << " torque=" << loads.torque << " fx=" << loads.fx.re << " fy=" << loads.fy.re;
         for (std::size_t j = 0; j < circuits.size(); ++j) {
             const auto &c = circuits[j];
             if (c.current.im || c.flux.im || c.voltage.im)
@@ -1559,7 +1682,7 @@ Report runTiled(const Options &options, const std::string &method)
         return report;
     }
     if (!options.qualification.empty()) {
-        qualifyLinear(session, *solver, model, options, report, start);
+        qualifySeries(session, *solver, model, options, report, start);
         return report;
     }
     if (!options.reuseSweep.empty()) {
@@ -1666,7 +1789,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1697,6 +1820,21 @@ int main(int argc, char **argv)
                 (options.newton != "loaded" && options.newton != "series" &&
                  options.newton != "hybrid" && options.newton != "warm" &&
                  options.newton != "lagged" && !options.tooth()))
+                return 2;
+        }
+        else if (argument == "--qualify-newton") {
+            if (!options.reuseSweep.empty() || i + 4 >= argc)
+                return 2;
+            options.qualifyNewton = true;
+            options.reuseSweep = next("--qualify-newton");
+            const auto &plan = options.reusePartition = next("--qualify-newton");
+            options.qualification = next("--qualify-newton");
+            options.fieldFile = next("--qualify-newton");
+            if ((options.reuseSweep != "phase" && options.reuseSweep != "tooth") ||
+                (plan != "ordinary" && plan != "tiles" && plan != "triples" && plan != "hybrid" &&
+                 plan != "lagged-tiles" && plan != "lagged-triples" && plan != "short-tiles" &&
+                 plan != "short-triples") ||
+                (options.qualification != "cold" && options.qualification != "warm"))
                 return 2;
         }
         else if (argument == "--qualify") {
@@ -1794,6 +1932,9 @@ int main(int argc, char **argv)
     if (!options.newton.empty() && (options.instanceDivisor != 6 || options.warmStep ||
         !options.reuseSweep.empty() || !options.linearExperiment.empty() || options.tightPrecision))
         return 2;
+    if (options.qualifyNewton && (options.instanceDivisor != 6 || options.sweep ||
+        !options.templateCache.empty() || (options.reusePartition != "ordinary" && !options.templateOrdering)))
+        return 2;
     if (!options.qualification.empty() && (options.cachedFirst || options.warmStep ||
         (options.instanceDivisor != 1 && options.instanceDivisor != 6)))
         return 2;
@@ -1841,7 +1982,7 @@ int main(int argc, char **argv)
         if (!options.reuseSweep.empty() && !options.linearExperiment.empty())
             throw std::runtime_error("select one linear experiment");
         if (!options.linearExperiment.empty() || !options.reuseSweep.empty() || !options.newton.empty()) {
-            if (options.method != "native" || !options.templateOrdering || options.repeats != 1 ||
+            if (options.method != "native" || (!options.templateOrdering && !options.qualifyNewton) || options.repeats != 1 ||
                 !options.partitionInput.empty() || options.setAngle)
                 throw std::runtime_error("Partition experiment requires native template ordering at base position");
             runTiled(options, options.method);
