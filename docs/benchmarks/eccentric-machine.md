@@ -183,3 +183,61 @@ The test environment selects packed PCG or PETSc CG with GAMG, relative
 tolerance 1e-12 and a 4,000 iteration limit for PETSc. Each job has a
 70-minute limit and 5 GiB peak RSS budget. Times include concurrent
 regression work and are resource checks only.
+
+| Job | Backend | Elapsed (s) | Peak RSS (KiB) |
+|---|---|---:|---:|
+| Compact loads | Packed PCG | 42.93 | 114,860 |
+| Compact loads | PETSc GAMG | 65.74 | 163,548 |
+| Physical ring | Packed PCG | 506.34 | 1,439,108 |
+| Physical ring | PETSc ILU(3) | 945.29 | 2,118,544 |
+| Physical ring | PETSc GAMG | 1,774.98 | 2,025,060 |
+
+Packed and PETSc compact loads agreed to within 9e-10 N or Nm.
+The largest centred force component including numerical derivatives was
+1.82e-9 N. For the physical ring the packed row includes CTest fixture
+preparation. The two PETSc runs used the prepared drawing directly and
+logged iterations. To reproduce them after fixture preparation run
+
+```bash
+export XFEMM_SOLVER_BACKEND=petsc XFEMM_LEGACY_PCG_STORAGE=packed
+for pc in default gamg; do
+  export PETSC_OPTIONS='-ksp_rtol 1e-12 -ksp_max_it 4000 -ksp_monitor_short -ksp_converged_reason'
+  if [ "$pc" = gamg ]; then export PETSC_OPTIONS="-pc_type gamg $PETSC_OPTIONS"; fi
+  /usr/bin/time -f '%e %M' -o "ring-$pc.time" timeout --kill-after=30s 70m \
+    cfemm/bin/native_machine_g5_5_test \
+    mfemm/testing/radial_machine/data/radial_machine_tiled.json --eccentric-ring \
+    build/fsolver/test/radial_machine_g58_qualification.fem > "ring-$pc.log" 2>&1
+  read -r seconds kib < "ring-$pc.time"
+  test "$kib" -lt 5242880
+done
+```
+
+| PETSc preconditioner | Angle | Materialised | Native | Independent drawing |
+|---|---:|---:|---:|---:|
+| Default ILU(3) | 0° | 785 | 785 | 866 |
+| Default ILU(3) | 5.25° | 785 | 785 | 872 |
+| GAMG | 0° | 2,220 | 2,531 | 119 |
+| GAMG | 5.25° | 2,459 | 2,156 | 113 |
+
+The counts are for the field solves only. On these refined sliding
+meshes GAMG needed more iterations than the default ILU(3) at both
+positions. On the conforming redraw GAMG needed fewer. Recheck the
+preconditioner for each mesh family before drawing speed conclusions.
+In particular, the old concentric timing studies do not predict the
+cost of these refined eccentric meshes. No automatic retry between
+preconditioners is used.
+
+The two PETSc configurations passed the same physical checks as packed
+PCG. The largest difference in any AGE force component from packed PCG
+was below 6e-9 N. The full-ring comparison is much more sensitive to
+the choice of mesh than to the linear solver at these tolerances.
+
+## Regression scope
+
+All enabled ordinary tests passed during development, 119 each on
+Tangle with legacy and PETSc and 117 on Triangle with legacy. Each
+configuration had five pre-existing disabled tests. After the closed-span
+roundoff fix and test additions, 12 focused Tangle tests per solver and
+four Triangle tests passed on the rebuilt binaries. The compact load tests
+and the 12-pole extended jobs above are separate from the ordinary
+suite. The compact geometry and sweep test runs in the ordinary suite.

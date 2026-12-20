@@ -688,7 +688,7 @@ the failed element, seam or clearance check.
 - [ ] **K5** Optional mapped interface. Depends on K6 and a documented
   limitation of K2. Require a separate weak form, post-processing design
   and circular-limit and independent convergence tests before use.
-- [ ] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
+- [x] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
   Compare force components, moments about specified centres and fixed-current
   virtual work over refinements, including a zero-offset control.
 
