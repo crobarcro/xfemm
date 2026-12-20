@@ -402,6 +402,27 @@ AnalysisSession::AssemblyGroup AnalysisSession::assemblyGroup(
     return group;
 }
 
+void AnalysisSession::setGroupPose(const AssemblyGroup &group, const GroupPose &pose)
+{
+    if (!std::isfinite(pose.centerXMetres) || !std::isfinite(pose.centerYMetres) ||
+        !std::isfinite(pose.rotationDegrees) || !std::isfinite(pose.translationXMetres) ||
+        !std::isfinite(pose.translationYMetres)) {
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+        m_diagnostics.validationSeconds = 0.;
+        throw std::invalid_argument("group pose requires a finite centre, rotation and translation");
+    }
+
+    // Reduce before computing the pivot offset. Whole turns must restore
+    // the capture without a residual translation or a spurious frame edit.
+    double angle = std::remainder(pose.rotationDegrees, 360.);
+    if (angle == -180.)
+        angle = 180.;
+    auto motion = mesh::RigidTransform2D::rotationAbout(pose.centerXMetres, pose.centerYMetres, angle);
+    motion.translationXMetres += pose.translationXMetres;
+    motion.translationYMetres += pose.translationYMetres;
+    setGroupTransform(group, motion);
+}
+
 void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose)
 {
     m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
@@ -429,9 +450,18 @@ void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::
         }
         const auto &reference = entry.second;
         auto placed = reference;
-        placed.rotationDegrees += pose.rotationDegrees;
-        pose.applyPoint(reference.translationXMetres, reference.translationYMetres,
-                        placed.translationXMetres, placed.translationYMetres);
+        if (pose.rotationDegrees != 0.) {
+            placed.rotationDegrees += pose.rotationDegrees;
+            pose.applyPoint(reference.translationXMetres, reference.translationYMetres,
+                            placed.translationXMetres, placed.translationYMetres);
+        } else {
+            // Preserve untouched placement bits (including signed zeros)
+            // for orientation reuse and exact restoration of the capture.
+            if (pose.translationXMetres != 0.)
+                placed.translationXMetres += pose.translationXMetres;
+            if (pose.translationYMetres != 0.)
+                placed.translationYMetres += pose.translationYMetres;
+        }
         if (!placed.isFinite())
             throw std::invalid_argument("non-finite group placement");
         if (!samePlacement(member.transform, placed))

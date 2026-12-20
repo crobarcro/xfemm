@@ -280,6 +280,12 @@ void testGroup(bool native)
     const auto mesh = session.mesh();
     const auto view = session.logicalView();
     const auto builds = session.viewGenerationCount() + session.materializationCount();
+    // J1 poses preserve the I4 concentric AGE contract. A whole turn
+    // added to the current mechanical angle must leave the trial usable.
+    session.setGroupPose(rotor, {0., 0., 365.25});
+    assert(session.diagnostics().placement == Placement::Unchanged);
+    rejects<std::invalid_argument>([&] { session.setGroupPose(rotor, {.001, 0., 5.25}); });
+    rejects<std::invalid_argument>([&] { session.setGroupPose(rotor, {0., 0., 5.25, .001, 0.}); });
     session.setGroupTransform(rotor, pose); // no-op
     session.synchronize();
     const auto reused = session.diagnostics();
@@ -463,7 +469,7 @@ void testFullRingGroup(const std::string &path)
     assert(original->instanceCount() == 42);
     checkMachinePartitions(*session);
     const auto group = session->assemblyGroup({0, 1, 2, 3, 4, 5});
-    session->setGroupTransform(group, {5.25});
+    session->setGroupPose(group, {0., 0., 5.25});
     assert(session->prepareMesh() == count);
     const auto rotated = session->logicalView();
     assert(original != rotated);
@@ -471,8 +477,37 @@ void testFullRingGroup(const std::string &path)
     const auto incomplete = session->assemblyGroup({0, 1, 2, 3, 4});
     rejects<std::runtime_error>([&] { session->setGroupTransform(incomplete, {2.}); });
     assert(session->logicalView() == rotated);
-    session->setGroupTransform(group, {});
+    rejects<std::invalid_argument>([&] { session->setGroupPose(group, {0., 0., 0., .0001, 0.}); });
+    assert(session->logicalView() == rotated);
+    session->setGroupPose(group, {});
+    const auto restored = session->logicalView();
     assert(session->viewGenerationCount() == 3 && !session->materializationCount());
+    assert(restored->identities().geometry == original->identities().geometry);
+    assert(rotated->identities().sameOrdering(original->identities()));
+
+    // Apply one world rotation to each original rotor point independently
+    // of the composed instance transforms. Every stator node stays fixed.
+    const double c = std::cos(5.25 * Pi / 180.), s = std::sin(5.25 * Pi / 180.);
+    double worst = 0.;
+    std::size_t rotorNodes = 0;
+    for (MeshIndex i = 0; i < original->nodeCount(); ++i) {
+        double x, y, a, b;
+        original->nodeCoordinates(i, x, y);
+        restored->nodeCoordinates(i, a, b);
+        assert(a == x && b == y);
+        rotated->nodeCoordinates(i, a, b);
+        if (original->nodeProvenance(i).instanceIndex < 6) {
+            ++rotorNodes;
+            const double error = std::hypot(a - (c*x - s*y), b - (s*x + c*y));
+            assert(error < 1.e-14);
+            worst = std::max(worst, error);
+        } else {
+            assert(a == x && b == y);
+        }
+    }
+    assert(rotorNodes && rotorNodes < original->nodeCount());
+    std::cout << "rigid pose nodes=" << original->nodeCount() << " rotor=" << rotorNodes
+              << " max_error_m=" << worst << '\n';
 }
 
 } // namespace

@@ -330,6 +330,17 @@ public:
     /** Apply a world-space rotation and translation atomically. Identity
      * restores the captured placements. Finish staged edits before use. */
     void setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose);
+    /** Absolute motion from the captured world coordinates. Rotate
+     * counterclockwise about the fixed centre, then translate in world
+     * axes. Lengths are in metres, independent of model drawing units. */
+    struct GroupPose {
+        double centerXMetres = 0., centerYMetres = 0.;
+        double rotationDegrees = 0.;
+        double translationXMetres = 0., translationYMetres = 0.;
+    };
+    /** Apply a complete pose atomically. An empty pose restores the
+     * capture exactly. The circular air-gap centre must stay fixed. */
+    void setGroupPose(const AssemblyGroup &group, const GroupPose &pose);
     /** Stage one placement. Validate all staged welds together at the next
      * mesh preparation or synchronization, so a welded body can move as one. */
     void setInstanceTransform(std::size_t instance, const mesh::RigidTransform2D &transform);
