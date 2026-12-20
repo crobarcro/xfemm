@@ -103,6 +103,10 @@ set_tests_properties(native_equivalence_harness PROPERTIES
 # invoked explicitly with --full, using the same test executable.
 add_executable(eccentric_machine_test eccentric_machine_test.cpp)
 target_link_libraries(eccentric_machine_test PRIVATE native_equivalence)
+add_test(NAME eccentric_machine_reuse COMMAND eccentric_machine_test --motion-reuse)
+set_tests_properties(eccentric_machine_reuse PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N2"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME eccentric_machine COMMAND eccentric_machine_test)
 set_tests_properties(eccentric_machine PROPERTIES TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;AGE;K"
@@ -219,6 +223,15 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         TIMEOUT 4200 RUN_SERIAL TRUE
         ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;K6;extended-machine")
+    foreach(air panels global)
+        add_test(NAME native_machine_reuse_${air}
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --reuse-${air}
+              "${g58_prepared_fixture}")
+        set_tests_properties(native_machine_reuse_${air} PROPERTIES
+            FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 4200 RUN_SERIAL TRUE
+            ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+            LABELS "magnetics;solver;instanced;native;N2;extended-machine")
+    endforeach()
     add_test(NAME native_machine_partition_shift
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --trace-shift
           "${g58_prepared_fixture}")

@@ -1930,6 +1930,96 @@ void traceStaticShift(const tiled::TiledModel &model, const mesh::InstancedMesh 
               << " dFlux=" << result.maximumFluxDifference << std::endl;
 }
 
+// Keep both L6 and L7 on exactly the J7 full-ring geometry. One dense
+// 5760-node bridge trace would dominate storage, so use 80-column panels
+// (one slot pitch) or leave the entire deforming layer global.
+void reuseStaticShift(const tiled::TiledModel &model, mesh::InstancedMesh mesh,
+                      const mesh::AirGapCoupling &gap, const std::vector<double> &amps,
+                      bool globalAir)
+{
+    using Plan = femm::mesh::ElementPartition;
+    using Source = NativeReuseStatistics::Source;
+    using Clock = std::chrono::steady_clock;
+    Machine machine(model, std::move(mesh));
+    currents(machine, amps);
+    machine.reference.setNativeInstanced(true);
+    machine.reference.prepareMesh();
+    machine.native.prepareMesh();
+    const auto &view = *machine.native.logicalView();
+    std::vector<std::size_t> owners;
+    for (std::size_t i = 0; i < 42; ++i) owners.push_back(i);
+    owners.push_back(globalAir ? Plan::Global : 42);
+    auto ranges = Plan::byInstance(view, owners).ranges();
+    const auto bridge = ranges.back();
+    check(bridge.end - bridge.first == 2880*12, "unexpected bridge resolution");
+    if (!globalAir) {
+        ranges.pop_back();
+        for (std::size_t j = 0; j < 36; ++j) {
+            const auto first = bridge.first + j*80*12;
+            ranges.push_back({first, first + 80*12, 42+j});
+        }
+    }
+    const auto plan = std::make_shared<Plan>(view, std::move(ranges));
+    machine.referenceBackend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
+    machine.nativeBackend->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
+    const std::size_t count = globalAir ? 42 : 78;
+    int step = 0;
+    for (const double x : {0., .0001, -.0001}) {
+        const auto fields = staticShift(gap, 43, CComplex(x));
+        double cachedSeconds, freshSeconds;
+        const auto solve = [&](AnalysisSession &session, double &seconds) {
+            const auto start = Clock::now();
+            session.setDisplacements(fields);
+            auto trial = session.solve();
+            seconds = std::chrono::duration<double>(Clock::now() - start).count();
+            return trial;
+        };
+        TrialSolution fresh, cached;
+        if (step % 2) {
+            cached = solve(machine.native, cachedSeconds);
+            fresh = solve(machine.reference, freshSeconds);
+        } else {
+            fresh = solve(machine.reference, freshSeconds);
+            cached = solve(machine.native, cachedSeconds);
+        }
+        const auto field = xfemm_test::compareNodalSolutions(fresh, cached);
+        check(field.passed, field.message);
+        for (const auto &backend : {machine.referenceBackend, machine.nativeBackend}) {
+            const auto &report = backend->nativeSolveReport().first;
+            check(!report.seedUsed && backend->nativeOrderingBuildCount() == 1 &&
+                  report.globalElements == (globalAir ? 2880*12 : 0) && report.domains == count &&
+                  report.retained.recovered && report.retained.reuse.loadBuilds == count,
+                  "unexpected ring partition, recovery or ordering");
+        }
+        const auto &a = machine.referenceBackend->nativeSolveReport().first.retained;
+        const auto &b = machine.nativeBackend->nativeSolveReport().first.retained;
+        const auto &r = b.reuse;
+        check(a.reuse.factorBuilds == count && a.reuse.schurBuilds == count &&
+              !a.reuse.factorHits && !a.reuse.schurHits && a.reuse.decisions.empty(),
+              "expected forced rebuild");
+        const std::size_t hits = step ? 36 : 0;
+        check(r.factorHits == hits && r.schurHits == hits && r.schurBuilds == count-hits &&
+              r.factorBuilds == count-hits && r.decisions.size() == count && !r.withinSolveHits,
+              "unexpected motion reuse counts");
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto source = step && i >= 6 && i < 42 ? Source::SameOwner : Source::Built;
+            const auto &d = r.decisions.at(i);
+            check(d.factor == source && d.schur == source, "wrong reuse for owner " + std::to_string(i));
+        }
+        std::cout << "N2 air=" << (globalAir ? "global" : "panels") << " dx_m=" << x
+                  << " dofs=" << b.fullRows.size() << " fresh_builds=" << a.reuse.factorBuilds
+                  << " builds=" << r.factorBuilds << " hits=" << r.factorHits
+                  << " fresh_s=" << freshSeconds << " cached_s=" << cachedSeconds
+                  << " fresh_local_s=" << a.schurSeconds << " cached_local_s=" << b.schurSeconds
+                  << " fresh_solve_s=" << a.solveSeconds << " cached_solve_s=" << b.solveSeconds
+                  << " fresh_it=" << a.iterations << " cached_it=" << b.iterations
+                  << " key_B=" << r.keyBytes << " factor_B=" << r.factorBytes
+                  << " schur_B=" << r.schurBytes << " fresh_R=" << a.fullResidual
+                  << " cached_R=" << b.fullResidual << " dA=" << field.maxAbsoluteError << std::endl;
+        ++step;
+    }
+}
+
 void staticOffsets(const std::string &path, const std::string &external, const std::string &mode)
 {
     using Clock = std::chrono::steady_clock;
@@ -1961,6 +2051,8 @@ void staticOffsets(const std::string &path, const std::string &external, const s
     m.displacementLimits.minimumClearanceMetres = .0004;
     m.displacementLimits.minimumAreaRatio = .5;
     m.displacementLimits.minimumAngleDegrees = 15.;
+    if (mode == "--reuse-panels" || mode == "--reuse-global")
+        return reuseStaticShift(model, std::move(m), gap, amps, mode == "--reuse-global");
     if (mode == "--trace-shift")
         return traceStaticShift(model,m,gap,amps);
     Machine machine(model, std::move(m));
@@ -2872,6 +2964,8 @@ int main(int argc, char **argv)
     }
     if (argc == 4 && (std::string(argv[2]) == "--static-offset" ||
                       std::string(argv[2]) == "--static-refinement" ||
+                      std::string(argv[2]) == "--reuse-panels" ||
+                      std::string(argv[2]) == "--reuse-global" ||
                       std::string(argv[2]) == "--trace-shift")) {
         try {
             std::cout << std::setprecision(12);

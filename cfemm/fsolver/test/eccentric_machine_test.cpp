@@ -414,6 +414,122 @@ PlanarLoad ageLoad(FPProc &post)
     return {fx.re,fy.re,torque,0.,0.};
 }
 
+// Split the rotor-side air from the four solids so the moving middle
+// row of the collar has its own factors. Leave stator air with its tile.
+void motionReuse()
+{
+    using Motion = AnalysisSession::RotorMotion;
+    using Source = NativeReuseStatistics::Source;
+    Run control(machine(2),true,true), cached(machine(2),true,true);
+    control.session.prepareMesh();
+    cached.session.prepareMesh();
+    const auto view = control.session.logicalView();
+    std::vector<ElementPartition::Range> ranges;
+    for (MeshIndex e = 0; e < view->elementCount(); ++e) {
+        const auto tile = view->elementProvenance(e).instanceIndex;
+        const auto owner = tile < 4 && view->elementRegionAttribute(e) == 3 ? tile+8 : tile;
+        if (ranges.empty() || ranges.back().owner != owner)
+            ranges.push_back({e,e+1,owner});
+        else
+            ++ranges.back().end;
+    }
+    auto plan = std::make_shared<ElementPartition>(*view,std::move(ranges));
+    control.backend->setNativeAssemblyPartition(plan,{},true,NativeRecovery::KeepFactors);
+    control.backend->setNativePartitionTracing(true);
+    cached.backend->setNativeAssemblyPartition(plan,{},true,NativeRecovery::KeepFactors,true);
+
+    // N1 compares independently assembled rows on the forced-rebuild side.
+    // For this fixture every tile has a distinct exact operator.
+    enum class Change { Cold, Angle, Collar, Rotor, Current };
+    const auto compare = [&](const char *name, Motion m, double degrees, Change change) {
+        for (auto *s : {&control.session,&cached.session}) {
+            s->setEccentricPosition(s->model().airGap("band"),m,degrees);
+            if (change == Change::Current)
+                s->setCircuitCurrent(s->model().circuit("armature"),-12.);
+        }
+        const auto x = control.session.solve(), y = cached.session.solve();
+        const auto field = xfemm_test::compareNodalSolutions(x,y);
+        check(field.passed,field.message);
+        const auto &changes = control.backend->nativePartitionChanges();
+        const auto &a = control.backend->nativeSolveReport().first.retained;
+        const auto &b = cached.backend->nativeSolveReport().first.retained;
+        const auto &r = b.reuse;
+        check(a.recovered && b.recovered && a.reuse.factorBuilds == 12 && a.reuse.schurBuilds == 12 &&
+              a.reuse.loadBuilds == 12 && !a.reuse.factorHits && !a.reuse.schurHits &&
+              r.decisions.size() == 12 && r.loadBuilds == 12 && changes.domains.size() == 12 &&
+              changes.cold == (change == Change::Cold), "incomplete motion controls");
+        std::size_t factors = 0, schurs = 0;
+        for (const auto &item : changes.domains) {
+            const auto id = item.first;
+            const auto &d = item.second;
+            const auto &decision = r.decisions.at(id);
+            const bool moving = (change == Change::Rotor && (id < 4 || id >= 8)) ||
+                                (change == Change::Collar && id >= 8);
+            check((d.touchedElements != 0) == moving && (d.movedNodes != 0) == moving &&
+                  d.factorInvalid() == (changes.cold || moving) &&
+                  d.schurInvalid() == (changes.cold || moving), "wrong extent of motion");
+            check(decision.factor == (d.factorInvalid() ? Source::Built : Source::SameOwner) &&
+                  decision.schur == (d.schurInvalid() ? Source::Built : Source::SameOwner),
+                  "cache disagrees with independently rebuilt owner " + std::to_string(id));
+            if (change == Change::Current)
+                check(d.loadInvalid() == (id >= 4 && id < 8), "wrong coil invalidation");
+            factors += d.factorInvalid();
+            schurs += d.schurInvalid();
+        }
+        check(r.factorBuilds == factors && r.schurBuilds == schurs &&
+              r.factorHits == 12-factors && r.schurHits == 12-schurs &&
+              !r.withinSolveHits && (change != Change::Angle || changes.interfaceChanged),
+              "incorrect motion reuse");
+        for (auto *run : {&control,&cached})
+            check(!run->session.materializationCount() && run->backend->nativeOrderingBuildCount() == 1 &&
+                  !run->backend->nativeSolveReport().first.seedUsed, "unexpected expansion, ordering or seed");
+
+        FPProc p,q;
+        control.open(p);
+        cached.open(q);
+        const auto f = ageLoad(p), g = ageLoad(q);
+        const double force = std::hypot(f.fx-g.fx,f.fy-g.fy), torque = std::abs(f.torque-g.torque);
+        const double energy = std::abs(coenergy(p)-coenergy(q));
+        const double fluxDensity = fieldError(p,q,0.); // both use the same drawn frame
+        double flux = 0.;
+        for (int i : {0,1})
+            flux = std::max(flux,abs(p.GetFluxLinkage(i)-q.GetFluxLinkage(i)));
+        check(force < 1.e-7 && torque < 1.e-8 && energy < 1.e-8 && flux < 1.e-9 &&
+              fluxDensity < 1.e-7, "different recovered motion fields or loads");
+        std::cout << "N2 pose=" << name << " angle=" << degrees << " moved=" << changes.movedNodes
+                  << " builds=" << factors << " hits=" << r.factorHits << " dA=" << field.maxAbsoluteError
+                  << " relB=" << fluxDensity << " dF=" << force << " dT=" << torque
+                  << " dW=" << energy << " dFlux=" << flux << " R=" << b.fullResidual << std::endl;
+    };
+    Motion m{rotor+1.e-12,.0415-1.e-12,0.,0.,.0003,-.00015};
+    compare("initial",m,0.,Change::Cold);
+    for (double angle : {13.125,-6.375,359.5,0.})
+        compare("rigid",m,angle,Change::Angle);
+    m.fixedRadius = .04125;
+    compare("collar",m,0.,Change::Collar);
+    m.staticX = .0002;
+    for (double angle : {0.,13.125,-6.375,0.})
+        compare("mixed",m,angle,Change::Rotor);
+    m.radialAmplitude = .00012;
+    compare("oval",m,0.,Change::Rotor);
+    m.phaseDegrees = 17.;
+    m.order = 3;
+    compare("lobed",m,0.,Change::Rotor);
+    auto invalid = m;
+    invalid.dynamicX = .003;
+    auto &s = cached.session;
+    const auto before = s.logicalView();
+    try {
+        s.setEccentricPosition(s.model().airGap("band"),invalid,25.);
+        throw std::runtime_error("accepted collapsed orbit");
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("clearance") != std::string::npos &&
+              s.logicalView() == before && cached.backend->hasNativeSessionResult(),
+              "rejected motion damaged previous solution");
+    }
+    compare("reversal",m,0.,Change::Current);
+}
+
 PlanarLoad weightedLoad(FPProc &post)
 {
     // Iron core and all four moving coil regions in the conforming drawing.
@@ -648,6 +764,10 @@ int main(int argc, char **argv)
 {
     try {
         std::cout << std::setprecision(12);
+        if (argc == 2 && std::string(argv[1]) == "--motion-reuse") {
+            motionReuse();
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--loads") {
             drives();
             loads();
