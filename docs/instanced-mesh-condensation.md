@@ -675,10 +675,65 @@ and the M4 selection.
   no new result. Only `acceptSolution` commits a current trial to session
   history. Caching a converged guess does not accept that trial.
 
+### M6 lagged block preconditioning
+
+Use `FSolverAnalysisBackend::setNativeLaggedPartition(plan, verifySteps)`
+for the [M6 diagnostic](benchmarks/native-lagged.md). The unknowns are
+all field rows in solver order. The partition defines the preconditioner.
+The operator in PCG is the full **current** constrained tangent.
+This allows steps with no current factorisation while preserving
+the exact Newton equation.
+
+Write the tangent at each preconditioner build in private and retained order as
+
+$$
+J_0 = \begin{pmatrix}D & B \\ B^T & C\end{pmatrix},
+\qquad S_0 = C - B^T D^{-1} B.
+$$
+
+Use the same extraction and local elimination as M1. Factor all private
+blocks of $D$ and the assembled $S_0$. Discard their loads.
+For each PCG residual $r$, apply the frozen inverse by solving
+
+$$
+q = D^{-1} r_i, \qquad
+z_b = S_0^{-1} (r_b - B^T q), \qquad
+z_i = D^{-1}(r_i - B z_b).
+$$
+
+The two sweeps use the same frozen coupling and factors. This fixed
+symmetric positive definite preconditioner only supplies a search
+direction. Every step takes a fresh copy of the assembled upper triangle
+of $J_k$ and its current field or correction load. The [L8](#l8-implicit-trace-solve)
+PCG recurrence now accepts separate matrix and preconditioner actions.
+Reapply $J_k$ at exit and check the original backend rows independently,
+including private residuals. M1 still checks raw and relaxed updates
+when verification is enabled. The final nonlinear gate is unchanged.
+
+Build at the first solve of an attempt. On subsequent steps allow
+128 PCG iterations with the saved factors. If this trial reaches its
+limit, discard its iterate, factor the current tangent and restart PCG
+from zero on the same equation. Allow only the remaining 3,872 iterations.
+Each PCG recurrence has one fixed preconditioner. Only exhaustion of the
+trial budget permits this restart. Count both runs in the linear work
+and record discarded iterations and factor builds separately.
+
+An exact M5 repeat builds nothing. Otherwise a compatible seed starts
+the first full solve. Corrections start from zero. Frozen factors
+survive only until the end of this attempt, including on failure.
+On retry rebuild from the cold tangent. Invalid partitions, bad pivots,
+nonpositive curvature, non-finite results and the 4,000-iteration
+limit cannot produce a successful step. M5 permits one reported cold
+retry after a numerical failure of a seeded attempt.
+
+The selected linear backend supplies assembly and optional independent
+full solves. GAMG applies only to those reference solves. Requesting it
+without verification in this diagnostic is an error. Exact M3 symbolic
+reuse and M4 hybrid elimination remain separate modes.
+
 ### Subsequent nonlinear work
 
-Lagged factors may precondition a solve of the current operator. They
-must never replace its exact action. The current
+The current
 [GAMG interpolation](native-multigrid.md) lifetime is one attempt.
 Any longer reuse requires independent evidence.
 

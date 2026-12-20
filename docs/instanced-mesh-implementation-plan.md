@@ -1,6 +1,6 @@
 # Instanced mesh implementation plan
 
-**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M5.**
+**Stage 7 shared contracts implemented. Linear condensation qualified through L9. Nonlinear sector checks through M6.**
 Stages 0–5 and the scoped Stage 6 implementations have merged. The earlier
 contracts and dated experiments below record how the feature was developed.
 For the next work, start with the [extension roadmap](#extension-roadmap) and
@@ -632,8 +632,10 @@ exact winding and magnet operators within each cold attempt. The
 larger retained solve costs more iterations.
 [M5](benchmarks/native-warm.md) verifies full-field warm starts,
 exact repeats and one clean cold retry in both paths. The iteration
-benefit depends on the drive. Keep cold controls for the M6 evaluation
-of lagged factors as preconditioners. J1 can proceed independently.
+benefit depends on the drive. [M6](benchmarks/native-lagged.md)
+uses lagged factors only to precondition full PCG. The tooth reversal
+required bounded reuse and fresh factors on restart. M7 should isolate
+time and memory and include discarded work. J1 can proceed independently.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and

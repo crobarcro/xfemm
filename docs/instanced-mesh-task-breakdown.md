@@ -47,7 +47,9 @@ refactorisation through saturation and partition changes.
 against full condensation and ordinary solves through local saturation.
 [M5](benchmarks/native-warm.md) checks full-field seeds, invalidation
 and cold retry on the mixed ring and machine sector.
-J, K, M6–M8, N and O remain open.
+[M6](benchmarks/native-lagged.md) checks current full-space PCG with
+lagged block factors, including failed trials and bounded restarts.
+J, K, M7–M8, N and O remain open.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -589,10 +591,11 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start [M6](#milestone-m--nonlinear-and-hybrid-solves) with a small
-   changing tangent. Use lagged factors only in the preconditioner.
-   Force a poor approximation, check the current equation independently
-   and compare with the [M5 controls](benchmarks/native-warm.md).
+1. Start [M7](#milestone-m--nonlinear-and-hybrid-solves) with isolated
+   ordinary, full, hybrid and preconditioned processes on the [M5
+   drives](benchmarks/native-warm.md#machine-series). Include the [M6
+   restart costs](benchmarks/native-lagged.md) and compare with packed
+   PCG and global and template-ordered GAMG.
 2. Take J and M as independent work streams. Demonstrate J7 without
    condensation.
 3. Add K and M independently. Start N as soon as its listed inputs exist.
@@ -734,7 +737,7 @@ implementation for tests and revisit the partition or solver.
 - [x] **M5** Support checked warm starts. Depends on M4. Recover a full
   seed, exercise a rejected seed and clean cold retry, and verify that
   rejected steps never become accepted history.
-- [ ] **M6** Evaluate lagged factors only as a preconditioner. Depends on
+- [x] **M6** Evaluate lagged factors only as a preconditioner. Depends on
   M5 and L8. Force a poor approximation and verify convergence against
   the current equations or a reported failure.
 - [ ] **M7** Compare full, hybrid and preconditioned variants. Depends on
