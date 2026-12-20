@@ -1633,11 +1633,19 @@ void bridgeStaticGap(mesh::InstancedMesh &m, int airMaterial)
             const MeshIndex p = k * count + j, q = k * count + (j + 1) % count;
             const MeshIndex r = p + count, s = q + count;
             if (k) a.nodes[p] = {lo.x + u * (hi.x - lo.x), lo.y + u * (hi.y - lo.y)};
-            a.elements.push_back({{p, r, s}, 1});
-            a.elements.push_back({{p, s, q}, 1});
+            // Alternate diagonals so a uniform radial field does not see
+            // a systematic handedness in the triangulation.
+            if (j % 2) {
+                a.elements.push_back({{p, r, q}, 1});
+                a.elements.push_back({{q, r, s}, 1});
+                a.edges.push_back({q, r});
+            } else {
+                a.elements.push_back({{p, r, s}, 1});
+                a.elements.push_back({{p, s, q}, 1});
+                a.edges.push_back({p, s});
+            }
             a.edges.push_back({p, q});
             a.edges.push_back({p, r});
-            a.edges.push_back({p, s});
             if (k + 1 == layers) a.edges.push_back({r, s});
         }
     }
@@ -1811,6 +1819,14 @@ void staticOffsets(const std::string &path, const std::string &external)
             ref.real->nodal.magneticVectorPotential);
         check(compressed.OpenNativeDocument(machine.native.model().problem(), *machine.nativeBackend),
               "failed to open native static solution");
+        for (const auto *post : {&ext, &mat, &compressed}) {
+            check(post->agelist.empty() && post->circproplist.size() == amps.size(),
+                  "unexpected static postprocessor coupling or circuit count");
+            for (std::size_t i = 0; i < amps.size(); ++i)
+                check(post->circproplist[i].CircName == std::to_string(i + 1) &&
+                      abs(post->circproplist[i].Amps - CComplex(amps[i])) < 1.e-12,
+                      "incorrect phase or current in static comparison");
+        }
         const auto truth = measureFullRing(ext, model, {});
         const auto same = measureFullRing(mat, model, {});
         const auto actual = measureFullRing(compressed, model, {});
@@ -1823,9 +1839,13 @@ void staticOffsets(const std::string &path, const std::string &external)
             check(actual.rotorFx * move.re + actual.rotorFy * move.im > 0. &&
                   truth.rotorFx * move.re + truth.rotorFy * move.im > 0.,
                   "pull does not follow the signed offset");
-        for (auto v : {&truth, &same, &actual})
-            std::cout << "J7 Fx=" << v->rotorFx << " Fy=" << v->rotorFy
-                      << " T=" << v->rotorTorque << " E=" << v->energy << std::endl;
+        const auto print = [](const char *source, const FullRingMeasurements &v) {
+            std::cout << "J7 source=" << source << " Fx=" << v.rotorFx << " Fy=" << v.rotorFy
+                      << " T=" << v.rotorTorque << " E=" << v.energy << std::endl;
+        };
+        print("redraw", truth);
+        print("materialized", same);
+        print("native", actual);
     }
     const auto last = machine.native.logicalView();
     mesh::Displacement2D excessive;
