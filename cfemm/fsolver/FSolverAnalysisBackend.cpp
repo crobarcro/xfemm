@@ -334,8 +334,8 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         throw std::invalid_argument("partition verification requires native instanced assembly");
     if (m_nativeMode && m_nativeView) {
         const auto kind = default_backend_kind();
-        if (m_condenseNewton && (parameters.nativeWarmStart || parameters.initialState))
-            throw std::invalid_argument("Newton condensation requires a cold session");
+        if (m_condenseNewton && parameters.initialState)
+            throw std::invalid_argument("Newton condensation does not import prescribed initial states");
         const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
         if (!enabled || m_nativeSeedBackend != kind)
             m_nativeSeed.clear();
@@ -527,6 +527,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
+        newton.warmAssemblyLimit = m_newtonWarmLimit;
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;
         newton.observeTangent = m_observeTangent;

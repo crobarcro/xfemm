@@ -123,8 +123,9 @@ public:
             m_blockCache.emplace();
         else
             m_blockCache.reset();
-        if (m_linearQualification)
+        if (m_linearQualification || m_condenseNewton)
             m_nativeSeed.clear();
+        m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
         m_recovery = recovery;
         m_solveRetained = solveRetained;
         m_symbolicCache.reset();
@@ -135,7 +136,7 @@ public:
         m_observeBlock = std::move(observe);
     }
 
-    /** Cold, checked nonlinear diagnostic. Optionally compare each
+    /** Checked nonlinear diagnostic. Optionally compare each
      * recovered field or increment with a full solve at the same iterate.
      * Observe B-H triangles at every constitutive evaluation, including
      * the final residual assembly. Optional symbolic reuse lasts until
@@ -158,13 +159,22 @@ public:
 
     /** Condense only selected linear elements. Retain all nodes touching
      * B-H or Global elements, in addition to the usual trace constraints.
-     * Exact operator reuse is confined to a single cold attempt. */
+     * Exact operator reuse is confined to a single attempt. */
     void setNativeHybridPartition(std::shared_ptr<const mesh::ElementPartition> plan,
                                   bool verifySteps = false, NativeTangentObserver observeTangent = {}) {
         if (!plan)
             throw std::invalid_argument("hybrid condensation requires a partition");
         setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
         m_hybridNewton = true;
+    }
+
+    /** Diagnostic budget for a seeded Newton attempt. Lowering it can
+     * exercise the cold retry without changing either residual tolerance.
+     * Installing a new plan restores the usual warm limit. */
+    void setNativeNewtonWarmAssemblyLimit(int limit) {
+        if (!m_condenseNewton || limit < 1 || limit > NativeNewtonCondensation::DefaultWarmLimit)
+            throw std::invalid_argument("invalid condensed Newton warm assembly budget");
+        m_newtonWarmLimit = limit;
     }
 
     struct NativeSolveReport {
@@ -223,6 +233,7 @@ private:
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;
     bool m_linearQualification = false;
+    int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     NativeTangentObserver m_observeTangent;
     bool m_batchVolume = false;

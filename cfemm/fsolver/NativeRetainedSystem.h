@@ -93,7 +93,8 @@ public:
     static NativeRetainedResult solveNewtonStep(
         LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
         const std::vector<std::size_t> &owners, double precision,
-        NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr);
+        NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr,
+        const std::vector<double> *fullSeed = nullptr);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr);

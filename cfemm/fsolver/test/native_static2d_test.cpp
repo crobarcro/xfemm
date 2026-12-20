@@ -1379,9 +1379,7 @@ bool testSymbolicNewton()
     return true;
 }
 
-// Six linear wedges and six B-H wedges. The two halves share both
-// endpoint seams. A second hybrid selection leaves two more wedges global.
-bool testHybridNewton()
+InstancedMesh mixedRing()
 {
     auto mesh = makeRing(12);
     mesh.templates.push_back(makeWedgeTemplate(1., 2., 30.));
@@ -1389,25 +1387,34 @@ bool testHybridNewton()
         element.regionAttribute = 2;
     for (int i = 0; i < 6; ++i)
         mesh.instances[i].templateIndex = 1;
+    return mesh;
+}
 
-    const auto problem = []() {
-        auto model = makeNonlinearProblem();
-        auto air = std::make_unique<CMMaterialProp>();
-        air->BlockName = "air";
-        air->mu_x = air->mu_y = 1.;
-        model->blockproplist.push_back(std::move(air));
-        auto label = std::make_unique<CMBlockLabel>();
-        label->BlockType = 1;
-        label->BlockTypeName = "air";
-        label->InCircuit = 0;
-        label->Turns = -1;
-        model->labellist.push_back(std::move(label));
-        return model;
-    };
+std::unique_ptr<FemmProblem> mixedProblem()
+{
+    auto model = makeNonlinearProblem();
+    auto air = std::make_unique<CMMaterialProp>();
+    air->BlockName = "air";
+    air->mu_x = air->mu_y = 1.;
+    model->blockproplist.push_back(std::move(air));
+    auto label = std::make_unique<CMBlockLabel>();
+    label->BlockType = 1;
+    label->BlockTypeName = "air";
+    label->InCircuit = 0;
+    label->Turns = -1;
+    model->labellist.push_back(std::move(label));
+    return model;
+}
+
+// Six linear wedges and six B-H wedges. The two halves share both
+// endpoint seams. A second hybrid selection leaves two more wedges global.
+bool testHybridNewton()
+{
+    const auto mesh = mixedRing();
     auto ordinary = std::make_shared<FSolverAnalysisBackend>();
     auto backend = std::make_shared<FSolverAnalysisBackend>();
-    AnalysisSession reference(ModelDefinition(problem()), ordinary);
-    AnalysisSession candidate(ModelDefinition(problem()), backend);
+    AnalysisSession reference(ModelDefinition(mixedProblem()), ordinary);
+    AnalysisSession candidate(ModelDefinition(mixedProblem()), backend);
     for (auto *session : {&reference, &candidate}) {
         session->setInstancedMesh(mesh);
         session->setNativeInstanced(true);
@@ -1458,6 +1465,120 @@ bool testHybridNewton()
     return true;
 }
 
+// Compare every internal seed row, including eliminated interiors. A
+// one-assembly budget deliberately abandons a real recovered warm update.
+bool testCondensedWarmStart()
+{
+    using Status = NativeStaticSolveReport::Status;
+    for (bool hybrid : {false, true}) {
+        auto backend = std::make_shared<FSolverAnalysisBackend>();
+        auto fresh = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession session(ModelDefinition(mixedProblem()), backend);
+        AnalysisSession control(ModelDefinition(mixedProblem()), fresh);
+        const auto mesh = mixedRing();
+        for (auto *path : {&session, &control}) {
+            path->setInstancedMesh(mesh);
+            path->setNativeInstanced(true);
+            path->prepareMesh();
+        }
+        session.setNativeWarmStart(true);
+        auto plan = std::make_shared<ElementPartition>(ElementPartition::byInstance(
+            *session.logicalView(), {0,0,0,0,0,0,1,1,1,1,1,1}));
+        std::vector<double> seed;
+        int seedVisits = 0;
+        bool failCold = false;
+        auto observe = [&](const NativeTangentSample &s) {
+            if (s.iteration == 0) {
+                if (seed.size() != 24 || !std::equal(seed.begin(), seed.end(), s.field))
+                    throw std::runtime_error("wrong full seed");
+                ++seedVisits;
+            } else if (failCold) {
+                throw std::runtime_error("injected cold failure");
+            }
+        };
+        const auto install = [&](FSolverAnalysisBackend &solver, NativeTangentObserver observer) {
+            if (hybrid)
+                solver.setNativeHybridPartition(plan, true, observer);
+            else
+                solver.setNativeNewtonPartition(plan, true, observer, true);
+        };
+        install(*backend, observe);
+        install(*fresh, {});
+        const auto drive = [&](double current) {
+            for (auto *path : {&session, &control})
+                path->setCircuitCurrent(path->model().circuit("phase"), current);
+        };
+        const auto remember = [&]() {
+            const auto &field = backend->nativeSystem().solution();
+            seed.assign(field.begin(), field.end());
+            seedVisits = 0;
+        };
+        const auto &report = backend->nativeSolveReport();
+        drive(750.);
+        const auto first = session.solve();
+        REQUIRE(!report.first.seedUsed && !session.solveParameters().initialState);
+        remember();
+        auto repeat = session.solve();
+        REQUIRE(seedVisits == 12 && report.first.seedUsed && report.first.assemblies == 1);
+        REQUIRE(report.first.newtonSteps.empty() && report.first.linearIterations == 0);
+        REQUIRE(xfemm_test::compareNodalSolutions(first, repeat).passed);
+
+        remember();
+        drive(755.);
+        const auto warm = session.solve();
+        REQUIRE(seedVisits == 12 && report.first.status == Status::Converged);
+        REQUIRE(report.coldRetry.status == Status::NotRun && !report.first.newtonSteps.empty());
+        REQUIRE(report.first.initialNonlinearResidual > session.model().problem().Precision);
+        REQUIRE(report.first.newtonSteps.back().correction);
+        for (std::size_t i = 0; i < report.first.newtonSteps.size(); ++i)
+            REQUIRE(report.first.newtonSteps[i].traceSeedUsed == (i == 0));
+        REQUIRE(xfemm_test::compareNodalSolutions(control.solve(), warm).passed);
+
+        backend->setNativeNewtonWarmAssemblyLimit(1);
+        remember();
+        drive(-500.);
+        const auto retried = session.solve();
+        REQUIRE(seedVisits == 12 && report.first.seedUsed && report.first.status == Status::IterationLimit);
+        REQUIRE(report.first.newtonSteps.size() == 1 && report.first.newtonSteps.front().traceSeedUsed);
+        REQUIRE(!report.coldRetry.seedUsed && report.coldRetry.status == Status::Converged);
+        REQUIRE(xfemm_test::compareNodalSolutions(control.solve(), retried).passed);
+        const auto &cold = fresh->nativeSolveReport().first;
+        REQUIRE(report.coldRetry.linearIterations == cold.linearIterations);
+        REQUIRE(report.coldRetry.assemblies == cold.assemblies);
+        REQUIRE(report.coldRetry.newtonSteps.front().factorHits == 0);
+        REQUIRE(!report.coldRetry.newtonSteps.front().traceSeedUsed);
+        REQUIRE(!session.solveParameters().initialState);
+        try {
+            session.acceptSolution(warm);
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
+
+        // Fail the retry too. Returning to the previous operating point
+        // must find the last good field, with no new solution ID consumed.
+        remember();
+        drive(400.);
+        failCold = true;
+        try {
+            session.solve();
+            REQUIRE(false);
+        } catch (const std::runtime_error &e) {
+            REQUIRE(std::string(e.what()) == "injected cold failure");
+        }
+        REQUIRE(report.first.status == Status::IterationLimit && !backend->hasNativeSessionResult());
+        REQUIRE(!session.solveParameters().initialState);
+        failCold = false;
+        drive(-500.);
+        const auto restored = session.solve();
+        REQUIRE(restored.id == retried.id + 1 && report.first.seedUsed && report.first.assemblies == 1);
+        REQUIRE(xfemm_test::compareNodalSolutions(retried, restored).passed);
+        install(*backend, observe);
+        session.solve();
+        REQUIRE(!report.first.seedUsed && report.coldRetry.status == Status::NotRun);
+        REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
+    }
+    return true;
+}
+
 // Checked ordinary and condensed Newton on a signed cut. The full reference
 // starts cold. Each condensed step is also checked at its own iterate.
 bool testNewtonCondensation()
@@ -1505,11 +1626,20 @@ bool testNewtonCondensation()
             REQUIRE(local.materializationCount() == 0);
         }
         local.setNativeWarmStart(true);
+        const auto first = local.solve();
+        REQUIRE(!reduced->nativeSolveReport().first.seedUsed);
+        const auto repeat = local.solve();
+        REQUIRE(reduced->nativeSolveReport().first.seedUsed);
+        REQUIRE(reduced->nativeSolveReport().first.newtonSteps.empty());
+        REQUIRE(xfemm_test::compareNodalSolutions(first, repeat).passed);
+        const auto accepted = local.acceptSolution(repeat);
         try {
             local.solve();
             REQUIRE(false);
         } catch (const std::invalid_argument &) {}
         REQUIRE(!reduced->hasNativeSessionResult());
+        REQUIRE(local.solveParameters().initialState == accepted);
+        local.setInitialState(nullptr);
         local.setNativeWarmStart(false);
         reduced->setNativeLinearQualification(true);
         try {
@@ -1711,6 +1841,7 @@ int main()
         {"M2-occurrence-tangents", testOccurrenceTangents},
         {"M3-symbolic-Newton", testSymbolicNewton},
         {"M4-hybrid-Newton", testHybridNewton},
+        {"M5-checked-warm-start", testCondensedWarmStart},
         {"warm-start-invalidation", testWarmStartInvalidation},
         {"warm-start-cold-retry", testWarmStartColdRetry},
     };

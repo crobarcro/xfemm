@@ -68,6 +68,7 @@ struct NativeTangentSample {
     double relativeMu;
     const double (&upper)[6]; // 00, 01, 02, 11, 12, 22
     const double (&rhs)[3];
+    bool seeded = false; // iteration zero evaluates the previous full field
 };
 using NativeTangentObserver = std::function<void(const NativeTangentSample &)>;
 
@@ -79,10 +80,12 @@ struct NativeNewtonCondensation {
     NativeTangentObserver observeTangent;
     NativeSymbolicCache *symbolic = nullptr;
     bool hybrid = false;
+    static constexpr int DefaultWarmLimit = 25;
+    int warmAssemblyLimit = DefaultWarmLimit;
 };
 
 struct NativeNewtonStep {
-    bool correction = false;
+    bool correction = false, traceSeedUsed = false;
     // Full Newton refactors on symbolic hits. Hybrid may reuse exact
     // linear operators. Both recompute loads at every step.
     std::size_t factorBuilds = 0, factorHits = 0, schurBuilds = 0, schurHits = 0;

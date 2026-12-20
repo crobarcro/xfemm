@@ -280,7 +280,7 @@ void NativeRetainedSystem::reserveSignedEdges()
 NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
     const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
-    NativeBlockCache *linear)
+    NativeBlockCache *linear, const std::vector<double> *fullSeed)
 {
     if (symbolic && linear)
         throw std::invalid_argument("conflicting Newton reuse policies");
@@ -350,7 +350,7 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
         system.addBlock(item.first, b, d.boundary, std::move(d.rows));
         d = {};
     }
-    auto result = system.solve(trace, precision, &field);
+    auto result = system.solve(trace, precision, &field, fullSeed);
     // Only the next step of this attempt can see the operators. A failed
     // full residual check aborts the attempt and discards the cache.
     system.commitReuse();

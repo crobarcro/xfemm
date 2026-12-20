@@ -371,7 +371,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             bool qualifyLinear, const femm::NativeNewtonCondensation *newton)
 {
     if (newton && (!partition || !newton->createTrace || retainedBackend || observe ||
-                   blockCache || seed || qualifyLinear || recovery != femm::NativeRecovery::None))
+                   blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
+                   newton->warmAssemblyLimit < 1 ||
+                   newton->warmAssemblyLimit > femm::NativeNewtonCondensation::DefaultWarmLimit ||
+                   recovery != femm::NativeRecovery::None))
         throw std::invalid_argument("invalid Newton condensation configuration");
     if (blockCache && recovery != femm::NativeRecovery::KeepFactors && recovery != femm::NativeRecovery::Implicit)
         throw std::invalid_argument("operator reuse requires kept factors");
@@ -679,14 +682,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     const bool linearSeed = qualifyLinear && checkNonlinearResidual && seed && seed->size() == nodeCount;
     report.seedUsed = seeded || linearSeed;
     if (report.seedUsed) {
-        if (linearSeed && !std::all_of(seed->begin(), seed->end(), [](double x) { return std::isfinite(x); })) {
+        if (!std::all_of(seed->begin(), seed->end(), [](double x) { return std::isfinite(x); })) {
             report.status = NativeStatus::NonFinite;
             return 0;
         }
         std::copy(seed->begin(), seed->end(), L.solution().begin());
     }
     // Bound the warm attempt so a stalled Newton iteration can restart cold.
-    constexpr int warmAssemblyLimit = 25;
+    const int warmAssemblyLimit = newton ? newton->warmAssemblyLimit
+                                         : femm::NativeNewtonCondensation::DefaultWarmLimit;
     constexpr int coldAssemblyLimit = 100;
     const int assemblyLimit = seeded ? warmAssemblyLimit : coldAssemblyLimit;
 
@@ -1225,9 +1229,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     local.upper[index++] = -Me[j][k];
                 local.rhs[j] = -be[j];
             }
-            if (newton && newton->observeTangent && iteration > 0 && blockproplist[block].BHpoints)
+            if (newton && newton->observeTangent && (iteration > 0 || seeded) && blockproplist[block].BHpoints)
                 newton->observeTangent({iteration, e, iterate.data(),
-                                        nodePermutation, state.mu1, local.upper, local.rhs});
+                                        nodePermutation, state.mu1, local.upper, local.rhs, seeded});
             return local;
         };
 
@@ -1418,17 +1422,32 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (newton->verifySteps) {
                 // Independent full solve. Its solution is overwritten by
                 // recovery, never used as the guess for the trace solve.
-                if (!L.solve(options).converged)
-                    throw std::runtime_error("Newton full reference solve failed");
+                if (!L.solve(options).converged) {
+                    if (!seeded)
+                        throw std::runtime_error("Newton full reference solve failed");
+                    report.status = NativeStatus::LinearFailure;
+                    return 0;
+                }
                 reference.assign(L.solution().begin(), L.solution().end());
             }
             auto trace = newton->createTrace();
             if (!trace)
                 throw std::runtime_error("missing Newton trace backend");
-            auto recovered = femm::NativeRetainedSystem::solveNewtonStep(
-                L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                newton->hybrid ? &hybridBlocks : nullptr);
             auto &step = report.newtonSteps.back();
+            // Restrict the original full field, never the verification
+            // solution. Later steps and corrections start the trace at zero.
+            step.traceSeedUsed = checkingSeed && !solveCorrection;
+            femm::NativeRetainedResult recovered;
+            try {
+                recovered = femm::NativeRetainedSystem::solveNewtonStep(
+                    L, *trace, newtonOwners, options.tolerance, newton->symbolic,
+                    newton->hybrid ? &hybridBlocks : nullptr, step.traceSeedUsed ? &vOld : nullptr);
+            } catch (const std::runtime_error &) {
+                if (!seeded)
+                    throw;
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
             step.iterations = recovered.iterations;
             step.factorBuilds = recovered.reuse.factorBuilds;
             step.symbolicBuilds = recovered.reuse.symbolicBuilds;
@@ -1444,8 +1463,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             step.traceResidual = recovered.residual;
             step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);
             step.interiorResidual = recovered.interiorResidual;
-            if (!(step.fullResidual <= 1.e-5 && step.interiorResidual <= 1.e-8))
-                throw std::runtime_error("recovered Newton equation residual exceeds tolerance");
+            if (!(step.fullResidual <= 1.e-5 && step.interiorResidual <= 1.e-8)) {
+                if (!seeded)
+                    throw std::runtime_error("recovered Newton equation residual exceeds tolerance");
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
             if (newton->verifySteps)
                 step.equationError = checkNewtonSolution(L, reference);
             linear.converged = true;
