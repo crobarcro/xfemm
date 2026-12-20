@@ -562,6 +562,55 @@ a temporary byte per logical node for a geometry edit. No triangle
 history or per-instance coordinate expansion is stored. Leave tracing
 off in production timing runs.
 
+### N2 motion reuse
+
+Install one explicit plan with kept factors **once**, before moving any
+nodes. Keep the plan installed when editing displacements, currents or
+the AGE angle. Reinstalling the plan also resets the operator cache.
+
+```cpp
+backend->setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors, true);
+session.solve();
+session.setDisplacements(shift);
+session.solve();
+const auto &reuse = backend->nativeSolveReport().first.retained.reuse;
+const auto &decision = reuse.decisions.at(owner);
+using Source = femm::NativeReuseStatistics::Source;
+bool keptPrivateFactor = decision.factor == Source::SameOwner;
+bool keptSchurBlock = decision.schur == Source::SameOwner;
+```
+
+Read the report before the next edit. Set the last argument to `false`
+on a separate backend for a forced rebuild with identical recovery.
+The [motion comparison](benchmarks/motion-reuse.md) checks this control
+against the cache. Both paths assemble the current local equations and
+global terms, project every load, solve the interface problem again,
+recover all interiors and verify the original equations.
+
+For each cached nonempty interior, `decisions` reports separately where
+the factor and Schur block came from.
+
+- `Built` means a numerical build. A trace-only change can require a
+  new Schur block while keeping the factor.
+- `WithinSolve` means another owner already supplied this operator in
+  the current assembly. As in L7, first look for the complete operator
+  here, then in the previous successful assembly. On a miss, search for
+  just the factor in the same order.
+- `SameOwner` and `OtherOwner` identify a previous-generation hit. When
+  several previous owners shared a handle, report `SameOwner` if the
+  requesting owner held that handle.
+- Implicit application reports `NotRequested` for the Schur block.
+  Global elements, empty interiors and caching disabled produce no
+  decision entries. Aggregate build counts still cover forced builds.
+
+These classifications use one operator handle per owner per generation.
+They add no element history and do not require N1 tracing. The owner
+lookup only explains the result of the exact coefficient comparison.
+A coordinate edit can preserve an operator, and a rigid placement can
+change its last bits. Neither a motion type nor a small relative
+difference authorises reuse. Solution seeds have separate eligibility
+rules. N2 runs with cold field starts throughout.
+
 ## Nonlinear and hybrid paths
 
 At iterate $u$, the current native full-field step solves

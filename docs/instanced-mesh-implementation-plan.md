@@ -716,8 +716,13 @@ that leaves saturating steel and moving air uncondensed.
 [N1](benchmarks/partition-shift.md) traces motion and actual assembled
 block changes to each volume owner, including air that remains global.
 The J7 shift preserves the stator operators and changes the air bridge.
-Even the translated rotor differs under L7's exact key. Use this as a
-control in N2 before relying on any rigid-motion invariance.
+Even the translated rotor differs under L7's exact key.
+[N2](benchmarks/motion-reuse.md) verifies actual per-owner factor and
+Schur reuse against forced rebuilding. Both full-ring partitions keep
+36 stators through the shift. An AGE-only turn keeps all 12 sliding
+machine operators, a collar edit keeps eight and a distributed rotor
+distortion keeps four. Continue to compare exact coefficients. Keep
+warm-start eligibility independent of operator reuse.
 
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare

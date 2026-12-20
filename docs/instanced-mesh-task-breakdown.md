@@ -600,14 +600,13 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Begin N2 with the [N1 full-ring trace](benchmarks/partition-shift.md).
-   Preserve the exact stator hits and compare the moving air and rotor
-   against forced rebuilding. Keep a separate control with global air.
-2. Then use the [K3 sweeps](instanced-mesh-distortion.md#k3-eccentric-positions)
-   and [K6 load controls](benchmarks/eccentric-machine.md). A purely dynamic
-   orbit holds the volume geometry fixed. Static eccentricity changes
-   the collar at most steps. Preserve the ordinary
-   cold and warm controls from [M7](benchmarks/native-newton-qualification.md)
+1. Start N3 with the [N2 motion cases](benchmarks/motion-reuse.md).
+   Compare materialised and ordinary native solves with explicit and
+   implicit recovery on the same distorted geometry. Include a moving
+   collar and a distributed shape change before scaling to the J7 ring.
+2. Reuse the independent [J7 redraw](benchmarks/static-offset.md) for
+   physical checks. Keep the [K6 load controls](benchmarks/eccentric-machine.md)
+   and ordinary cold and warm [M7 comparisons](benchmarks/native-newton-qualification.md)
    for N4.
 3. Use N6 to decide where to recommend the new paths. K5, M8 and O
    remain optional. Defer M8 until a specific workload justifies
@@ -770,9 +769,11 @@ ordinary solver wins. Keep approximate solves out of the exact path.
   adjoining air and check invalidations against a complete rebuild.
   [Trace API](instanced-mesh-condensation.md#n1-partition-changes) and
   [J7 comparison](benchmarks/partition-shift.md).
-- [ ] **N2** Reuse unchanged interiors during motion. Depends on N1 and
+- [x] **N2** Reuse unchanged interiors during motion. Depends on N1 and
   K3. Compare rigid, collar-only and distributed distortions. Verify
   reuse counters and fields with caching on and off.
+  [Per-owner decisions](instanced-mesh-condensation.md#n2-motion-reuse)
+  and [motion controls](benchmarks/motion-reuse.md).
 - [ ] **N3** Qualify combined linear solves. Depends on N2 and L9. Compare
   materialised, ordinary native, explicit and implicit paths on identical
   geometry, then use an independent distorted full-ring reference.

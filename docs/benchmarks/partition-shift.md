@@ -94,8 +94,9 @@ The six translated rotors fail L7's exact same-owner comparison. Do
 not round cache keys. Investigate evaluating a rigid isotropic
 operator in reference coordinates only if welded coordinates, frames,
 coefficients and boundary terms admit a proven invariant. Keep load
-evaluation separate. Measure actual builds and hits in N2, including
-possible cross-owner sharing, with forced rebuilding as the control.
+evaluation separate. [N2](motion-reuse.md) measures the actual builds
+and hits with forced rebuilding as the control. Both bridge treatments
+kept all 36 stators without cross-owner sharing.
 
 The small PR tests use a four-quadrant conforming ring, including the
 same collar assigned first to a local owner and then to global volume.
