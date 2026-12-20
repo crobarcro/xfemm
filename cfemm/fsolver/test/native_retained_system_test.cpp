@@ -281,6 +281,8 @@ void analyticalHybrid()
     close(u[2], -1.);
 }
 
+using Source = NativeReuseStatistics::Source;
+
 void implicitActions()
 {
     // Two private rows, two traces in reverse solver order. Kii^-1 =
@@ -322,6 +324,8 @@ void implicitActions()
             close(a[i], b[i]);
         const auto &r = result.reuse;
         check(!r.schurBytes && !r.schurBuilds && !r.schurHits && r.factorHits == (step == 1));
+        check(r.decisions.at(7).factor == (step == 1 ? Source::SameOwner : Source::Built));
+        check(r.decisions.at(7).schur == Source::NotRequested);
         check(result.implicit.applications == 3 && result.implicit.localSolves == 3 &&
               result.implicit.preconditionerSolves == 1);
         test.commitReuse();
@@ -350,7 +354,10 @@ void reuseOperators()
 {
     NativeBlockCache cache;
     const auto compare = [&](const NativeLocalBlock &a, const NativeLocalBlock &b,
-                             int factorMisses, int schurMisses, int within) {
+                             Source factor, Source schur, Source second) {
+        const int factorMisses = factor == Source::Built;
+        const int schurMisses = schur == Source::Built;
+        const int within = second == Source::WithinSolve;
         std::vector<double> control, actual;
         for (bool enabled : {false, true}) {
             NativeRetainedSystem s(3, {2}, NativeRecovery::KeepFactors, enabled ? &cache : nullptr);
@@ -361,6 +368,9 @@ void reuseOperators()
             check(r.loadBuilds == 2 && r.factorBuilds + r.factorHits == 2 &&
                   r.schurBuilds + r.schurHits == 2);
             if (enabled) {
+                check(r.decisions.size() == 2 && r.decisions.at(3).factor == factor &&
+                      r.decisions.at(3).schur == schur && r.decisions.at(9).factor == second &&
+                      r.decisions.at(9).schur == second);
                 check(int(r.factorBuilds) == factorMisses && int(r.schurBuilds) == schurMisses);
                 check(int(r.withinSolveHits) == within && r.keyBytes && r.factorBytes && r.schurBytes);
                 for (std::size_t i = 0; i < control.size(); ++i)
@@ -373,18 +383,18 @@ void reuseOperators()
     auto a = tile(2.), b = tile(0.);
     b.nodes = {17, 31};
     std::reverse(b.rows[0].upper.begin(), b.rows[0].upper.end());
-    compare(a, b, 1, 1, 1);
+    compare(a, b, Source::Built, Source::Built, Source::WithinSolve);
     a.rows[0].rhs = -1.;
     b.rows[1].rhs = 4.;
-    compare(a, b, 0, 0, 1);
+    compare(a, b, Source::SameOwner, Source::SameOwner, Source::WithinSolve);
     // Changing just Kbb, then Kib, must keep the interior factor.
     a.rows[1].upper.front().second += .5;
-    compare(a, b, 0, 1, 0);
+    compare(a, b, Source::SameOwner, Source::Built, Source::SameOwner);
     a.rows[0].upper[1].second = -.75;
-    compare(a, b, 0, 1, 0);
+    compare(a, b, Source::SameOwner, Source::Built, Source::SameOwner);
     // Even one representable increment is a miss. Nothing is rounded.
     a.rows[0].upper[0].second = std::nextafter(2., 3.);
-    compare(a, b, 1, 1, 0);
+    compare(a, b, Source::Built, Source::Built, Source::SameOwner);
 
     // A failed generation must not replace the last successful one.
     NativeRetainedSystem failed(3, {2}, NativeRecovery::KeepFactors, &cache);
@@ -399,7 +409,10 @@ void reuseOperators()
         failed.commitReuse();
         throw std::runtime_error("published failed assembly");
     } catch (const std::logic_error &) {}
-    compare(a, b, 0, 0, 0);
+    compare(a, b, Source::SameOwner, Source::SameOwner, Source::SameOwner);
+    // Swapping the operators between owners reuses both from the previous
+    // generation, but neither owner retained its own factor.
+    compare(b, a, Source::OtherOwner, Source::OtherOwner, Source::OtherOwner);
     reject([&] { NativeRetainedSystem bad(2, {1}, NativeRecovery::Refactor, &cache); });
 }
 

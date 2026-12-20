@@ -95,16 +95,24 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
     auto &current = inserted.first->second;
     const auto old = previous.groups.find(key);
     Operator op;
+    using Source = NativeReuseStatistics::Source;
+    const auto last = previous.owners.find(domain);
+    Source source = Source::Built;
     const auto here = current.find(trace);
     if (here != current.end()) {
         op = here->second;
+        source = Source::WithinSolve;
         ++stats.withinSolveHits;
     } else if (old != previous.groups.end()) {
         const auto match = old->second.find(trace);
-        if (match != old->second.end())
+        if (match != old->second.end()) {
             op = match->second;
+            source = last != previous.owners.end() && last->second == op
+                ? Source::SameOwner : Source::OtherOwner;
+        }
     }
 
+    const auto schurSource = implicit ? Source::NotRequested : source;
     if (op) {
         ++stats.factorHits;
         if (!implicit)
@@ -112,10 +120,14 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
         load = op->condenseLoad(block);
     } else {
         std::shared_ptr<const NativeLocalSchur::Factor> factor;
-        if (!current.empty())
+        if (!current.empty()) {
             factor = current.begin()->second->numeric;
-        else if (old != previous.groups.end() && !old->second.empty())
+            source = Source::WithinSolve;
+        } else if (old != previous.groups.end() && !old->second.empty()) {
             factor = old->second.begin()->second->numeric;
+            source = last != previous.owners.end() && last->second->numeric == factor
+                ? Source::SameOwner : Source::OtherOwner;
+        }
         if (factor)
             ++stats.factorHits;
         else
@@ -138,6 +150,8 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
         stats.schurBytes += op->packedBytes();
         current.emplace(std::move(trace), op);
     }
+    owners[domain] = op;
+    stats.decisions[domain] = {source, schurSource};
     return op;
 }
 
