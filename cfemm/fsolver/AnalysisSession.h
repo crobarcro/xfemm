@@ -10,12 +10,17 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace femm {
+
+namespace mesh { class ElementPartition; }
+
+enum class NativeMethod { Ordinary, Linear, Explicit, Implicit, Newton, Hybrid, Lagged };
 
 struct CircuitId {
     std::size_t value;
@@ -232,6 +237,9 @@ class AnalysisSolverBackend {
 public:
     virtual ~AnalysisSolverBackend() = default;
     virtual PreparationWork preparationWork() const { return {}; }
+    virtual void configureNativeMethod(NativeMethod, std::shared_ptr<const mesh::ElementPartition>) {
+        throw std::logic_error("backend does not support native method selection");
+    }
     // A pending placement temporarily hides a solved result. Failed validation
     // restores access. Committed edits permanently invalidate the old field.
     virtual void setGeometryPending(bool) {}
@@ -272,10 +280,11 @@ public:
     AnalysisSession(ModelDefinition model, std::shared_ptr<AnalysisSolverBackend> backend);
     AnalysisSession(ModelDefinition model, std::shared_ptr<fmesher::MesherBackend> mesher,
                     std::shared_ptr<AnalysisSolverBackend> backend);
-    /** Load a tiled-magnetic JSON file and mesh its templates with Tangle. */
+    /** Load v1 tiled JSON with Tangle. Opt into a moving shaft origin
+     * for rotor magnetisation functions after template-cache lookup. */
     static std::unique_ptr<AnalysisSession> fromTiledModelFile(
         const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend,
-        const std::string &templateCache = {});
+        const std::string &templateCache = {}, bool rotorFrame = false);
 
     const ModelDefinition &model() const { return m_model; }
     const SolveParameters &solveParameters() const { return m_parameters; }
@@ -311,6 +320,15 @@ public:
      */
     void setNativeInstanced(bool enabled);
     bool nativeInstanced() const { return m_nativeInstanced; }
+    /** Experimental, session-only opt-in after installing a native mesh.
+     * Methods: ordinary, linear, explicit, implicit, newton, hybrid, lagged.
+     * Partitions: tiles, panels or global. The latter two require the
+     * rotor-side air material name. Re-select ordinary before replacing
+     * the mesh or leaving native mode. See docs/native-session-options.md. */
+    void setNativeSolver(const std::string &method, const std::string &partition = "tiles",
+                         const std::string &rotorAirMaterial = {});
+    const std::string &nativeSolver() const { return m_nativeSolver; }
+    const std::string &nativePartition() const { return m_nativePartition; }
     /** Number of times the compressed logical view was rebuilt. */
     std::size_t viewGenerationCount() const { return m_viewGenerations; }
     /** Current compressed view, when native instancing is active. */
@@ -345,6 +363,22 @@ public:
     /** Replace all per-occurrence fields in one validated edit. An empty
      * map restores the current rigid placements. No increments accumulate. */
     void setDisplacements(mesh::Displacements fields);
+    /** Stationary and rotating offsets in metres. The rotor is held
+     * rigid through rotorRadius. The air reaches zero displacement at
+     * fixedRadius, at or inside the inner circular trace. */
+    struct RotorMotion {
+        double rotorRadius, fixedRadius;
+        double staticX = 0., staticY = 0.;
+        double dynamicX = 0., dynamicY = 0.;
+        // Radial cosine displacement in the drawn rotor frame (metres).
+        double radialAmplitude = 0., phaseDegrees = 0.;
+        unsigned order = 2;
+        /** Strict named options shared by the language bindings. */
+        static RotorMotion fromFields(const std::map<std::string, double> &values);
+    };
+    /** Specify an absolute mechanical position with a stationary stator.
+     * Replaces the entire displacement map and both AGE angles. */
+    void setEccentricPosition(AirGapId id, const RotorMotion &motion, double mechanicalDegrees);
     /** Stage one placement. Validate all staged welds together at the next
      * mesh preparation or synchronization, so a welded body can move as one. */
     void setInstanceTransform(std::size_t instance, const mesh::RigidTransform2D &transform);
@@ -416,6 +450,7 @@ private:
     void requireCircuit(CircuitId id) const;
     void requireAirGap(AirGapId id) const;
     void invalidate(Dirty dirty);
+    std::string m_nativeSolver = "ordinary", m_nativePartition = "tiles";
     AnalysisDiagnostics m_diagnostics;
     void synchronizeInputs();
     std::shared_ptr<const mesh::LogicalMeshView> validatePlacement(const mesh::InstancedMesh &mesh);

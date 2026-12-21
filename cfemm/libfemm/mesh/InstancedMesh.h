@@ -60,7 +60,8 @@ struct Displacement2D {
     std::optional<Harmonic> harmonic;
 
     /** Circular reference collar with two prescribed world translations.
-     * Linear interpolation in air extends rigidly into both solids. */
+     * Linear translation interpolation in air extends rigidly into both solids.
+     * A radial harmonic at innerRadius tapers to zero at outerRadius. */
     struct Collar {
         double innerRadius, outerRadius;
         double innerX, innerY, outerX = 0., outerY = 0.;

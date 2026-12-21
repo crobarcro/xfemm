@@ -4,7 +4,9 @@
 Use [rigid poses](#j1-rigid-motion-about-a-declared-centre) or
 [displacements](#j2-cartesian-displacements) on a reference mesh.
 The full-machine test moves a rigid rotor inside a conforming air mesh.
-An eccentric rotating interface remains outside this contract.
+For rotation use [K1–K4](#k1-circular-interface) and the
+[K6 load checks](benchmarks/eccentric-machine.md). The sliding interface
+itself stays circular and concentric. A mapped interface remains deferred.
 
 ## What changes with the motion
 
@@ -372,7 +374,7 @@ field.collar = femm::mesh::Displacement2D::Collar{0.05, 0.052, 0.0001, 0.};
 session.setDisplacements({{0, field}, {1, field}});
 ```
 
-The collar is exclusive of other fields on the same occurrence. The
+The collar admits only the [radial mode](#k4-rotor-fixed-shapes) below as an additional field. The
 80-node test checks both solid layers, both traces and the mid-gap
 interpolation on four welded tiles with different inner and outer shifts.
 
@@ -393,8 +395,8 @@ boxes tests candidate intersections on the discrete mesh, including
 within a tile. Contact requires shared node IDs. The check uses
 floating-point predicates and the actual straight edges. It cannot
 certify the distance between arbitrary curved surfaces. Displacement
-of a periodic sector or AGE mesh is conservatively unsupported until
-symmetry and interface compatibility can be established.
+of a periodic sector remains unsupported. [K2](#k2-stationary-sliding-band)
+allows an inner collar behind a fixed full-circle interface.
 
 Read `session.diagnostics().quality` for minima and logical element
 indices, minimum collar clearance and maximum fraction of gap used.
@@ -408,3 +410,109 @@ leave the committed report, solver result and trial intact.
 See [displaced frames and winding area](instanced-material-frames.md#j6-displaced-frames-and-winding-area)
 for the opt-in polar frame, moving expression origin and explicit
 series conductor controls.
+
+## K1 circular interface
+
+A generated cross-template AGE must have two positive ordered radii,
+finite centre and angles, and a span in (0, 360] degrees. The builder
+checks every canonical node against its radius within the existing
+one-micron weld tolerance. After sorting it verifies the original
+trace edges form exactly one cycle, temporarily identifying the two
+endpoints of a sector for this check alone. The FEM constraints and
+distinct unknowns on the two traces remain intact. Pitch errors are
+checked against one grid, allowing roundoff up to four times the
+angular weld tolerance and at most 5% of a pitch. Unpositioned
+quadrature must reference both neighbouring nodes of both rings,
+including the wrap sample. Conventional file imports keep their own
+mesh validation and positioning.
+
+The AGE torque is about the declared ring centre. Use
+`femm::PlanarLoad::about` to change the reference point in the same
+Cartesian axes, with lengths in metres. A manufactured two-harmonic
+field checks the harmonic integrals against direct integration of
+Cartesian traction and moments about a nonzero centre and the origin.
+The relative-angle fixture had drawn its inner arc backwards, putting
+intermediate points on another circle. Its corrected arc runs
+counterclockwise like the outer arc. The comparison thresholds are
+unchanged.
+
+Run `ctest --test-dir build -R 'instanced_mesh_(airgap|sector)|native_age_relative_angles|native_force_torque_equivalence'`.
+
+## K2 stationary sliding band
+
+Use one periodic 360° coupling. A derived span can round below one turn
+by up to 1e-8° as in the existing ring builder. All seam and pitch checks
+still apply. Apply a common world-frame collar to
+every occurrence of its inner template and leave the stator unchanged.
+The collar must share the declared centre, end at or inside the inner
+AGE radius and hold its outer face fixed. Leave room for node rounding
+when choosing the outer radius. Every trace node must remain exactly
+fixed. The caller must provide current-free air in the collar and the
+sliding band. Sector cuts, embedded local AGEs and multiple couplings
+are outside this path. The signed triangle and overlap tests still
+apply. A 40 mm rotor shifted by 11 mm clears a 60 mm stator but would
+cross a 50 mm band. The session test rejects it without losing the
+previous solution.
+
+The `eccentric_machine` CTest uses eight independently excited quadrant
+regions with 80 signed turns each, two series circuits, linear iron
+and 80 mm depth. Each circuit has two positive and two negative sides.
+A separate explicitly drawn disk uses a finer angular mesh and no AGE.
+The reference must keep each coil side separate, even for equal signs,
+to preserve the region-wise ampere-turns. Both solvers passed at an
+offset of (0.6, −0.3) mm. Refinement changes the band width, angular
+pitch and radial resolution together.
+
+| AGE intervals | Band width (mm) | Redraw intervals | Band coenergy (J) | Redraw (J) | Relative error |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 2 | 80 | 2.365184 | 2.370960 | 0.244% |
+| 128 | 1 | 160 | 2.375689 | 2.377225 | 0.0646% |
+| 192 | 0.667 | 240 | 2.377698 | 2.378398 | 0.0294% |
+
+## K3 eccentric positions
+
+Use `AnalysisSession::setEccentricPosition` once for **each** angle.
+It replaces the complete displacement map, holds the outer angle at
+zero and applies rotation once through the AGE. The lower-level
+`setAirGapAngle` alone does not update the collar. Lengths are metres,
+angles mechanical degrees. The fixed radius must lie at or inside the
+inner AGE ring. The argument is an absolute position.
+
+```cpp
+femm::AnalysisSession::RotorMotion motion{.040, .041 - 1.e-12};
+motion.staticX = .00025;
+motion.dynamicY = -.00015;
+session.setEccentricPosition(session.model().airGap("band"), motion, 13.125);
+auto result = session.solve();
+```
+
+The compact machine sweeps 0°, 13.125°, 373.125°, −6.375°, −366.375°,
+359.5°, 0°. The static and mixed cases each built five views. Pure
+dynamic eccentricity kept one view across all seven positions.
+All cases kept one ordering. The diagnostic linear warm option used
+seeds only at unchanged drawn geometry. The largest nodal A difference
+from fresh materialised solutions was 5.17e-14 Wb/m. At both signed
+fractional angles, coenergy agreed within 0.28% of the independent
+rotated drawing. A rejected position retained both the field and angle.
+
+## K4 rotor-fixed shapes
+
+Set `motion.radialAmplitude` (metres), `phaseDegrees` (mechanical) and
+`order` (2 for ovality, 3 or higher for more lobes). The radial shift
+at the rotor surface is amplitude times the cosine of order times
+the angle from the specified rotor-fixed axis. It scales linearly with
+radius inside the rotor and tapers linearly to zero at the fixed ring.
+The translation and shape use the same undeformed reference coordinates.
+This prescribes geometry only. Keep material directions explicit.
+
+The clearance guard subtracts both the relative translation magnitude
+and the absolute amplitude. It can reject an otherwise feasible position
+if the largest lobe faces away from the offset. It also checks signed
+areas and triangle quality. Resolve the chosen order on the actual mesh.
+
+In the compact machine a 0.2 mm mode at 22.5° gave clearances of
+3.8–4.2 mm for both orders 2 and 3. At +13.125° and −28.75° the
+normalised RMS difference of smoothed Cartesian B from the independent
+drawing was 0.69–0.81% over 64 points on each of the 40.75 and 43.25 mm
+circles. Inner samples and vectors were rotated into stator axes.
+Coenergy differed by at most 0.073%. Both packed PCG and PETSc passed.

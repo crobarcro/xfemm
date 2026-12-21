@@ -48,16 +48,16 @@ def cases():
                 yield divisor, "native", "legacy", load, []
 
 
-def run(divisor, method, variant, load, flags):
+def run(divisor, method, variant, load, flags, *, data=DATA, storage="packed", petsc=PETSC):
     backend = "legacy" if variant == "legacy" else "petsc"
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
-               XFEMM_SOLVER_BACKEND=backend, XFEMM_LEGACY_PCG_STORAGE="packed",
-               PETSC_OPTIONS=PETSC if backend == "petsc" else "")
+               XFEMM_SOLVER_BACKEND=backend, XFEMM_LEGACY_PCG_STORAGE=storage,
+               PETSC_OPTIONS=petsc if backend == "petsc" else "")
     with tempfile.TemporaryDirectory() as tmp:
-        path = TILED
+        path = data / TILED.name
         peak = 5 if load == "saturated" else 1.25
         if method == "conventional":
-            path = DATA / ("radial_machine_sliding_full.fem" if divisor == 1
+            path = data / ("radial_machine_sliding_full.fem" if divisor == 1
                            else "radial_machine_sliding.fem")
             if load != "zero":
                 amps = iter([peak, -peak / 2, -peak / 2])
@@ -68,7 +68,7 @@ def run(divisor, method, variant, load, flags):
                 path = Path(tmp) / "machine.fem"
                 path.write_bytes(fem)
         elif load != "zero":
-            model = json.loads(TILED.read_bytes())
+            model = json.loads(path.read_bytes())
             for circuit, scale in zip(model["circuits"], (1, -.5, -.5)):
                 circuit["amps"] = [scale * peak, 0]
             if load == "asymmetric":
