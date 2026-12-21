@@ -11,30 +11,43 @@ forward=(exact gamg packed)
 reverse=(packed gamg exact)
 case ${2:-rotor} in
     rotor) ;;
-    stator|coarse|o2|coarse-o2)
+    stator|coarse|o2|coarse-o2|assembly)
         input="$root/stator.json"
         python3 -B docs/benchmarks/fixed_motion.py prepare "$root"
         mode=--fixed-cost
         if [[ $2 == coarse* ]]; then mode=--coarse-fixed-cost; fi
         forward=(exact gamg global packed)
         reverse=(packed global gamg exact)
-        if [[ $2 == *o2 ]]; then
+        if [[ $2 == assembly ]]; then
+            before=${3:?path to the instrumented baseline executable required}
+            test -x "$before"
+            mkdir -p "$root/before"
+            forward=(before-gamg gamg before-global global exact paired packed)
+            reverse=(packed paired exact global before-global gamg before-gamg)
+        elif [[ $2 == *o2 ]]; then
             forward=(paired "${forward[@]}")
             reverse+=(paired)
         fi
         ;;
-    *) echo "Expected rotor, stator, coarse, o2 or coarse-o2" >&2; exit 2 ;;
+    *) echo "Expected rotor, stator, coarse, o2, coarse-o2 or assembly" >&2; exit 2 ;;
 esac
 for run in 1 2; do
     variants=("${forward[@]}")
     if [[ $run == 2 ]]; then variants=("${reverse[@]}"); fi
     for variant in "${variants[@]}"; do
+        executable=cfemm/bin/native_machine_g5_5_test
+        directory=$root
+        if [[ $variant == before-* ]]; then
+            executable=$before
+            directory=$root/before
+            variant=${variant#before-}
+        fi
         export XFEMM_SOLVER_BACKEND=legacy
         if [[ $variant == gamg || $variant == global ]]; then export XFEMM_SOLVER_BACKEND=petsc; fi
-        out="$root/$run-$variant"
+        out="$directory/$run-$variant"
         echo "Running $out"
         "${TIME_BIN:-/usr/bin/time}" -o "$out.time" -f '%e %M' timeout -k 30s 70m \
-            cfemm/bin/native_machine_g5_5_test \
+            "$executable" \
             "$input" "$mode" "$variant" "$out.bin" >"$out.log" 2>&1 || {
                 tail -10 "$out.log"
                 exit 1

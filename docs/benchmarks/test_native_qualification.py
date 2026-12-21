@@ -4,7 +4,8 @@ import unittest
 
 import numpy as np
 
-from fixed_motion import ANGLES, LIMIT, check_coordinates, check_pairs, check_settings, recipe, validate_curve
+from fixed_motion import (ANGLES, LIMIT, check_coordinates, check_pairs, check_preallocation,
+                          check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
@@ -162,6 +163,23 @@ class QualificationTests(unittest.TestCase):
                     "clearance_m", "trial_peak_T", "peak_T"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check_settings(dict(p, **{key: LIMIT+.01 if key.endswith("_T") else 0}))
+
+    def test_air_gap_preallocation(self):
+        p = dict.fromkeys(("iterations", "residual", "fx", "fy", "torque", "peak_T",
+                           "trial_peak_T", "h1_reuses", "batches", "current0", "current1",
+                           "current2", "flux0", "flux1", "flux2", "voltage0", "voltage1",
+                           "voltage2", "periodic_pairs", "mat_mallocs"), "0")
+        p.update(variant="gamg", assemblies="1", mat_assemblies="721", prescribed="720",
+                 assembly_s=.5, age_s=.1, volume_s=.2, prescribed_s=.1, periodic_s=0., mat_end_s=.02)
+        fields = np.zeros((1, 3, 2))
+        before = ([dict(p, mat_mallocs="1440")], fields)
+        check_preallocation(([p], fields), before)
+        for key, value in (("mat_mallocs", "1440"), ("mat_assemblies", "720"),
+                           ("age_s", .4), ("iterations", "1"), ("voltage2", "1e-14")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_preallocation(([dict(p, **{key: value})], fields), before)
+        with self.assertRaises(ValueError):
+            check_preallocation(([p], -fields), before)
 
     def test_paired_newton(self):
         control = dict.fromkeys(("iterations", "residual", "full_R", "trace_R", "private_R",
