@@ -5,6 +5,7 @@
 #include "CCircuit.h"
 #include "CMaterialProp.h"
 #include "MesherBackend.h"
+#include "mesh/ElementPartition.h"
 #include "TangleMesherBackend.h"
 #include "TiledModelJson.h"
 #include "TiledModelMesher.h"
@@ -14,6 +15,8 @@
 #include <cmath>
 #include <chrono>
 #include <atomic>
+#include <limits>
+#include <numeric>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -225,7 +228,7 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureMesh()
 
 std::unique_ptr<AnalysisSession> AnalysisSession::fromTiledModelFile(
     const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend,
-    const std::string &templateCache)
+    const std::string &templateCache, bool rotorFrame)
 {
     std::ifstream input(filename);
     if (!input)
@@ -249,6 +252,22 @@ std::unique_ptr<AnalysisSession> AnalysisSession::fromTiledModelFile(
         throw std::runtime_error("could not mesh tiled model: " +
                                  (meshed.diagnostics.empty() ? filename
                                                              : meshed.diagnostics.front().message));
+
+    // Apply only to this copy, after cache loading. K6 expressions keep
+    // world-parallel axes and evaluate relative to the moving shaft.
+    if (rotorFrame) {
+        if (meshed.instanced.airGapCouplings.size() != 1)
+            throw std::invalid_argument("rotor frame requires one circular coupling");
+        const auto &gap = meshed.instanced.airGapCouplings.front();
+        bool found = false;
+        for (auto &label : meshed.instanced.templateLabels.at(gap.innerTemplate)) {
+            if (label.MagDirFctn.empty()) continue;
+            label.magnetisationOriginMetres = CComplex(gap.centerXMetres, gap.centerYMetres);
+            found = true;
+        }
+        if (!found)
+            throw std::invalid_argument("no rotor magnetisation functions for rotor frame");
+    }
 
     // The session holds the shared properties. Its geometry comes from the tiles.
     auto problem = tiled::buildTileProblem(model, 0);
@@ -304,6 +323,8 @@ static std::shared_ptr<const mesh::LogicalMeshView> checkedPlacement(const mesh:
     if (!view->valid())
         throw std::runtime_error("invalid instance placement: " +
                                  (errors.empty() ? std::string("invalid mesh") : errors.front().message));
+    if (!mesh.displacements.empty())
+        return view; // The shared snapshot already checked the entire displaced geometry.
     // A finite transform can still overflow or collapse a triangle, including
     // at the canonical coordinate of a weld. Match the materializer's test.
     for (std::size_t i = 0; i < view->elementCount(); ++i) {
@@ -334,6 +355,7 @@ std::shared_ptr<const mesh::LogicalMeshView> AnalysisSession::validatePlacement(
 
 void AnalysisSession::meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated)
 {
+    m_diagnostics.quality = validated ? validated->coordinates().quality() : mesh::DisplacementQuality{};
     m_pendingTransforms.clear();
     m_backend->setGeometryPending(false);
     m_logicalView.reset();
@@ -357,9 +379,12 @@ void AnalysisSession::meshEdited(Dirty extra, std::shared_ptr<const mesh::Logica
 
 void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
 {
+    if (m_nativeSolver != "ordinary")
+        throw std::logic_error("select ordinary before replacing or disabling the native mesh");
     // Initial installation stays lazy. Check replacements before discarding
     // the active mesh, accepted revision or postprocessing geometry.
-    auto validated = m_instanced || m_mesh ? validatePlacement(instanced) : nullptr;
+    auto validated = m_instanced || m_mesh || !instanced.displacements.empty()
+                         ? validatePlacement(instanced) : nullptr;
     if (!validated) {
         m_diagnostics.placement = AnalysisDiagnostics::Placement::None;
         m_diagnostics.validationSeconds = 0.;
@@ -373,6 +398,8 @@ void AnalysisSession::clearInstancedMesh()
 {
     if (!m_instanced)
         return;
+    if (m_nativeSolver != "ordinary")
+        throw std::logic_error("select ordinary before replacing or disabling the native mesh");
     m_instanced.reset();
     ++m_installation;
     meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames);
@@ -402,6 +429,27 @@ AnalysisSession::AssemblyGroup AnalysisSession::assemblyGroup(
     return group;
 }
 
+void AnalysisSession::setGroupPose(const AssemblyGroup &group, const GroupPose &pose)
+{
+    if (!std::isfinite(pose.centerXMetres) || !std::isfinite(pose.centerYMetres) ||
+        !std::isfinite(pose.rotationDegrees) || !std::isfinite(pose.translationXMetres) ||
+        !std::isfinite(pose.translationYMetres)) {
+        m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+        m_diagnostics.validationSeconds = 0.;
+        throw std::invalid_argument("group pose requires a finite centre, rotation and translation");
+    }
+
+    // Reduce before computing the pivot offset. Whole turns must restore
+    // the capture without a residual translation or a spurious frame edit.
+    double angle = std::remainder(pose.rotationDegrees, 360.);
+    if (angle == -180.)
+        angle = 180.;
+    auto motion = mesh::RigidTransform2D::rotationAbout(pose.centerXMetres, pose.centerYMetres, angle);
+    motion.translationXMetres += pose.translationXMetres;
+    motion.translationYMetres += pose.translationYMetres;
+    setGroupTransform(group, motion);
+}
+
 void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose)
 {
     m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
@@ -429,9 +477,18 @@ void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::
         }
         const auto &reference = entry.second;
         auto placed = reference;
-        placed.rotationDegrees += pose.rotationDegrees;
-        pose.applyPoint(reference.translationXMetres, reference.translationYMetres,
-                        placed.translationXMetres, placed.translationYMetres);
+        if (pose.rotationDegrees != 0.) {
+            placed.rotationDegrees += pose.rotationDegrees;
+            pose.applyPoint(reference.translationXMetres, reference.translationYMetres,
+                            placed.translationXMetres, placed.translationYMetres);
+        } else {
+            // Preserve untouched placement bits (including signed zeros)
+            // for orientation reuse and exact restoration of the capture.
+            if (pose.translationXMetres != 0.)
+                placed.translationXMetres += pose.translationXMetres;
+            if (pose.translationYMetres != 0.)
+                placed.translationYMetres += pose.translationYMetres;
+        }
         if (!placed.isFinite())
             throw std::invalid_argument("non-finite group placement");
         if (!samePlacement(member.transform, placed))
@@ -441,6 +498,31 @@ void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::
         m_diagnostics.placement = AnalysisDiagnostics::Placement::Unchanged;
     m_pendingTransforms.swap(edits);
     commitTransforms();
+}
+
+void AnalysisSession::setDisplacements(mesh::Displacements fields)
+{
+    using Placement = AnalysisDiagnostics::Placement;
+    m_diagnostics.placement = Placement::Rejected;
+    m_diagnostics.validationSeconds = 0.;
+    if (!m_instanced || !m_pendingTransforms.empty())
+        throw std::logic_error("displacement requires a committed instanced mesh");
+    if (fields == m_instanced->displacements) {
+        m_diagnostics.placement = Placement::Unchanged;
+        return;
+    }
+
+    // Only the sparse parameter set changes. Keep the previous snapshot,
+    // solver and trial live until the entire candidate passes validation.
+    m_instanced->displacements.swap(fields);
+    std::shared_ptr<const mesh::LogicalMeshView> view;
+    try {
+        view = validatePlacement(*m_instanced);
+    } catch (...) {
+        m_instanced->displacements.swap(fields);
+        throw;
+    }
+    meshEdited(Dirty::None, std::move(view));
 }
 
 void AnalysisSession::setInstanceTransform(std::size_t instance,
@@ -519,8 +601,127 @@ void AnalysisSession::addInstanceRegionOverride(
     invalidate(Dirty::MaterialFrames | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
 }
 
+static bool isNewtonMethod(const std::string &name)
+{
+    return name == "newton" || name == "hybrid" || name == "lagged";
+}
+
+static std::shared_ptr<mesh::ElementPartition> nativePartitionPlan(
+    const mesh::LogicalMeshView &view, std::size_t rotor, const std::vector<bool> &airLabels,
+    bool global)
+{
+    using Plan = mesh::ElementPartition;
+    if (airLabels.empty()) {
+        std::vector<std::size_t> owners(view.instanceCount());
+        std::iota(owners.begin(), owners.end(), 0);
+        return std::make_shared<Plan>(Plan::byInstance(view, owners));
+    }
+
+    // Split only rotor air. Keep stator air with its original owner.
+    // Store contiguous runs rather than an element map.
+    bool foundAir = false;
+    std::vector<Plan::Range> ranges;
+    for (std::size_t e = 0; e < view.elementCount(); ++e) {
+        const auto p = view.elementProvenance(e);
+        auto owner = p.instanceIndex;
+        if (p.templateIndex == rotor && airLabels.at(view.elementRegionAttribute(e) - 1)) {
+            foundAir = true;
+            owner = global ? Plan::Global : view.instanceCount() + owner;
+        }
+        if (ranges.empty() || owner != ranges.back().owner)
+            ranges.push_back({e, e + 1, owner});
+        else
+            ++ranges.back().end;
+    }
+    if (!foundAir)
+        throw std::invalid_argument("no rotor elements use the requested air material");
+    return std::make_shared<Plan>(view, std::move(ranges));
+}
+
+void AnalysisSession::setNativeSolver(const std::string &name, const std::string &partition,
+                                      const std::string &rotorAirMaterial)
+{
+    using Method = NativeMethod;
+    using Plan = mesh::ElementPartition;
+    static const std::map<std::string, Method> methods{
+        {"ordinary", Method::Ordinary}, {"linear", Method::Linear},
+        {"explicit", Method::Explicit}, {"implicit", Method::Implicit},
+        {"newton", Method::Newton}, {"hybrid", Method::Hybrid}, {"lagged", Method::Lagged}};
+    const auto it = methods.find(name);
+    if (it == methods.end())
+        throw std::invalid_argument("unknown native solver: " + name);
+    const auto method = it->second;
+    const bool split = partition != "tiles";
+    const bool global = partition == "global";
+    const bool full = method == Method::Ordinary || method == Method::Linear;
+    if ((split && partition != "panels" && !global) || (split && full) ||
+        (method == Method::Hybrid && partition == "panels") || (method == Method::Lagged && global))
+        throw std::invalid_argument("unsupported native solver and partition combination");
+    const bool namedAir = !rotorAirMaterial.empty();
+    if (split != namedAir)
+        throw std::invalid_argument("specify a rotor air material only for panels or global");
+    if (!m_nativeInstanced || !m_instanced)
+        throw std::logic_error("install a mesh and enable native instancing first");
+    std::shared_ptr<Plan> plan;
+    if (method != Method::Ordinary) {
+        if (m_parameters.frequency != 0. || m_model.problem().problemType != PLANAR ||
+            !m_model.problem().previousSolutionFile.empty())
+            throw std::invalid_argument("native methods require planar magnetostatics without a previous solution");
+        if (split && m_instanced->airGapCouplings.size() != 1)
+            throw std::invalid_argument("air partitions require one circular coupling");
+        const auto rotor = split ? m_instanced->airGapCouplings.front().innerTemplate : 0;
+        const auto air = split ? m_model.material(rotorAirMaterial).value : 0;
+        const bool newton = isNewtonMethod(name);
+        if (newton && m_parameters.initialState)
+            throw std::invalid_argument("Newton methods cannot import an accepted state");
+        bool nonlinear = false;
+        // Inspect each template once. Instance overrides change drives,
+        // never the material index. Region attributes are one-based.
+        std::vector<bool> airLabels;
+        for (std::size_t t = 0; t < m_instanced->templates.size(); ++t) {
+            std::vector<CMBlockLabel> labels;
+            std::vector<std::size_t> sources;
+            templateLabelsFor(t, labels, sources);
+            for (const auto &label : labels) {
+                const auto &mat = *m_model.problem().blockproplist.at(label.BlockType);
+                const auto &magnetic = dynamic_cast<const CMMaterialProp &>(mat);
+                if (magnetic.BHpoints) {
+                    nonlinear = true;
+                    if (!newton || magnetic.LamType != 0 || magnetic.LamFill != 1. ||
+                        magnetic.mu_x != magnetic.mu_y)
+                        throw std::invalid_argument("nonlinear steel requires an isotropic Newton method");
+                }
+                if (split && t == rotor) {
+                    const bool selected = static_cast<std::size_t>(label.BlockType) == air;
+                    if (selected && (magnetic.BHpoints || magnetic.mu_x != 1. || magnetic.mu_y != 1. ||
+                                     magnetic.H_c != 0. || magnetic.J != 0. || label.InCircuit >= 0))
+                        throw std::invalid_argument("rotor air must be linear, nonmagnetic and unwound");
+                    airLabels.push_back(selected);
+                }
+            }
+        }
+        if (newton && !nonlinear)
+            throw std::invalid_argument("Newton methods require a B-H material");
+        if (split && airLabels.empty())
+            throw std::invalid_argument("air partitions require rotor labels");
+        if (!full) {
+            prepareMesh();
+            plan = nativePartitionPlan(*logicalView(), rotor, airLabels, global);
+        }
+    }
+    // Publish only after complete validation. Installation clears old
+    // factors and seeds, without changing ordering or the default backend.
+    m_backend->configureNativeMethod(method, std::move(plan));
+    m_nativeSolver = name;
+    m_nativePartition = partition;
+    ++m_parameterRevision;
+    invalidate(Dirty::Operator);
+}
+
 void AnalysisSession::setNativeInstanced(bool enabled)
 {
+    if (!enabled && m_nativeSolver != "ordinary")
+        throw std::logic_error("select ordinary before replacing or disabling the native mesh");
     if (m_nativeInstanced == enabled)
         return;
     ++m_parameterRevision;
@@ -683,7 +884,8 @@ std::shared_ptr<const mesh::SolverMesh> AnalysisSession::ensureInstancedMesh()
                 m_meshDiagnostics.push_back(
                     {mesh::MeshDiagnosticSeverity::Error, diagnostic.message, "InstancedMesh",
                      static_cast<int>(diagnostic.category)});
-            throw std::runtime_error("instanced mesh materialisation failed");
+            throw std::runtime_error("instanced mesh materialisation failed: " +
+                                     result.diagnostics.front().message);
         }
         m_canonicalMesh =
             std::make_shared<const mesh::SolverMesh>(std::move(result.mesh));
@@ -752,16 +954,21 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
     if (!m_instanced)
         return;
 
-    for (const auto &instance : m_instanced->instances) {
+    for (std::size_t i = 0; i < m_instanced->instances.size(); ++i) {
+        const auto &instance = m_instanced->instances[i];
         std::vector<CMBlockLabel> templateLabels;
         std::vector<std::size_t> sourceIndices;
+        auto axes = instance.transform;
+        const auto field = m_instanced->displacements.find(i);
+        if (field != m_instanced->displacements.end())
+            axes.rotationDegrees += field->second.materialRotation(instance.transform);
         templateLabelsFor(instance.templateIndex, templateLabels, sourceIndices);
         for (std::size_t j = 0; j < templateLabels.size(); ++j) {
             CMBlockLabel label = templateLabels[j];
             const auto &material = candidate.materials.at(label.BlockType);
             if (material.mu_x != material.mu_y || material.LamType == 1 || material.LamType == 2) {
                 const auto &problem = m_model.problem();
-                const auto angle = instance.transform.rotationDegrees;
+                const auto angle = axes.rotationDegrees;
                 if (!material.BHpoints && material.LamType <= 2 && m_parameters.frequency == 0. &&
                     problem.problemType == PLANAR && problem.previousSolutionFile.empty()) {
                     label.tensor = rotatePermeability(material, angle);
@@ -772,17 +979,29 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
                         "instanced tensor rotation requires linear planar magnetostatics");
                 }
             }
-            // A rigid transform rotates directional quantities; a positional
-            // MagDirFctn already accounts for the transform.
             if (label.MagDirFctn.empty())
-                label.MagDir = instance.transform.magneticAngle(label.MagDir);
+                label.MagDir = axes.magneticAngle(label.MagDir);
+            // Expression axes stay parallel to world axes. An explicit
+            // template point travels with the magnet, including its offset.
+            if (label.magnetisationOriginMetres) {
+                const auto origin = *label.magnetisationOriginMetres;
+                double x, y;
+                mesh::placedPoint(instance.transform, m_instanced->displacements, i,
+                                  origin.re, origin.im, x, y);
+                if (!std::isfinite(x) || !std::isfinite(y) || label.MagDirFctn.empty() ||
+                    m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
+                    throw std::invalid_argument("moving magnet origin requires a finite planar static expression");
+                label.magnetisationOriginMetres = CComplex(x, y);
+            }
             // Move the label with its instance so region selection by
             // coordinates matches the materialised mesh.
             double labelX = 0.0;
             double labelY = 0.0;
-            instance.transform.applyPoint(label.x, label.y, labelX, labelY);
-            label.x = labelX;
-            label.y = labelY;
+            const double unit = LengthConvMeters[m_model.problem().LengthUnits];
+            mesh::placedPoint(instance.transform, m_instanced->displacements, i,
+                              label.x * unit, label.y * unit, labelX, labelY);
+            label.x = labelX / unit;
+            label.y = labelY / unit;
             for (const auto &override : instance.regionOverrides) {
                 if (override.sourceBlockLabel != sourceIndices[j])
                     continue;
@@ -865,6 +1084,81 @@ void AnalysisSession::setCircuitCoupled(CircuitId id)
     invalidate(Dirty::RightHandSide | Dirty::Operator);
 }
 
+AnalysisSession::RotorMotion AnalysisSession::RotorMotion::fromFields(
+    const std::map<std::string, double> &values)
+{
+    if (!values.count("rotorRadius") || !values.count("fixedRadius"))
+        throw std::invalid_argument("motion requires rotorRadius and fixedRadius in metres");
+    RotorMotion result{};
+    for (const auto &entry : values) {
+        const auto &key = entry.first;
+        const double v = entry.second;
+        if (!std::isfinite(v))
+            throw std::invalid_argument("nonfinite motion field: " + key);
+        if (key == "rotorRadius") result.rotorRadius = v;
+        else if (key == "fixedRadius") result.fixedRadius = v;
+        else if (key == "staticX") result.staticX = v;
+        else if (key == "staticY") result.staticY = v;
+        else if (key == "dynamicX") result.dynamicX = v;
+        else if (key == "dynamicY") result.dynamicY = v;
+        else if (key == "radialAmplitude") result.radialAmplitude = v;
+        else if (key == "phaseDegrees") result.phaseDegrees = v;
+        else if (key == "order") {
+            if (v < 2. || v > std::numeric_limits<unsigned>::max() || std::floor(v) != v)
+                throw std::invalid_argument("motion order must be an integer >= 2");
+            result.order = static_cast<unsigned>(v);
+        } else throw std::invalid_argument("unknown motion field: " + key);
+    }
+    return result;
+}
+
+void AnalysisSession::setEccentricPosition(AirGapId id, const RotorMotion &motion,
+                                            double mechanicalDegrees)
+{
+    requireAirGap(id);
+    if (!m_instanced || m_instanced->airGapCouplings.size() != 1 ||
+        m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
+        throw std::logic_error("eccentric motion requires one planar static circular coupling");
+    const auto &gap = m_instanced->airGapCouplings.front();
+    if (!m_instanced->periodicClosures.empty() || std::abs(gap.totalArcLengthDegrees - 360.) > 1.e-8 ||
+        gap.periodicity != mesh::SolverMesh::Periodicity::Periodic)
+        throw std::invalid_argument("eccentric motion requires a full periodic ring");
+    if (!(motion.rotorRadius > 0. && motion.rotorRadius < motion.fixedRadius &&
+          motion.fixedRadius <= gap.innerRadiusMetres))
+        throw std::invalid_argument("collar radii must increase up to the inner air-gap radius");
+    if (m_model.problem().lineproplist.at(id.value)->BdryName != gap.boundaryName ||
+        !std::isfinite(mechanicalDegrees))
+        throw std::invalid_argument("incorrect eccentric boundary or angle");
+    double angle = std::remainder(mechanicalDegrees, 360.);
+    if (angle == -180.) angle = 180.;
+    const double a = angle * (std::acos(-1.)/180.);
+    // The AGE turns the rotor frame. Pull the stator-fixed offset back
+    // into that frame, leaving the rotor-fixed contribution untouched.
+    const double x = motion.dynamicX + std::cos(a)*motion.staticX + std::sin(a)*motion.staticY;
+    const double y = motion.dynamicY - std::sin(a)*motion.staticX + std::cos(a)*motion.staticY;
+    mesh::Displacement2D field;
+    field.originX = gap.centerXMetres;
+    field.originY = gap.centerYMetres;
+    field.collar = mesh::Displacement2D::Collar{motion.rotorRadius, motion.fixedRadius, x, y};
+    if (motion.order < 2 || !std::isfinite(motion.phaseDegrees))
+        throw std::invalid_argument("rotor shape needs a finite phase and order >= 2");
+    if (motion.radialAmplitude != 0.)
+        field.harmonic = mesh::Displacement2D::Harmonic{
+            motion.order, 1, motion.rotorRadius, motion.phaseDegrees, motion.radialAmplitude, 0.};
+    mesh::Displacements fields;
+    for (std::size_t i = 0; i < m_instanced->instances.size(); ++i)
+        if (m_instanced->instances[i].templateIndex == gap.innerTemplate)
+            fields.emplace(i, field);
+    if (fields.empty())
+        throw std::invalid_argument("missing rotor occurrences");
+    // All potentially rejecting work precedes the angle update. A pure
+    // dynamic orbit has identical drawn geometry and keeps eligible seeds.
+    const auto &previous = m_parameters.airGapPositions.at(id);
+    setDisplacements(std::move(fields));
+    if (previous.innerAngle != angle || previous.outerAngle != 0.)
+        setAirGapAngle(id, angle, 0.);
+}
+
 void AnalysisSession::setAirGapAngle(AirGapId id, double inner, double outer)
 {
     requireAirGap(id);
@@ -904,6 +1198,8 @@ void AnalysisSession::setNativeWarmStart(bool enabled)
 
 void AnalysisSession::setInitialState(std::shared_ptr<const AcceptedState> state)
 {
+    if (state && isNewtonMethod(m_nativeSolver))
+        throw std::invalid_argument("Newton methods cannot import an accepted state");
     if (state && state->modelRevision != m_modelRevision)
         throw std::invalid_argument("initial solution belongs to another model revision");
     m_parameters.initialState = std::move(state);
@@ -1024,7 +1320,10 @@ void AnalysisSession::prepareIdentities(PreparedAnalysis &candidate,
     auto &state = candidate.identities;
     const bool moved = state.geometry != keys.geometry;
     const bool interfaceChanged = state.interfaceData != keys.interfaceData;
-    if (state.orientation != keys.orientation || has(edits, Dirty::PreparedMaterials | Dirty::MaterialFrames))
+    const bool movedOrigin = moved && std::any_of(candidate.labels.begin(), candidate.labels.end(),
+        [](const CMBlockLabel &label) { return label.magnetisationOriginMetres.has_value(); });
+    if (movedOrigin || state.orientation != keys.orientation ||
+        has(edits, Dirty::PreparedMaterials | Dirty::MaterialFrames))
         ++state.frames;
     if (interfaceChanged || has(edits, Dirty::AirGapCoupling))
         ++state.coupling;
@@ -1171,6 +1470,8 @@ std::shared_ptr<const AcceptedState> AnalysisSession::acceptSolution(const Trial
         solution.modelRevision != m_modelRevision || solution.parameterRevision != m_parameterRevision ||
         solution.id == 0)
         throw std::invalid_argument("trial solution is stale or does not belong to this session");
+    if (isNewtonMethod(m_nativeSolver))
+        throw std::invalid_argument("Newton methods use native warm starts instead of accepted states");
     auto accepted = std::make_shared<AcceptedState>(AcceptedState{solution.modelRevision,
                                                                   solution.parameterRevision,
                                                                   solution.time,
