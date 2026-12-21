@@ -14,6 +14,8 @@ on:
           - asymmetric
           - age-relative
           - motion-cost
+          - fixed-motion-cost
+          - o2-motion-cost
           - independent
           - independent-as-authored
           - independent-refined
@@ -36,7 +38,7 @@ permissions:
 
 jobs:
   full-ring:
-    if: inputs.suite != 'motion-cost'
+    if: ${{ !endsWith(inputs.suite, 'motion-cost') }}
     name: Machine ${{ inputs.suite || github.ref_name }} (${{ matrix.solver }})
     runs-on: ubuntu-24.04
     container: buildpack-deps:trixie-scm
@@ -179,10 +181,10 @@ jobs:
           if-no-files-found: ignore
 
   motion-cost:
-    if: inputs.suite == 'motion-cost'
+    if: endsWith(inputs.suite, 'motion-cost')
     runs-on: ubuntu-24.04
     container: buildpack-deps:trixie-scm
-    timeout-minutes: 135
+    timeout-minutes: ${{ inputs.suite == 'motion-cost' && 135 || 240 }}
     defaults:
       run:
         shell: bash
@@ -205,8 +207,22 @@ jobs:
             mpicxx --version
             pkg-config --modversion PETSc
             lscpu
+            sha256sum mfemm/matlib.dat cfemm/femmcli/release/matlib.dat
           } | tee motion/environment.log
+      - name: Compare two workers with serial exact and ordinary controls
+        if: inputs.suite == 'o2-motion-cost'
+        run: |
+          bash docs/benchmarks/motion_cost.sh motion o2
+          python3 -B docs/benchmarks/fixed_motion.py o2 motion
+          cat motion/paired-motion-summary.csv
+      - name: Compare stator-fixed motion with both reusable GAMG orderings and packed PCG
+        if: inputs.suite == 'fixed-motion-cost'
+        run: |
+          bash docs/benchmarks/motion_cost.sh motion stator
+          python3 -B docs/benchmarks/fixed_motion.py report motion
+          cat motion/fixed-motion-summary.csv
       - name: Run six serial sweeps and compare recovered fields
+        if: inputs.suite == 'motion-cost'
         run: |
           bash docs/benchmarks/motion_cost.sh motion
           python3 -B docs/benchmarks/motion_cost.py motion motion
@@ -215,7 +231,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: motion-cost
+          name: ${{ inputs.suite }}
           path: motion/
           retention-days: 14
           if-no-files-found: ignore

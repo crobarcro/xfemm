@@ -751,8 +751,14 @@ bounded full-ring job. It compares exact packed tiles to ordinary
 packed PCG and PETSc GAMG at three distinct positions, then tests
 rejection and an unchanged warm repeat outside the cost comparison.
 The rotor-fixed displacement preserves drawn coordinates across
-positions. Retain the ordinary default. Measure stator-fixed offsets
-separately because they can invalidate the warm field.
+positions. Retain the ordinary default.
+
+The [stator-fixed sweep](benchmarks/fixed-motion.md) changes drawn
+coordinates over one pole pitch. The ordering and symbolic patterns
+survive while each move clears the warm field. The lower-strength
+bonded magnets keep the annealed steel inside its published DC range.
+Treat this as a separate numerical workload for the O2 decision.
+Physical qualification of the original nonlinear ring remains open.
 
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare

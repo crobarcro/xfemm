@@ -25,10 +25,10 @@ def schedule(divisor, sweep):
     return [(5.25, *drive) for drive in drives]
 
 
-def load_export(stem, count, n):
-    """Read one isolated process and its native double arrays (L9 and M7)."""
+def load_export(stem, count, n, *, moving=False, max_seconds=4200):
+    """Read one isolated process with shared or per-position coordinates."""
     elapsed, peak = stem.with_suffix(".time").read_text().split()
-    if not (0 < float(elapsed) <= 4200 and 0 < int(peak) < 5 * 1024**2):
+    if not (0 < float(elapsed) <= max_seconds and 0 < int(peak) < 5 * 1024**2):
         raise ValueError(f"{stem} exceeded resource limits")
     points = []
     for line in stem.with_suffix(".log").read_text().splitlines():
@@ -37,9 +37,10 @@ def load_export(stem, count, n):
         if line.startswith("qualification "):
             points.append(dict(word.split("=", 1) for word in line.split()[1:]))
     binary = stem.with_suffix(".bin")
-    if len(points) != count or binary.stat().st_size != 8 * (2 + len(points)) * n:
+    shape = (count, 3, n) if moving else (2 + count, n)
+    if len(points) != count or binary.stat().st_size != 8 * math.prod(shape):
         raise ValueError(f"{stem} incomplete run")
-    arrays = np.memmap(binary, dtype=np.float64, mode="r", shape=(2 + len(points), n))
+    arrays = np.memmap(binary, dtype=np.float64, mode="r", shape=shape)
     if not np.isfinite(arrays).all():
         raise ValueError(f"{stem} non-finite field or coordinate")
     return points, arrays, elapsed, peak

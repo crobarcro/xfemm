@@ -1,5 +1,7 @@
 # Instanced solver performance benchmark
 
+[Performance guide from meshing to nonlinear motion](benchmarks/performance-guide.md) compares the recorded techniques, timings and memory costs.
+
 `cfemm/fsolver/test/instanced_solver_benchmark.cpp` (target
 `instanced_solver_benchmark`) measures the cost of the three magnetostatic mesh
 paths on the checked-in RNFoundry radial-machine fixtures:
@@ -324,7 +326,10 @@ factor replacement and post-processing to the same drive sequence.
 [N4](benchmarks/nonlinear-motion.md) checks nonlinear motion and
 [N6](benchmarks/motion-cost.md) measures the rotor-fixed oval ring
 in separate processes including FPProc. Rejected motion and a warm
-repeat are separate diagnostic points. Use the
+repeat are separate diagnostic points. The [stator-fixed extension](benchmarks/fixed-motion.md)
+checks each moved coordinate set, keeps Newton evaluations inside the
+steel table and compares reusable GAMG in both orderings with packed
+controls. Its magnet and steel differ from N6. Use the
 [serial machine study](benchmarks/serial-machine.md), [PETSc convergence
 check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
 to choose controls. Time them again in the same build and on the same input

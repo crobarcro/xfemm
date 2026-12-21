@@ -113,15 +113,12 @@ Local work took 45.12 / 40.67 s, including 25.61 / 23.24 s in
 factorisation. Trace assembly took 1.50 / 1.20 s, trace solution
 28.50 / 26.57 s and recovery 0.43 / 0.38 s.
 
-**Before further solver development**, repeat this measurement on
-a longer application sweep within a validated B-H range. Include
-ordinary GAMG with interpolation reuse and H1/H2 where applicable.
-Profile the first warm assembly. Its cost could change the ranking.
-If local elimination still dominates, O2 could test parallel local
-work against serial exact tiles and the fastest ordinary control.
-Stop if the end-to-end advantage disappears or peak memory exceeds
-the workload budget. The measured recovery time provides little
-incentive to store a dense recovery operator.
+The [follow-up sweep](fixed-motion.md) measures nine stator-fixed
+positions with in-range steel, bonded magnets, H1/H2 and both
+reusable GAMG orderings. It reports assembly on the unchanged
+repeat separately and assesses O2 against the fastest ordinary
+prefix. Recovery here provides little incentive to store a dense
+recovery operator.
 
 ## Numerical checks and limits
 
