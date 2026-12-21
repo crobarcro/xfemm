@@ -1,5 +1,7 @@
 # Instanced solver performance benchmark
 
+[Performance guide from meshing to nonlinear motion](benchmarks/performance-guide.md) compares the recorded techniques, timings and memory costs.
+
 `cfemm/fsolver/test/instanced_solver_benchmark.cpp` (target
 `instanced_solver_benchmark`) measures the cost of the three magnetostatic mesh
 paths on the checked-in RNFoundry radial-machine fixtures:
@@ -302,10 +304,32 @@ including mixed materials, alternating signed turns and magnet directions.
 
 ## Extension benchmarks
 
-[I1 measurements](benchmarks/i1.md) and [L1 feasibility](benchmarks/l1.md)
-include commands, measured data, estimates and limitations. Continue with
-[L9, M7 and N6](instanced-mesh-task-breakdown.md#next-work).
-No distorted or condensed timings have been collected here. Use the
+[I1 measurements](benchmarks/i1.md), [L1 feasibility](benchmarks/l1.md)
+and [L9 linear qualification](benchmarks/native-qualification.md)
+include commands, measured data, estimates and limitations. The
+[M1 sector experiment](benchmarks/native-newton.md) checks every nonlinear
+update and the final field. The [M2 winding reversal](benchmarks/native-tooth.md)
+compares individual steel triangles under local saturation.
+[M3](benchmarks/native-symbolic.md) repeats the reversal with and without
+symbolic reuse, then changes the partition in the same session.
+[M4](benchmarks/native-hybrid.md) compares ordinary, fully condensed
+and hybrid Newton solutions under light, saturated and asymmetric
+excitation. [M5](benchmarks/native-warm.md) repeats those checks with
+full-field seeds, an AGE change and a forced cold retry.
+[M6](benchmarks/native-lagged.md) repeats the M5 drives with full-space
+PCG preconditioned by frozen block factors. These diagnostics
+include additional full solves, which preclude timing comparisons with L9.
+[M7](benchmarks/native-newton-qualification.md) separates validation
+from timed nonlinear runs and compares every path with cold and warm
+packed PCG and both GAMG orderings. Charge setup, failed linear trials,
+factor replacement and post-processing to the same drive sequence.
+[N4](benchmarks/nonlinear-motion.md) checks nonlinear motion and
+[N6](benchmarks/motion-cost.md) measures the rotor-fixed oval ring
+in separate processes including FPProc. Rejected motion and a warm
+repeat are separate diagnostic points. The [stator-fixed extension](benchmarks/fixed-motion.md)
+checks each moved coordinate set, keeps Newton evaluations inside the
+steel table and compares reusable GAMG in both orderings with packed
+controls. Its magnet and steel differ from N6. Use the
 [serial machine study](benchmarks/serial-machine.md), [PETSc convergence
 check](benchmarks/petsc-322-ring.md) and [packed PCG comparison](benchmarks/packed-pcg.md)
 to choose controls. Time them again in the same build and on the same input
@@ -362,6 +386,15 @@ separately. Compare estimates with measured peaks once a prototype exists.
 A small retained dimension alone cannot predict time or memory. If dense
 storage exceeds the case budget, use a small explicit reference and evaluate
 implicit application or a different partition for the full ring.
+
+### Linear rotor sweep
+
+The [offline sweep](benchmarks/linear-sweep.md) compares cumulative times
+with full sparse refactorisation on 17 matched AGE systems. Use its field
+and residual checks during L2–L6. [L9](benchmarks/native-qualification.md)
+measures the native workflows including assembly, recovery, verification,
+FPProc and isolated peak RSS. It compares both ordinary controls, warm
+starts and fresh elimination against cached explicit and implicit solves.
 
 ### Qualification runs
 

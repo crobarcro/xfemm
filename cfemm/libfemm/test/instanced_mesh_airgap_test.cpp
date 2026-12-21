@@ -1,4 +1,5 @@
 #include "mesh/InstancedMesh.h"
+#include "mesh/InstancedMeshDetail.h"
 #include "mesh/SolverMeshValidator.h"
 
 #include <algorithm>
@@ -132,6 +133,33 @@ bool testIndependentCountsAndAirGap()
             REQUIRE(inner.node != outer.node);
 
     REQUIRE(validateSolverMesh(result.mesh).valid());
+
+    REQUIRE(detail::validCircularStencil(gap));
+    auto bad = gap;
+    bad.quadraturePoints.back().nodes[0] = gap.outerRing[0].node;
+    REQUIRE(!detail::validCircularStencil(bad));
+    bad = gap;
+    bad.quadraturePoints[3].weights[2] = -1.;
+    REQUIRE(!detail::validCircularStencil(bad));
+    auto translated = instanced;
+    for (auto &i : translated.instances)
+        i.transform.translationYMetres = .01;
+    REQUIRE(!translated.materialize().succeeded());
+    translated.airGapCouplings[0].centerYMetres = .01;
+    REQUIRE(translated.materialize().succeeded());
+    for (double radius : {0., .058, .071}) {
+        auto wrong = instanced;
+        wrong.airGapCouplings[0].innerRadiusMetres = radius;
+        REQUIRE(!wrong.materialize().succeeded());
+    }
+    auto uneven = instanced;
+    auto &node = uneven.templates[0].localMesh.nodes[3];
+    node.x = .06 * std::cos(.41);
+    node.y = .06 * std::sin(.41);
+    REQUIRE(!uneven.materialize().succeeded());
+    auto open = instanced;
+    open.instances[3].seamConnections.clear();
+    REQUIRE(!open.materialize().succeeded());
 
     // An invalid coupling is rejected before materialisation.
     InstancedMesh invalid = instanced;

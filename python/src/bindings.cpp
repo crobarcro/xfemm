@@ -25,16 +25,17 @@ namespace {
 
 class PythonSession {
 public:
-    PythonSession(const std::string &filename, const std::string &cache)
+    PythonSession(const std::string &filename, const std::string &cache, bool rotorFrame)
     {
         m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
         std::string extension = filename.size() >= 5 ? filename.substr(filename.size() - 5) : "";
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return std::tolower(c); });
         if (extension == ".json") {
-            m_session = femm::AnalysisSession::fromTiledModelFile(filename, m_solver, cache);
+            m_session = femm::AnalysisSession::fromTiledModelFile(filename, m_solver, cache, rotorFrame);
             return;
         }
+        if (rotorFrame) throw std::invalid_argument("rotor_frame requires a tiled JSON model");
         if (!cache.empty())
             throw std::invalid_argument("template_cache requires a tiled JSON model");
         std::unique_ptr<femm::FemmProblem> owned(
@@ -90,11 +91,37 @@ public:
         out["materializationCount"] = m_session->materializationCount();
         out["viewGenerationCount"] = m_session->viewGenerationCount();
         out["nativeOrderingBuildCount"] = m_solver->nativeOrderingBuildCount();
+        const auto state = m_session->diagnostics();
+        out["minimumClearanceMetres"] = state.quality.minimumClearanceMetres.value_or(NAN);
+        out["minimumAreaRatio"] = state.quality.minimumAreaRatio;
+        out["minimumAngleDegrees"] = state.quality.minimumAngleDegrees;
+        out["movementRejected"] = state.placement == femm::AnalysisDiagnostics::Placement::Rejected;
         out["postProcessorReady"] = static_cast<bool>(m_post);
         return out;
     }
 
-    void setNativeInstanced(bool enabled) { m_session->setNativeInstanced(enabled); }
+    void setNativeSolver(const std::string &method, const std::string &partition, const std::string &air)
+    {
+        m_session->setNativeSolver(method, partition, air);
+        reject();
+    }
+
+    void setTemplateOrdering(bool enabled) { m_solver->setTemplateOrdering(enabled); }
+
+    void setEccentricPosition(const std::string &name, double angle,
+                              const std::map<std::string, double> &values)
+    {
+        const auto motion = femm::AnalysisSession::RotorMotion::fromFields(values);
+        m_session->setEccentricPosition(m_session->model().airGap(name), motion, angle);
+        reject();
+    }
+
+    void setNativeInstanced(bool enabled)
+    {
+        const bool changed = enabled != m_session->nativeInstanced();
+        m_session->setNativeInstanced(enabled);
+        if (changed) reject();
+    }
     void setNativeWarmStart(bool enabled) { m_session->setNativeWarmStart(enabled); }
 
     void setCircuit(const std::string &name, const std::string &kind,
@@ -108,11 +135,13 @@ public:
         else if (kind == "coupled") m_session->setCircuitCoupled(id);
         else throw std::invalid_argument(
             "constraint must be current, voltage, open, or coupled");
+        reject();
     }
 
     void setAgePosition(const std::string &name, double inner, double outer)
     {
         m_session->setAirGapAngle(m_session->model().airGap(name), inner, outer);
+        reject();
     }
 
     void setFrequency(double value) { m_session->setFrequency(value); }
@@ -143,6 +172,18 @@ public:
         out["operatorAssemblyCount"] = m_solver->operatorAssemblyCount();
         out["rightHandSideAssemblyCount"] = m_solver->rightHandSideAssemblyCount();
         out["nativeInstanced"] = native;
+        out["nativeSolver"] = m_session->nativeSolver();
+        out["nativePartition"] = m_session->nativePartition();
+        const auto stats = m_solver->nativeStatistics();
+        out["coldRetry"] = stats.coldRetry;
+        out["assemblies"] = stats.assemblies;
+        out["iterations"] = stats.iterations;
+        out["retainedDofs"] = stats.retainedDofs;
+        out["factorBuilds"] = stats.factorBuilds;
+        out["factorHits"] = stats.factorHits;
+        out["symbolicHits"] = stats.symbolicHits;
+        out["laggedBuilds"] = stats.laggedBuilds;
+        out["residual"] = stats.residual;
         const auto &first = m_solver->nativeSolveReport().first;
         out["warmStartUsed"] = first.seedUsed &&
                                first.status == femm::NativeStaticSolveReport::Status::Converged;
@@ -301,13 +342,16 @@ PYBIND11_MODULE(_xfemm, module)
 {
     module.doc() = "Native xfemm analysis session";
     py::class_<PythonSession>(module, "NativeSession")
-        .def(py::init<const std::string &, const std::string &>(),
-             py::arg("filename"), py::arg("template_cache") = "")
+        .def(py::init<const std::string &, const std::string &, bool>(),
+             py::arg("filename"), py::arg("template_cache") = "", py::arg("rotor_frame") = false)
         .def("set_backend", &PythonSession::setBackend)
         .def("mesh", &PythonSession::mesh)
         .def("set_rotational_instances", &PythonSession::setRotationalInstances)
         .def("set_instance_override", &PythonSession::setInstanceOverride)
         .def("instanced_info", &PythonSession::instancedInfo)
+        .def("set_native_solver", &PythonSession::setNativeSolver)
+        .def("set_template_ordering", &PythonSession::setTemplateOrdering)
+        .def("set_eccentric_position", &PythonSession::setEccentricPosition)
         .def("set_native_instanced", &PythonSession::setNativeInstanced)
         .def("set_native_warm_start", &PythonSession::setNativeWarmStart)
         .def("set_circuit", &PythonSession::setCircuit)

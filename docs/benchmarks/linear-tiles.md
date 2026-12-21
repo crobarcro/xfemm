@@ -143,17 +143,16 @@ for PETSc. Neither number is incremental factor storage.
 
 ## Decision
 
-Keep individual tiles as a control. Test stator triples first for a
-multi-angle sweep with linear materials, where each new position changes
-only the AGE. Measure cumulative cost including setup and compare with
-full sparse reuse, native packed and GAMG at matched accuracy. No measured
-break-even follows from one change. A load-only workload already has an
-effective control in the full sparse factor. Wider interfaces, Newton
-updates and moving air could erase the advantage of cheaper interface
+The [17-position follow-up](linear-sweep.md) measures when individual tiles
+and stator triples repay their setup costs against full sparse refactorisation.
+It uses both packed PCG and GAMG as native field references. A load-only
+workload already has an effective control in the full sparse factor.
+Wider interfaces, Newton updates and moving air could erase the advantage of cheaper interface
 updates.
 
 This experiment starts after ordinary constrained assembly. It cannot
 establish correctness of local element scatter, predicted cache eligibility
 before assembly or recovered circuit and stress outputs through FPProc.
-Keep I4, I6, I7 and L2–L9 open. The unchanged nonlinear controls and the
+[Native L2–L3 checks](native-blocks.md) now cover classification and local
+scatter. L4–L9 remain open. The unchanged nonlinear controls and the
 independent physical reference remain necessary for eventual qualification.

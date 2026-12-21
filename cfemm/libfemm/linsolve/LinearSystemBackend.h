@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace femm {
 
@@ -117,6 +118,12 @@ public:
      *  the legacy complex backend needs to bound certain transformations.
      *  Returns false if the allocation failed. */
     virtual bool create(int dimension, int bandwidth, int node_count = -1) = 0;
+    // Counts include both triangles. A zero bandwidth tells the legacy
+    // constraint routines to search all columns, including distant seams.
+    virtual bool createWithRowSizes(const std::vector<int> &sizes)
+    {
+        return create(static_cast<int>(sizes.size()), 0);
+    }
     virtual int dimension() const = 0;
 
     /** Reset the matrix values and the right-hand side to zero, keeping the

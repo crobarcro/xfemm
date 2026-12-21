@@ -61,7 +61,8 @@ femm::tiled::Tile annularTile(const std::string &name, double innerRadius,
     const int innerArcBoundary = airGapOnOuter ? 1 : 2;
     tile.geometry.arcs = {
         {1, 3, sectorDegrees, 2.0, outerArcBoundary, false, 0},
-        {2, 0, sectorDegrees, 2.0, innerArcBoundary, false, 0},
+        // Both arcs are counterclockwise about the same centre.
+        {0, 2, sectorDegrees, 2.0, innerArcBoundary, false, 0},
     };
     tile.geometry.labels = {{"coil", 0.5 * (innerRadius + outerRadius),
                              0.5 * (innerRadius + outerRadius) * 0.1, 0, 0, 1, 0.0, "",
@@ -540,6 +541,21 @@ int main(int argc, char **argv)
     }
     if (const int status = runPipelineChecks(meshed.instanced))
         return status;
+
+    {
+        auto signedModel = makeTwoTileModel();
+        signedModel.boundaryProps[0]->BdryFormat = 5;
+        signedModel.boundaryProps[2]->BdryFormat = 7;
+        for (auto &tile : signedModel.tiles)
+            tile.repeat.closure = femm::tiled::Closure::Antiperiodic;
+        auto signedMesh = fmesher::meshTiledModel(signedModel, backend);
+        if (!signedMesh.ok || signedMesh.instanced.airGapCouplings.size() != 1 ||
+            signedMesh.instanced.airGapCouplings.front().periodicity !=
+                SolverMesh::Periodicity::Antiperiodic)
+            return fail("tiled AGE lost the antiperiodic boundary sign");
+        if (const int status = runPipelineChecks(signedMesh.instanced))
+            return status;
+    }
 
     // The session accepts the multi-tile instanced mesh, materialises it, and
     // reuses topology across AGE positions.
