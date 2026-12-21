@@ -51,12 +51,46 @@ It fails if peak resident memory reaches 5 GiB. GNU time measures the largest
 process RSS, not aggregate runner memory. The test log and resource file
 are retained for 14 days, including on failure.
 
+## L6 linear recovery controls
+
+The same extended build also registers `native_recovery_independent`,
+`native_recovery_electrical` and `native_recovery_balanced`. Run them
+individually under the limits above. They select packed legacy PCG and
+use constant relative permeability 1777 for 1117 Steel on every path.
+The native solution comes from one retained solve followed by private
+back substitution. The materialised solve and the independent drawing
+use their ordinary full equations.
+
+These runs reuse the positions, current patterns, winding definitions,
+mesh controls and physical comparison limits above. Only the nonlinear
+steel response assertions are inapplicable. The independent test still
+checks the local change in B, the AGE force response and the unchanged
+witness slot excitation. Keep all three original nonlinear jobs as
+separate controls. See [L6 results](benchmarks/native-recovery.md).
+
 ## Eccentric machine checks
 
-**Proposed extension for [J7, K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).**
-The existing jobs above qualify concentric machines. Keep their fixtures
-and tolerances unchanged. Add separate cases for [displaced geometry](instanced-mesh-distortion.md)
-and [recovered subdomain fields](instanced-mesh-condensation.md).
+**[J7 stationary comparison](benchmarks/static-offset.md) implemented.**
+The extended `native_machine_static_offset` test checks a linear
+balanced drive on the whole ring. It compares three phase currents,
+linkages, signed winding integrals, fields, energies, force components
+and torque without sliding elements. It reuses the independent G5.8
+fixture and the applicable limits. The existing jobs above qualify
+concentric machines.
+
+**[K1–K4 and K6 rotating controls](benchmarks/eccentric-machine.md).**
+Run `eccentric_machine` for the compact sweep and rotor-fixed modes.
+With extended tests enabled, `eccentric_machine_loads` checks drives,
+stress and coenergy derivatives on two independently generated meshes.
+`native_machine_eccentric_ring` checks a balanced 12-pole machine against
+the G5.8 drawing with the rotor moved and the gap filled before meshing.
+These are ordinary full-field solves. For recovered fields see the
+[N3 linear full-ring redraw](benchmarks/linear-motion.md) and
+[N4 nonlinear compact redraw](benchmarks/nonlinear-motion.md).
+[N6](benchmarks/motion-cost.md) compares all three circuits, both
+forces, signed torque and nodal fields against both warm controls
+on identical triangles. The nonlinear 12-pole steel extrapolates
+beyond its table, so its timings establish no extra physical range.
 
 | Check | Reference | Compare |
 | --- | --- | --- |

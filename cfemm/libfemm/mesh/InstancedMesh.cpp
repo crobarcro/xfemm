@@ -1,5 +1,6 @@
 #include "InstancedMesh.h"
 #include "InstancedMeshDetail.h"
+#include "LogicalMeshView.h"
 
 #include <algorithm>
 #include <cmath>
@@ -290,14 +291,16 @@ bool buildWeldPlan(const InstancedMesh &instanced, WeldPlan &plan,
                 const auto &a = firstMesh.nodes[first.orderedNodes[k]];
                 const auto &b = secondMesh.nodes[second.orderedNodes[j]];
                 double ax, ay, bx, by;
-                transform.applyPoint(a.x, a.y, ax, ay);
-                secondTransform.applyPoint(b.x, b.y, bx, by);
-                if (std::abs(ax - bx) > InstancedMeshWeldToleranceMetres ||
+                placedPoint(transform, instanced.displacements, i, a.x, a.y, ax, ay);
+                placedPoint(secondTransform, instanced.displacements, connection.otherInstance, b.x, b.y, bx, by);
+                if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(bx) || !std::isfinite(by) ||
+                    std::abs(ax - bx) > InstancedMeshWeldToleranceMetres ||
                     std::abs(ay - by) > InstancedMeshWeldToleranceMetres) {
                     addDiagnostic(diagnostics,
                                   MaterializationDiagnosticCategory::SeamCoordinateMismatch,
                                   i, connection.seam, k,
-                                  "declared weld nodes do not coincide");
+                                  "declared weld nodes do not coincide at instance " + std::to_string(i) +
+                                  " seam " + std::to_string(connection.seam) + " point " + std::to_string(k));
                 }
             }
         }
@@ -325,6 +328,30 @@ bool buildWeldPlan(const InstancedMesh &instanced, WeldPlan &plan,
             }
             resolved = marker;
         }
+    }
+    return true;
+}
+
+bool validCircularStencil(const SolverMesh::AirGap &gap)
+{
+    const auto n = gap.totalArcElements;
+    if (!n || gap.innerRing.size() != n || gap.outerRing.size() != n ||
+        gap.quadraturePoints.size() != n + 1 || gap.nodeIndices.size() != 2*n)
+        return false;
+    std::set<MeshIndex> unique;
+    for (std::size_t i = 0; i < n; ++i) {
+        for (const auto j : {i, i+n})
+            if (!unique.insert(gap.nodeIndices[j]).second)
+                return false;
+        if (gap.innerRing[i].node != gap.nodeIndices[i] ||
+            gap.outerRing[i].node != gap.nodeIndices[i+n])
+            return false;
+    }
+    for (std::size_t i = 0; i <= n; ++i) {
+        const auto &q = gap.quadraturePoints[i];
+        for (std::size_t k = 0; k < 4; ++k)
+            if (q.nodes[k] != gap.nodeIndices[(k/2)*n + (i+n-1+k%2)%n] || q.weights[k] != 1.)
+                return false;
     }
     return true;
 }
@@ -485,23 +512,49 @@ bool remapTopology(const InstancedMesh &instanced,
         gap.innerShift = coupling.innerShift;
         gap.outerShift = coupling.outerShift;
 
-        if (!(gap.totalArcLengthDegrees > 0.)) {
+        if (!(gap.totalArcLengthDegrees > 0. && gap.totalArcLengthDegrees <= 360. &&
+              gap.innerRadius > 0. && gap.outerRadius > gap.innerRadius &&
+              std::isfinite(gap.outerRadius) && std::isfinite(gap.centerX) &&
+              std::isfinite(gap.centerY) && std::isfinite(gap.innerAngleDegrees) &&
+              std::isfinite(gap.outerAngleDegrees))) {
             addDiagnostic(diagnostics,
                           MaterializationDiagnosticCategory::InvalidAirGapCoupling, c, 0, 0,
-                          "air-gap coupling has a non-positive angular span");
+                          "invalid circular air-gap span, angles, centre or radii");
             continue;
         }
 
+        std::string ringError = "sector air-gap ring lacks a matching periodic endpoint pair";
         const auto collectRing = [&](std::size_t templateIndex, std::size_t seamIndex,
                                      double radius, std::vector<SolverMesh::AirGapRingPoint> &ring) {
+            std::vector<std::pair<MeshIndex, MeshIndex>> edges;
             const auto &seam = templates[templateIndex].seams[seamIndex];
             for (std::size_t i = 0; i < instances.size(); ++i) {
                 if (instances[i].templateIndex != templateIndex)
                     continue;
+                for (std::size_t k = 1; k < seam.orderedNodes.size(); ++k)
+                    edges.emplace_back(nodeFor(i, seam.orderedNodes[k-1]), nodeFor(i, seam.orderedNodes[k]));
                 for (MeshIndex local : seam.orderedNodes) {
                     const MeshIndex global = nodeFor(i, local);
                     double x = 0.0, y = 0.0;
                     coordinates(global, x, y);
+                    if (!instanced.displacements.empty()) {
+                        const auto &p = templates[templateIndex].localMesh.nodes[local];
+                        const auto &t = instances[i].transform;
+                        double a, b, u, v;
+                        t.applyPoint(p.x, p.y, a, b);
+                        placedPoint(t, instanced.displacements, i, p.x, p.y, u, v);
+                        if (a != u || b != v) {
+                            ringError = "displacement moves a circular AGE node";
+                            return false;
+                        }
+                    }
+                    const auto r = std::hypot(x - gap.centerX, y - gap.centerY);
+                    if (!(std::abs(r - radius) <= InstancedMeshWeldToleranceMetres)) {
+                        ringError = "off-circle air-gap node " + std::to_string(global) +
+                                    " at radius " + std::to_string(r) + " m, expected " +
+                                    std::to_string(radius) + " m";
+                        return false;
+                    }
                     double angle = std::atan2(y - coupling.centerYMetres,
                                               x - coupling.centerXMetres) *
                                    180.0 / Pi;
@@ -515,6 +568,7 @@ bool remapTopology(const InstancedMesh &instanced,
             for (const auto &point : ring)
                 angles.emplace(point.node, point.elementPosition);
 
+            MeshIndex leadNode = InvalidMeshIndex, trailNode = InvalidMeshIndex;
             const double arc = coupling.totalArcLengthDegrees;
             // Meshed seam coordinates can differ by the same positional
             // tolerance already allowed for joining adjacent tile seams.
@@ -539,10 +593,12 @@ bool remapTopology(const InstancedMesh &instanced,
                         trail = b;
                     else
                         continue;
+                    leadNode = trail == a ? b->first : a->first;
                     break;
                 }
                 if (trail == angles.end())
                     return false;
+                trailNode = trail->first;
                 angles.erase(trail);
             }
 
@@ -559,13 +615,45 @@ bool remapTopology(const InstancedMesh &instanced,
                                 const SolverMesh::AirGapRingPoint &right) {
                                  return left.elementPosition < right.elementPosition;
                              });
+            // Sorting alone could hide a missing join or a folded chain.
+            // Identify only the periodic endpoints for this adjacency check.
+            std::multiset<std::pair<MeshIndex, MeshIndex>> remaining;
+            for (auto edge : edges)
+                remaining.insert(edgeKey(edge.first == trailNode ? leadNode : edge.first,
+                                         edge.second == trailNode ? leadNode : edge.second));
+            if (remaining.size() != ring.size()) {
+                ringError = "open or multiply covered circular air-gap trace";
+                return false;
+            }
+            for (std::size_t j = 0; j < ring.size(); ++j) {
+                const auto edge = edgeKey(ring[j].node, ring[(j+1)%ring.size()].node);
+                const auto found = remaining.find(edge);
+                if (found == remaining.end()) {
+                    ringError = "unordered circular air-gap trace";
+                    return false;
+                }
+                remaining.erase(found);
+            }
+            // Compare to a single uniform grid, including the closing
+            // interval. Bound rounding by the seam tolerance and a small
+            // fraction of one pitch even for very small machines.
+            if (ring.empty()) return false;
+            const double pitch = arc / ring.size();
+            const double tol = std::min(angleTolerance * 2., .05 * pitch);
+            for (std::size_t j = 0; j < ring.size(); ++j) {
+                if (std::abs(ring[j].elementPosition - ring.front().elementPosition - j*pitch) > tol) {
+                    ringError = "nonuniform circular air-gap spacing at node " +
+                                std::to_string(ring[j].node);
+                    return false;
+                }
+            }
             return true;
         };
         if (!collectRing(coupling.innerTemplate, coupling.innerSeam, gap.innerRadius, gap.innerRing) ||
             !collectRing(coupling.outerTemplate, coupling.outerSeam, gap.outerRadius, gap.outerRing)) {
             addDiagnostic(diagnostics,
                           MaterializationDiagnosticCategory::InvalidAirGapCoupling, c, 0, 0,
-                          "sector air-gap ring lacks a matching periodic endpoint pair");
+                          ringError);
             continue;
         }
 
@@ -606,6 +694,11 @@ bool remapTopology(const InstancedMesh &instanced,
                               gap.outerRing[previous].weight, gap.outerRing[next].weight}};
             gap.quadraturePoints.push_back(point);
         }
+        if (!validCircularStencil(gap)) {
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidAirGapCoupling,
+                          c, 0, 0, "invalid circular air-gap quadrature or overlapping traces");
+            continue;
+        }
         out.airGaps.push_back(std::move(gap));
     }
 
@@ -613,6 +706,114 @@ bool remapTopology(const InstancedMesh &instanced,
 }
 
 } // namespace detail
+
+bool Displacement2D::Harmonic::operator==(const Harmonic &other) const
+{
+    return order == other.order && power == other.power && radius == other.radius &&
+           phaseDegrees == other.phaseDegrees && radial == other.radial && tangential == other.tangential;
+}
+
+bool Displacement2D::Collar::operator==(const Collar &other) const
+{
+    return innerRadius == other.innerRadius && outerRadius == other.outerRadius &&
+           innerX == other.innerX && innerY == other.innerY && outerX == other.outerX && outerY == other.outerY;
+}
+
+double Displacement2D::materialRotation(const RigidTransform2D &placement) const
+{
+    if (!followAffineRotation)
+        return 0.;
+    // For F = I + grad(u), angle(polar(F)) = atan2(F21-F12, F11+F22).
+    const double angle = std::atan2(dy[1]-dx[2], 2.+dx[1]+dy[2]) * 180. / Pi;
+    return frame == Frame::Template && placement.reflectY ? -angle : angle;
+}
+
+bool Displacement2D::valid() const
+{
+    const auto finite = [](double a) { return std::isfinite(a); };
+    if (followAffineRotation && (collar || harmonic || dx[3] || dy[3] ||
+        !((1.+dx[1])*(1.+dy[2]) - dx[2]*dy[1] > 0.)))
+        return false;
+    if (harmonic) {
+        const auto &h = *harmonic;
+        if (!h.power || !finite(h.radius) || h.radius <= 0. || !finite(h.phaseDegrees) ||
+            !finite(h.radial) || !finite(h.tangential))
+            return false;
+    }
+    if (collar) {
+        const auto &a = *collar;
+        const std::array<double, 4> zero{};
+        return frame == Frame::World && dx == zero && dy == zero &&
+               (!harmonic || (harmonic->radius == a.innerRadius && harmonic->tangential == 0.)) &&
+               finite(originX) && finite(originY) && finite(a.innerRadius) && finite(a.outerRadius) &&
+               a.innerRadius > 0. && a.outerRadius > a.innerRadius &&
+               finite(a.innerX) && finite(a.innerY) && finite(a.outerX) && finite(a.outerY);
+    }
+    return (frame == Frame::World || frame == Frame::Template) &&
+           finite(originX) && finite(originY) &&
+           std::all_of(dx.begin(), dx.end(), finite) && std::all_of(dy.begin(), dy.end(), finite);
+}
+
+bool Displacement2D::operator==(const Displacement2D &other) const
+{
+    return followAffineRotation == other.followAffineRotation &&
+           frame == other.frame && originX == other.originX && originY == other.originY &&
+           dx == other.dx && dy == other.dy && harmonic == other.harmonic && collar == other.collar;
+}
+
+void Displacement2D::apply(double &x, double &y) const
+{
+    const double X = x - originX, Y = y - originY;
+    if (collar) {
+        const auto &a = *collar;
+        const double r = std::hypot(X, Y);
+        const double w = r <= a.innerRadius ? 0. : r >= a.outerRadius ? 1. :
+                         (r - a.innerRadius) / (a.outerRadius - a.innerRadius);
+        // A rotor-fixed radial mode follows the solid up to its
+        // reference radius and decays to zero inside the air collar.
+        if (harmonic && r > 0. && w < 1.) {
+            const auto &h = *harmonic;
+            const double phase = std::remainder(h.phaseDegrees, 360.) * Pi / 180.;
+            const double dr = (1.-w)*h.radial*std::pow(std::min(1., r/h.radius), h.power)
+                              * std::cos(h.order*(std::atan2(Y,X)-phase));
+            x += dr*(X/r);
+            y += dr*(Y/r);
+        }
+        x += (1.-w)*a.innerX + w*a.outerX;
+        y += (1.-w)*a.innerY + w*a.outerY;
+        return;
+    }
+    const auto component = [&](const std::array<double, 4> &a) {
+        return a[0] + a[1]*X + (a[2] + a[3]*X)*Y;
+    };
+    // Evaluate both terms at the same reference point. A positive
+    // radial power gives a continuous zero limit at the origin.
+    if (harmonic) {
+        const auto &h = *harmonic;
+        const double r = std::hypot(X, Y);
+        if (r > 0.) {
+            const double phase = std::remainder(h.phaseDegrees, 360.) * Pi / 180.;
+            const double wave = std::pow(r / h.radius, h.power) *
+                                std::cos(h.order * (std::atan2(Y, X) - phase));
+            const double c = X / r, s = Y / r;
+            x += wave * (h.radial*c - h.tangential*s);
+            y += wave * (h.radial*s + h.tangential*c);
+        }
+    }
+    x += component(dx);
+    y += component(dy);
+}
+
+void placedPoint(const RigidTransform2D &transform, const Displacements &fields,
+                 std::size_t instance, double x, double y, double &outX, double &outY)
+{
+    const auto it = fields.find(instance);
+    if (it != fields.end() && it->second.frame == Displacement2D::Frame::Template)
+        it->second.apply(x, y);
+    transform.applyPoint(x, y, outX, outY);
+    if (it != fields.end() && it->second.frame == Displacement2D::Frame::World)
+        it->second.apply(outX, outY);
+}
 
 bool RigidTransform2D::isFinite() const
 {
@@ -659,6 +860,56 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
 {
     std::vector<MaterializationDiagnostic> diagnostics;
 
+    // Allow motion only inside a stationary, independently validated
+    // circular band. The displacement vanishes before the AGE trace.
+    const bool sliding = !displacements.empty() && !airGapCouplings.empty();
+    if (sliding) {
+        const auto &gap = airGapCouplings.front();
+        const auto &field = displacements.begin()->second;
+        if (airGapCouplings.size() != 1 || std::abs(gap.totalArcLengthDegrees - 360.) > 1.e-8 ||
+            gap.periodicity != SolverMesh::Periodicity::Periodic || !periodicClosures.empty() ||
+            !field.collar || field.originX != gap.centerXMetres || field.originY != gap.centerYMetres ||
+            field.collar->outerX || field.collar->outerY ||
+            field.collar->outerRadius > gap.innerRadiusMetres) {
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, 0, 0, 0,
+                          "motion requires one fixed circular AGE and an inner air collar");
+            return diagnostics;
+        }
+        for (std::size_t i = 0; i < instances.size(); ++i) {
+            const auto it = displacements.find(i);
+            const bool rotor = instances[i].templateIndex == gap.innerTemplate;
+            if (rotor != (it != displacements.end()) || (rotor && !(it->second == field))) {
+                addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
+                              "incomplete or inconsistent rotor collar");
+                return diagnostics;
+            }
+        }
+    }
+    for (const auto &entry : displacements) {
+        const auto i = entry.first;
+        if (i >= instances.size() || !entry.second.valid()) {
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
+                          "invalid displacement for instance " + std::to_string(i));
+            continue;
+        }
+        const auto t = instances[i].templateIndex;
+        if (t >= templates.size())
+            continue;
+        const auto &local = templates[t].localMesh;
+        if (!local.airGaps.empty() ||
+            !local.periodicConstraints.empty() || !periodicClosures.empty())
+            addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, 0, 0,
+                          "displacement incompatible with local AGE or sector cut");
+        for (std::size_t j = 0; j < local.nodes.size(); ++j) {
+            double x, y;
+            placedPoint(instances[i].transform, displacements, i, local.nodes[j].x, local.nodes[j].y, x, y);
+            if (!std::isfinite(x) || !std::isfinite(y)) {
+                addDiagnostic(diagnostics, MaterializationDiagnosticCategory::InvalidDisplacement, i, j, 0,
+                              "nonfinite displaced node " + std::to_string(j) + " in instance " + std::to_string(i));
+                break;
+            }
+        }
+    }
     for (std::size_t t = 0; t < templates.size(); ++t) {
         const auto &meshTemplate = templates[t];
         const auto &localMesh = meshTemplate.localMesh;
@@ -839,38 +1090,10 @@ std::vector<MaterializationDiagnostic> InstancedMesh::validate() const
 MaterializationResult InstancedMesh::materialize() const
 {
     MaterializationResult result;
-    detail::WeldPlan plan;
-    if (!detail::buildWeldPlan(*this, plan, result.diagnostics))
+    CoordinateSnapshot coordinates;
+    if (!coordinates.build(*this, result.diagnostics))
         return result;
-
-    // Assign deterministic global node indices: first encounter wins.
-    const std::vector<std::size_t> &instanceBase = plan.instanceBase;
-    std::vector<MeshIndex> rootToGlobal(plan.totalNodes, InvalidMeshIndex);
-    result.provenance.nodeMap.resize(instances.size());
-    for (std::size_t i = 0; i < instances.size(); ++i) {
-        const auto &instance = instances[i];
-        const auto &localMesh = templates[instance.templateIndex].localMesh;
-        result.provenance.nodeMap[i].resize(localMesh.nodes.size(), InvalidMeshIndex);
-        for (MeshIndex n = 0; n < localMesh.nodes.size(); ++n) {
-            const std::size_t root = plan.root[instanceBase[i] + n];
-            if (rootToGlobal[root] == InvalidMeshIndex) {
-                if (result.mesh.nodes.size() >= InvalidMeshIndex) {
-                    addDiagnostic(result.diagnostics,
-                                  MaterializationDiagnosticCategory::IndexOverflow, i, n, 0,
-                                  "global node index overflow");
-                    return result;
-                }
-                const auto &node = localMesh.nodes[n];
-                double x = 0.0, y = 0.0;
-                instance.transform.applyPoint(node.x, node.y, x, y);
-                rootToGlobal[root] = result.mesh.nodes.size();
-                result.mesh.nodes.push_back({x, y, plan.pointMarker[root] ? plan.pointMarker[root] : node.boundaryMarker});
-                result.provenance.nodeProvenance.push_back(
-                    {instance.templateIndex, i, n});
-            }
-            result.provenance.nodeMap[i][n] = rootToGlobal[root];
-        }
-    }
+    coordinates.expand(result);
 
     // Materialise elements, rejecting degenerate or reversed triangles.
     result.provenance.elementMap.resize(instances.size());
@@ -1062,6 +1285,42 @@ MeshIdentities meshIdentities(const InstancedMesh &mesh,
         geometry.addDouble(t.translationYMetres);
         orientation.addDouble(t.rotationDegrees);
         orientation.addByte(t.reflectY);
+    }
+    // The field changes geometry only. Preserve historical keys when absent.
+    for (const auto &entry : mesh.displacements) {
+        const auto &field = entry.second;
+        if (field.followAffineRotation) {
+            orientation.addSize(entry.first);
+            orientation.addDouble(field.materialRotation(mesh.instances.at(entry.first).transform));
+        }
+        geometry.addSize(entry.first);
+        geometry.addByte(static_cast<unsigned char>(field.frame));
+        geometry.addDouble(field.originX);
+        geometry.addDouble(field.originY);
+        for (double value : field.dx)
+            geometry.addDouble(value);
+        for (double value : field.dy)
+            geometry.addDouble(value);
+        geometry.addByte(field.collar.has_value());
+        if (field.collar) {
+            const auto &a = *field.collar;
+            geometry.addDouble(a.innerRadius);
+            geometry.addDouble(a.outerRadius);
+            geometry.addDouble(a.innerX);
+            geometry.addDouble(a.innerY);
+            geometry.addDouble(a.outerX);
+            geometry.addDouble(a.outerY);
+        }
+        geometry.addByte(field.harmonic.has_value());
+        if (field.harmonic) {
+            const auto &h = *field.harmonic;
+            geometry.addSize(h.order);
+            geometry.addSize(h.power);
+            geometry.addDouble(h.radius);
+            geometry.addDouble(h.phaseDegrees);
+            geometry.addDouble(h.radial);
+            geometry.addDouble(h.tangential);
+        }
     }
     keys.orientation = orientation.value();
     geometry.addUint64(keys.orientation);

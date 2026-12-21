@@ -68,7 +68,7 @@ field, including native FPProc expansion. Independently copied results
 remain snapshots. A replacement mesh also undergoes placement validation
 before displacing an existing mesh. Initial installation remains lazy.
 These checks cover geometry, not every subsequent physics or solver failure.
-There is no new group or deformation API.
+The I4 group API below uses the same validation transaction.
 
 Translation preserves the frame but changes the sampling point of a Lua
 magnet direction. Key such functions on geometry **and** frame/source
@@ -81,14 +81,70 @@ current Newton tangent) can justify numeric factor reuse. A Schur block
 additionally depends on interior-to-boundary and boundary blocks, and
 condensed loads depend on both the operator and sources.
 
-## Next checks
+## Coordinate snapshots and element ownership
 
-I3 should centralize canonical welded coordinates and compare indexed,
-batched, materialised and FPProc values after movement and reset. I4 should
-extend staging to a declared group with full rollback and quality checks.
-I5 needs explicit ownership independent of templates. Use the
-[partition survey](benchmarks/l1.md) as test data. I6 should separate local
-contributions from insertion and compare constrained scatters with H1/H2
-in all combinations. I7 should report misses by dependency, including
-area normalization and moving interface support. Keep these checks alongside
-`analysis_session_instanced`, `analysis_session_machine` and `native_static2d`.
+I3 moves the reference geometry, transforms and first-encounter indexing
+into [CoordinateSnapshot](../cfemm/libfemm/mesh/LogicalMeshView.h).
+The logical view owns the value. Keep the session's shared pointer to that
+view to retain a snapshot through a later placement edit. The materialiser
+builds a temporary snapshot using the same weld plan, evaluator and marker
+rules. It still constructs and validates triangles, edges and constraints
+separately. FSolver and FPProc consume metre coordinates with their existing
+unit conversions. Dense x and y arrays are consumer workspace.
+
+For a given instance, exception j with local index k has exactly k − j
+new nodes before it. The inverse lookup skips every exception at or before
+the desired rank. Batched lookup advances a cursor through the same sorted
+exceptions. This removes the redundant inverse weld map, the construction
+array of representatives and the per-batch assigned bitmap. On the ring,
+the view storage estimate falls from 2,360,766 to 2,255,902 bytes. The
+exported incidence and coordinates match the L1 SHA-256 exactly.
+
+I5 [ElementPartition](../cfemm/libfemm/mesh/ElementPartition.h) owns sorted,
+half-open ranges of logical volume triangles. It rejects gaps and overlaps,
+merges adjacent equal owners and reserves Global for explicit uncondensed
+ownership. The byInstance constructor provides whole-tile and group plans.
+Ranges can split one instance or span several. Coordinate-only edits can
+reuse this description. A different reference or welded layout requires
+revalidation. Material-based policies must also check any classification
+inputs they depend on. A partition alone says nothing about reuse of a
+factorisation or a load.
+
+## Group edits and element assembly
+
+[I4](instanced-mesh-distortion.md#i4-rigid-assembly-groups) binds groups to
+a session and mesh installation. A failed weld restores the old placements
+without touching the view, result, order or trial revision. A successful
+change follows the same refresh path as a staged edit. Distortion quality
+and clearance checks remain future work.
+
+[I6](instanced-mesh-condensation.md#native-element-contributions) separates
+the signed triangle equations from insertion. H1 still checks actual welded
+geometry. H2 only replays linear contributions within the same solve attempt.
+
+## I7 session diagnostics
+
+Call `AnalysisSession::diagnostics()` to read the active mesh payload,
+view and materialisation counts, last placement validation, last successful
+synchronization and last successful solve. Native expanded bytes are zero
+unless requested with `diagnostics(true)`. That estimate temporarily counts
+unique edges. The benchmark uses the same estimates. They exclude backend
+storage, allocator overhead and other copies of the mesh.
+
+* `sync.requested` is the edit mask on entry. The flags in `sync` compare
+  committed identities across this call, even if earlier mesh preparation
+  cleared a dirty bit. Changes in geometry can affect circuit areas and
+  position functions. Changes in coupling include AGE movement, while
+  `interfaceTopology` tracks the base support. The system and load flags
+  describe invalidated inputs. Ordinary solves still assemble both.
+* `sync.work` measures actual FSolver ordering builds and time, mesh imports
+  and coordinate refreshes. Other adapters default to zero. Explicit no-op
+  synchronization records zero work. Each solve includes a synchronization,
+  so read the report immediately after any explicit preparation of interest.
+* A rejected placement records its status and validation time, preserving
+  the previous successful synchronization and solve. Preflight rejections
+  and no-op groups skip validation. Synchronization wall time includes
+  validation for staged edits and ordering if needed. Immediate group
+  validation precedes synchronization. Backend solve time excludes both.
+  See also the existing native attempt reports and planar phase statistics
+  for retries, iterations, volume assembly and linear solves.

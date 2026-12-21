@@ -323,6 +323,11 @@ TiledMeshResult assembleTiles(const femm::tiled::TiledModel &model, MesherBacken
         converted.outerTemplate = outer;
         converted.outerSeam = 2;
         converted.boundaryName = coupling.boundary;
+        // Validation already resolved this AGE property. Its sign must
+        // match the two sector closures when collecting the ring endpoints.
+        const int boundary = femm::tiled::boundaryIndexByName(model, coupling.boundary);
+        if (model.boundaryProps.at(boundary)->BdryFormat == 7)
+            converted.periodicity = SolverMesh::Periodicity::Antiperiodic;
         converted.centerXMetres = coupling.centerXMetres;
         converted.centerYMetres = coupling.centerYMetres;
         converted.innerRadiusMetres = coupling.innerRadiusMetres;

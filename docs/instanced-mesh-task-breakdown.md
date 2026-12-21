@@ -20,9 +20,48 @@ validation. H1–H6 below list the supported scope. Warm starts, template
 ordering and multigrid are separate options. See also the
 [full-ring electrical checks](circuit-verification.md).
 
-**Stage 7 has started.** See the [I1 controls](benchmarks/i1.md),
+**Shared contracts I1–I7 are implemented.** See the [I1 controls](benchmarks/i1.md),
 [I2 dependency audit](instanced-mesh-identities.md) and [L1 results](benchmarks/l1.md).
-The rest of I and L and all of J, K and M–O remain open.
+I3 and I5 support the [offline linear tile experiment](benchmarks/linear-tiles.md).
+I4 and I6 cover rigid group edits and ordinary element assembly.
+[I7](instanced-mesh-identities.md#i7-session-diagnostics) reports preparation work.
+L2 classifies logical field rows and L3 verifies
+[local assembly](benchmarks/native-blocks.md) without elimination.
+[L4](benchmarks/native-schur.md) verifies the local Schur matrix and load.
+[L5](benchmarks/native-retained.md) solves the retained equations alongside
+the ordinary linear solve. [L6](benchmarks/native-recovery.md) verifies
+the recovered linear field and circuit results using both materialised
+and ordinary native controls. [L7](benchmarks/native-reuse.md) checks
+exact operator sharing and compares repeated drives and positions with
+fresh L6 solves. [L8](benchmarks/native-implicit.md) verifies implicit
+actions, recovery and storage against the explicit partitions.
+[L9](benchmarks/native-qualification.md) completes linear qualification
+with isolated memory and cumulative costs against both ordinary solvers.
+[M1](benchmarks/native-newton.md) verifies reconstructed fields, increments,
+relaxation and nonlinear residuals through the machine sector.
+[M2](benchmarks/native-tooth.md) verifies occurrence-specific constitutive
+state and independent tangent assembly under local saturation.
+[M3](benchmarks/native-symbolic.md) checks symbolic reuse and numerical
+refactorisation through saturation and partition changes.
+[M4](benchmarks/native-hybrid.md) checks selective linear elimination
+against full condensation and ordinary solves through local saturation.
+[M5](benchmarks/native-warm.md) checks full-field seeds, invalidation
+and cold retry on the mixed ring and machine sector.
+[M6](benchmarks/native-lagged.md) checks current full-space PCG with
+lagged block factors, including failed trials and bounded restarts.
+[M7](benchmarks/native-newton-qualification.md) measures the same
+nonlinear sector drives in isolated processes. Ordinary solvers won
+both schedules in both runs.
+[J1](instanced-mesh-distortion.md#j1-rigid-motion-about-a-declared-centre)
+checks rigid group poses and undo against explicit coordinates.
+[J2–J6](instanced-mesh-distortion.md#j2-cartesian-displacements)
+cover displacement from reference coordinates, mesh acceptance and
+physics. [J7](benchmarks/static-offset.md) checks the stationary ring
+with conforming air against an independent redraw.
+[K1–K4 and K6](benchmarks/eccentric-machine.md) qualify rotating
+eccentric machines with a circular band. [N1–N6](benchmarks/motion-cost.md)
+cover combined qualification and session delivery. K5, M8 and O
+remain optional.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -564,15 +603,15 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Continue with [I3 and I5](#milestone-i--shared-geometry-and-solver-state).
-   Use the measured tile counts to check ownership. Keep I4, I6 and I7
-   as separate acceptance gates before L2.
-2. After I, take J and L as independent work streams. Demonstrate J7
-   without condensation and L6 without geometric distortion.
-3. Add K and M independently. Start N as soon as its listed inputs exist.
-   A combined linear demonstration can precede the nonlinear work.
-4. Use N6 to decide where to recommend the new paths. K5, M8 and O are
-   optional. A decision to stop an experiment is worth recording.
+1. Use the [N5 support matrix](native-session-options.md) and
+   [N6 cost comparison](benchmarks/motion-cost.md) to select a control.
+   Keep the ordinary solver as the default.
+2. Before recommending a change for a machine design, repeat the paired
+   measurement over the target angle range with a validated material
+   curve and the fastest applicable ordinary configuration. Include
+   changing coordinates if the orbit has stator-fixed components.
+3. Keep K5, M8 and O optional. Require a measured bottleneck and a
+   stopping rule before starting a new solver experiment.
 
 Each task below includes its minimum check. Keep unsupported cases explicit.
 Use the [distortion](instanced-mesh-distortion.md) and
@@ -588,19 +627,19 @@ for the performance decisions.
 - [x] **I2** Separate identities for topology, geometry, frames, interface,
   operator and load. Depends on I1. Test current, angle, transform, material,
   weld and closure edits individually, including stale trial rejection.
-- [ ] **I3** Share an immutable coordinate snapshot. Depends on I2. Compare
+- [x] **I3** Share an immutable coordinate snapshot. Depends on I2. Compare
   single-node, batched, materialised, solver and FPProc coordinates after
   a geometry-only edit and an identity reset.
-- [ ] **I4** Add atomic assembly-group updates. Depends on I3. Move all six
+- [x] **I4** Add atomic assembly-group updates. Depends on I3. Move all six
   rotor occurrences together. A failed seam check must leave the previous
   geometry, results and revision usable.
-- [ ] **I5** Describe subdomains by element ownership independently of
+- [x] **I5** Describe subdomains by element ownership independently of
   instances. Depends on I2. Cover whole tiles, groups and splits. Reject
   duplicates and missing elements, allowing explicit global ownership.
-- [ ] **I6** Separate element contributions from matrix insertion. Depends
+- [x] **I6** Separate element contributions from matrix insertion. Depends
   on I3. Reproduce constrained matrix, load and fields through ordinary
   assembly with H1 and H2 independently enabled and disabled.
-- [ ] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
+- [x] **I7** Expose diagnostics. Depends on I4–I6. Assert rebuild reasons,
   storage, solve path and timings on no-op, valid and rejected edits.
 
 **Exit check.** Existing results and compression checks still pass. An
@@ -609,23 +648,23 @@ fields or cache hits.
 
 ## Milestone J — Distorted meshes at a fixed position
 
-- [ ] **J1** Apply rigid translation and rotation about a declared centre.
+- [x] **J1** Apply rigid translation and rotation about a declared centre.
   Depends on I7. Compare with explicit coordinates and undo the transform.
-- [ ] **J2** Evaluate a Cartesian displacement from reference coordinates in
+- [x] **J2** Evaluate a Cartesian displacement from reference coordinates in
   a named frame. Depends on J1. Verify a shared seam, wraparound, origin
   handling and path independence under repeated parameter changes.
-- [ ] **J3** Add affine and radial/tangential harmonic examples. Depends on
+- [x] **J3** Add affine and radial/tangential harmonic examples. Depends on
   J2. Check analytic positions for an oval and a radius-dependent mode.
-- [ ] **J4** Deform a triangulated air layer between prescribed boundaries.
+- [x] **J4** Deform a triangulated air layer between prescribed boundaries.
   Depends on J2. Verify both boundary traces, unchanged solid geometry for
   a rigid move and agreement across tile seams.
-- [ ] **J5** Validate geometry and symmetry before publishing. Depends on
+- [x] **J5** Validate geometry and symmetry before publishing. Depends on
   J3 and J4. Reject nonfinite values, inverted or poor elements, overlaps,
   closed gaps, inconsistent seams and incompatible sector cuts.
-- [ ] **J6** Resolve material axes, magnetisation expressions and source
+- [x] **J6** Resolve material axes, magnetisation expressions and source
   normalisation. Depends on J5. Test a translated radial magnet, an
   anisotropic tile and unequal conductor areas against explicit references.
-- [ ] **J7** Solve a full-ring static offset with meshed air and no AGE.
+- [x] **J7** Solve a full-ring static offset with meshed air and no AGE.
   Depends on J6. Check zero, positive and negative offsets against the same
   distorted mesh and an independently generated redraw.
 
@@ -635,54 +674,56 @@ the failed element, seam or clearance check.
 
 ## Milestone K — Eccentric rotation and force
 
-- [ ] **K1** Validate the circular AGE contract. Depends on J5. Test radii,
+- [x] **K1** Validate the circular AGE contract. Depends on J5. Test radii,
   centre, order, angular spacing, closure and quadrature. Retain the
   relative-angle tests and verify the force and torque reference point.
-- [ ] **K2** Keep a circular sliding band inside deformable air. Depends on
+- [x] **K2** Keep a circular sliding band inside deformable air. Depends on
   K1 and J7. Show convergence to a meshed-air redraw and reject a collapsed
   collar even when the physical clearance remains positive.
-- [ ] **K3** Implement static, dynamic and mixed eccentricity. Depends on
+- [x] **K3** Implement static, dynamic and mixed eccentricity. Depends on
   K2. Sweep fractional and wrapped angles in both directions. Compare
   fresh, reused and eligible warm solves at the same physical position.
-- [ ] **K4** Add rotor-fixed ovality. Depends on K3. Check phase, clearance
+- [x] **K4** Add rotor-fixed ovality. Depends on K3. Check phase, clearance
   extrema and field samples against a rotated redraw.
 - [ ] **K5** Optional mapped interface. Depends on K6 and a documented
   limitation of K2. Require a separate weak form, post-processing design
   and circular-limit and independent convergence tests before use.
-- [ ] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
+- [x] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
   Compare force components, moments about specified centres and fixed-current
   virtual work over refinements, including a zero-offset control.
 
 **Exit check.** K1–K4 and K6 pass the [eccentric-machine checks](circuit-verification.md#eccentric-machine-checks).
-A mapped AGE is outside this exit check.
+The [K6 evidence](benchmarks/eccentric-machine.md) covers ordinary
+full-field solves. K5 remains deferred while the specified operating
+range admits a fixed circular band.
 
 ## Milestone L — Linear subdomain condensation
 
 - [x] **L1** Measure feasibility. Depends on I1. Report interior and retained
   counts, estimated fill and explicit storage for rotor and stator tiles,
   groups and splits. Document which partitions to prototype and why.
-- [ ] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
+- [x] **L2** Classify interior and retained unknowns. Depends on L1 and I7.
   Test shared corners, ordinary signed constraints, point conditions, gauge,
   uncondensed neighbours and the complete moving AGE stencil support.
-- [ ] **L3** Assemble local blocks and loads. Depends on L2. Scatter them
+- [x] **L3** Assemble local blocks and loads. Depends on L2. Scatter them
   back without elimination and recover the original system, including
   boundary terms and a source on a welded node.
-- [ ] **L4** Factor the interior and form an explicit Schur complement.
+- [x] **L4** Factor the interior and form an explicit Schur complement.
   Depends on L3. Check the two-domain example, nonzero prescribed values,
   an empty interior and a singular block with a useful diagnostic.
-- [ ] **L5** Assemble and solve the retained system. Depends on L4. Include
+- [x] **L5** Assemble and solve the retained system. Depends on L4. Include
   global elements, AGE and constraints exactly once. Test periodic and
   antiperiodic sectors and a closed ring with independent sources.
-- [ ] **L6** Recover the full solution. Depends on L5. Check interior and
+- [x] **L6** Recover the full solution. Depends on L5. Check interior and
   full residuals, ordering, physical units, FPProc and circuit outputs
   against the materialised and ordinary native solves.
-- [ ] **L7** Reuse equivalent numeric blocks. Depends on L6. Count hits
+- [x] **L7** Reuse equivalent numeric blocks. Depends on L6. Count hits
   for identical operators with different loads and misses after a local
   material, weld, frame or boundary change. Compare with reuse disabled.
-- [ ] **L8** Apply the Schur operator implicitly. Depends on L6. Compare
+- [x] **L8** Apply the Schur operator implicitly. Depends on L6. Compare
   actions on basis and test vectors, reconstructed solutions and memory
   with L4–L6. Include local solves in the cost.
-- [ ] **L9** Qualify the linear path. Depends on L7 and L8. Publish cold
+- [x] **L9** Qualify the linear path. Depends on L7 and L8. Publish cold
   and repeated-load costs, factor fill, peak memory and break-even count
   for the best partitions against both current backends.
 
@@ -693,25 +734,25 @@ implementation for tests and revisit the partition or solver.
 
 ## Milestone M — Nonlinear and hybrid solves
 
-- [ ] **M1** Condense each current Newton system. Depends on L6. Check
+- [x] **M1** Condense each current Newton system. Depends on L6. Check
   both full-field and correction right-hand sides, recovery, relaxation
   and the full nonlinear residual against ordinary assembly.
-- [ ] **M2** Keep constitutive state per occurrence and element. Depends
+- [x] **M2** Keep constitutive state per occurrence and element. Depends
   on M1. Drive one repeated tooth into saturation and compare its tangent
   and neighbours with independent assembly at the same iterate.
-- [ ] **M3** Reuse symbolic work where the graph permits it. Depends on
+- [x] **M3** Reuse symbolic work where the graph permits it. Depends on
   M2 and L7. Count numeric refactorisations under changing permeability
   and invalidate symbolic data on a partition change.
-- [ ] **M4** Condense selected linear regions with other elements left
+- [x] **M4** Condense selected linear regions with other elements left
   global. Depends on M3. Compare with full Newton condensation and the
   ordinary solve for light load, saturation and asymmetric excitation.
-- [ ] **M5** Support checked warm starts. Depends on M4. Recover a full
+- [x] **M5** Support checked warm starts. Depends on M4. Recover a full
   seed, exercise a rejected seed and clean cold retry, and verify that
   rejected steps never become accepted history.
-- [ ] **M6** Evaluate lagged factors only as a preconditioner. Depends on
+- [x] **M6** Evaluate lagged factors only as a preconditioner. Depends on
   M5 and L8. Force a poor approximation and verify convergence against
   the current equations or a reported failure.
-- [ ] **M7** Compare full, hybrid and preconditioned variants. Depends on
+- [x] **M7** Compare full, hybrid and preconditioned variants. Depends on
   M6 and L9. Report costs and convergence against packed legacy PCG and
   global and template-ordered PETSc GAMG on the same loads.
 - [ ] **M8** Optional nonlinear substructuring. Depends on M7. Compare
@@ -724,25 +765,34 @@ ordinary solver wins. Keep approximate solves out of the exact path.
 
 ## Milestone N — Combined qualification and delivery
 
-- [ ] **N1** Map changed nodes, coefficients and loads to affected
+- [x] **N1** Map changed nodes, coefficients and loads to affected
   subdomains. Depends on J7 and L7. Trace a rotor shift through the
   adjoining air and check invalidations against a complete rebuild.
-- [ ] **N2** Reuse unchanged interiors during motion. Depends on N1 and
+  [Trace API](instanced-mesh-condensation.md#n1-partition-changes) and
+  [J7 comparison](benchmarks/partition-shift.md).
+- [x] **N2** Reuse unchanged interiors during motion. Depends on N1 and
   K3. Compare rigid, collar-only and distributed distortions. Verify
   reuse counters and fields with caching on and off.
-- [ ] **N3** Qualify combined linear solves. Depends on N2 and L9. Compare
+  [Per-owner decisions](instanced-mesh-condensation.md#n2-motion-reuse)
+  and [motion controls](benchmarks/motion-reuse.md).
+- [x] **N3** Qualify combined linear solves. Depends on N2 and L9. Compare
   materialised, ordinary native, explicit and implicit paths on identical
   geometry, then use an independent distorted full-ring reference.
-- [ ] **N4** Qualify combined nonlinear solves. Depends on N3, K6 and M7.
+  [Both air partitions, field errors and redraw checks](benchmarks/linear-motion.md).
+- [x] **N4** Qualify combined nonlinear solves. Depends on N3, K6 and M7.
   Include asymmetric loading, ovality, saturation, force components,
   linkage, warm starts, rejected moves and a fresh-session control.
-- [ ] **N5** Expose supported combinations in C++, Python, MATLAB and
+  [Compact physical checks and full-machine stress test](benchmarks/nonlinear-motion.md).
+- [x] **N5** Expose supported combinations in C++, Python, MATLAB and
   Octave. Depends on N4. Version any tiled JSON extension, exercise the
   mfemm/RNFoundry generator, round-trip old inputs unchanged and reject
   unsupported options. Document units, frames, defaults and diagnostics.
-- [ ] **N6** Publish the support matrix, CI split and cost comparisons.
+  [Session-only options and validation](native-session-options.md).
+  No schema change. The MATLAB R2024b compact check passed in N6.
+- [x] **N6** Publish the support matrix, CI split and cost comparisons.
   Depends on N5. Run small PR checks and separately bounded full-ring
   jobs. Archive errors, resource use, input recipes and failed cases.
+  [Isolated ring timings, pass criteria and CI split](benchmarks/motion-cost.md).
 
 **Exit check.** State which combinations are qualified and which deliver
 a measured benefit on a combined workload. Leave slower paths opt-in.
@@ -757,6 +807,15 @@ a named workload, comparator and stop condition before implementation.
   retained solve dominates. Measure convergence and coarse problem size.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.
+  The [nine-position stator-fixed study](benchmarks/fixed-motion.md)
+  supports a two-worker experiment. Local elimination and insertion
+  took 35% of total time. Compare with serial exact and both reusable
+  GAMG orderings plus packed PCG. Stop if the proposed 10% saving,
+  memory or correctness checks fail.
+  [Bounded O2 results](benchmarks/paired-motion.md) show bitwise field
+  agreement and low RSS. End-to-end savings of 8.69% and −1.67%
+  missed the dense target in both orders. The coarse mesh saved
+  4.84% and 10.92%, meeting the target only once. Stop without promotion.
 - [ ] **O3** Try hierarchical condensation for large interfaces. Measure
   additional fill and recovery cost against one level.
 - [ ] **O4** Differentiate condensed operators with respect to shape.
