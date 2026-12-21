@@ -22,6 +22,9 @@
 #ifndef SPARS_H
 #define SPARS_H
 
+#include <utility>
+#include <vector>
+
 class CEntry
 {
 public:
@@ -79,6 +82,8 @@ public:
     void AddTo(double v, int p, int q);
     void MultA(double *X, double *Y);
     void SetValue(int i, double x);
+    /// Apply an ordered run of Dirichlet values on the assembled real system.
+    void SetValues(const std::vector<std::pair<int, double>> &values);
     void Periodicity(int i, int j);
     void AntiPeriodicity(int i, int j);
     void Wipe();

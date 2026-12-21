@@ -47,6 +47,59 @@ bool checkPacking()
     return true;
 }
 
+// Compare the native segment operation to the scalar Dirichlet oracle,
+// including the order of shifts on shared neighbours and overlapping rows.
+bool checkPrescriptions(int band, bool anti)
+{
+    constexpr int n = 19;
+    femm::LegacyLinearSystemBackend<double> scalar, batch;
+    if (!scalar.create(n, band, n) || !batch.create(n, band, n))
+        return false;
+    const auto equal = [&] {
+        for (int i = 0; i < n; ++i) {
+            if (scalar.rhs()[i] != batch.rhs()[i])
+                return false;
+            for (int j = 0; j < n; ++j)
+                if (scalar.get(i, j, 0) != batch.get(i, j, 0))
+                    return false;
+        }
+        return true;
+    };
+    for (int step = 0; step < 2; ++step) {
+        for (auto *system : {&scalar, &batch}) {
+            system->wipe();
+            for (int i = 0; i < n; ++i) {
+                system->rhs()[i] = .1 * i - .7;
+                system->put(20. + i, i, i, 0);
+                for (int span : {1, 2, 5, 6, 18})
+                    if (i + span < n)
+                        system->put(-.1 * (i + 1), i, i + span, 0);
+            }
+            system->put(0., 0, 2, 0);
+            if (step)
+                system->put(.75, 4, 7, 0); // new incoming entry after wipe
+            system->set_value(6, .75); // point value before segment endpoints
+        }
+        batch.set_values({});
+        const std::vector<std::pair<int, double>> values = {
+            {7, 1.25}, {6, -.5}, {0, 3.}, {7, -4.}, {18, 0.}, {13, .3}, {13, .3}};
+        for (const auto &v : values)
+            scalar.set_value(v.first, v.second);
+        batch.set_values(values);
+        if (!equal() || batch.rhs()[7] != -4. * 27. || batch.get(7, 7, 0) != 27.)
+            return false;
+        scalar.constrain_periodic(4, 16, anti);
+        batch.constrain_periodic(4, 16, anti);
+        if (!equal())
+            return false;
+        scalar.set_value(16, .875);
+        batch.set_values({{16, .875}});
+        if (!equal())
+            return false;
+    }
+    return true;
+}
+
 bool compareStorage()
 {
     CBigLinProb system;
@@ -132,6 +185,11 @@ int checkSeeds()
 
 int main()
 {
+    for (int band : {0, 1, 5, 19})
+        if (!checkPrescriptions(band, false) || !checkPrescriptions(band, true)) {
+            std::cerr << "Ordered prescribed values differ at bandwidth " << band << '\n';
+            return 1;
+        }
     if (!selectStorage("linked") || checkSeeds() || !selectStorage("packed") || checkSeeds())
         return 1;
     if (!checkPacking() || !compareStorage()) {
