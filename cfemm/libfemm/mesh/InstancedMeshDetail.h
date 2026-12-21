@@ -47,6 +47,9 @@ struct TopologyRemap {
     std::vector<SolverMesh::AirGap> airGaps;
 };
 
+// Unpositioned quadrature generated for cross-template circular couplings.
+bool validCircularStencil(const SolverMesh::AirGap &gap);
+
 /**
  * Remap every local periodic constraint, periodic closure, per-instance AGE,
  * and cross-template AGE coupling through the supplied node and coordinate

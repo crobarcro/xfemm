@@ -196,6 +196,18 @@ function varargout = mfemm_setup(varargin)
         end
 
         if options.ForceMexRecompile && options.Clean
+            % The makefiles clean libfemm/*.o but miss objects below it.
+            % In particular, an old backend_factory can retain a different
+            % LinearSystemBackend vtable after a header-only ABI change.
+            sources = getlibfemmsources ();
+            for ind = 1:numel (sources)
+                [folder, name] = fileparts (sources{ind});
+                if isempty (folder), continue; end
+                for ext = {'.o', '.obj'}
+                    obj = fullfile ('..', 'cfemm', 'libfemm', folder, [name, ext{1}]);
+                    if exist (obj, 'file'), delete (obj); end
+                end
+            end
             % run make clean for all projects to force complete
             % recompilation
             for ind = 1:numel (makefilenames)
