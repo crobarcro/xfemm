@@ -496,6 +496,171 @@ one factor per occurrence and still allow reuse through a sweep. An
 arbitrary time-varying map can require new factors everywhere. In all
 cases compute the actual numerical effect of the canonical welds.
 
+### N1 partition changes
+
+Use the [partition trace](../cfemm/fsolver/NativePartitionChanges.h)
+to compare two **successful native linear session solves** with the same
+element partition. For example, after installing a stationary ring with
+a conforming air collar and preparing its logical view,
+
+```cpp
+backend->setNativeAssemblyPartition(plan);
+backend->setNativePartitionTracing(true);
+session.solve();                        // establish a cold baseline
+session.setDisplacements(shift);
+session.solve();
+const auto changes = backend->nativePartitionChanges();
+for (const auto &entry : changes.domains) {
+    const auto owner = entry.first;
+    const auto &d = entry.second;
+    if (owner != femm::mesh::ElementPartition::Global && d.factorInvalid()) {
+        // The old private factor for this owner cannot be assumed valid.
+    }
+}
+```
+
+The report describes the inputs to local elimination in logical row
+order, before prescribed values, signed constraints and AGE coupling.
+The [full-ring experiment](benchmarks/partition-shift.md) uses the
+ordinary L3 scatter without elimination. The same trace can accompany
+L7. Tracing makes no cache decisions.
+
+- Count a moved canonical node once globally and once in every incident
+  owner. Count a touched triangle once when any corner moves. Geometry
+  alone cannot prove equality of a material frame or a normalised load.
+- `layout` covers the ordered private and retained node maps.
+  `interiorPattern` includes structural zeros. The flags `ii`, `ib`,
+  `bb`, `interiorLoad` and `traceLoad` compare the actual assembled
+  blocks and RHS with exact equality. A cold or incompatible map
+  invalidates all local dependencies. There is no motion count on a
+  cold solve.
+- A changed private block invalidates its numerical factor. Changes
+  confined to either coupling or trace coefficients invalidate the
+  Schur block while leaving that factor eligible. A pure trace matrix
+  edit leaves the local reduced load unchanged. A current change may
+  affect only the load. Always recompute the recovery with the new
+  interface solution. The flags refer to the same owner across time.
+  L7 can also find an identical operator at another owner.
+- Explicit global volume gets its own entry under
+  `ElementPartition::Global`, with all rows retained and no local
+  factor. Tracing mirrors those contributions without changing their
+  insertion order or exposing them to the local block callback.
+  `interfaceChanged` tracks the remapped interface identities and
+  requested AGE positions. `pointLoadsChanged` and `prescribedChanged`
+  track the actual global insertions. Global terms are still assembled
+  every time.
+- A rejected geometry edit preserves the current result. A failed
+  solve cannot publish a report or replace the comparison baseline.
+  Read the report before the next edit, or take a copy. Reinstalling
+  a plan disables tracing. Turning tracing off frees the history.
+  Switching to materialised assembly or changing the ordering topology
+  also discards the baseline.
+
+This diagnostic holds one previous sparse assembly and its immutable
+compressed view. Both generations can coexist during comparison, plus
+a temporary byte per logical node for a geometry edit. No triangle
+history or per-instance coordinate expansion is stored. Leave tracing
+off in production timing runs.
+
+### N2 motion reuse
+
+Install one explicit plan with kept factors **once**, before moving any
+nodes. Keep the plan installed when editing displacements, currents or
+the AGE angle. Reinstalling the plan also resets the operator cache.
+
+```cpp
+backend->setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors, true);
+session.solve();
+session.setDisplacements(shift);
+session.solve();
+const auto &reuse = backend->nativeSolveReport().first.retained.reuse;
+const auto &decision = reuse.decisions.at(owner);
+using Source = femm::NativeReuseStatistics::Source;
+bool keptPrivateFactor = decision.factor == Source::SameOwner;
+bool keptSchurBlock = decision.schur == Source::SameOwner;
+```
+
+Read the report before the next edit. Set the last argument to `false`
+on a separate backend for a forced rebuild with identical recovery.
+The [motion comparison](benchmarks/motion-reuse.md) checks this control
+against the cache. Both paths assemble the current local equations and
+global terms, project every load, solve the interface problem again,
+recover all interiors and verify the original equations.
+
+For each cached nonempty interior, `decisions` reports separately where
+the factor and Schur block came from.
+
+- `Built` means a numerical build. A trace-only change can require a
+  new Schur block while keeping the factor.
+- `WithinSolve` means another owner already supplied this operator in
+  the current assembly. As in L7, first look for the complete operator
+  here, then in the previous successful assembly. On a miss, search for
+  just the factor in the same order.
+- `SameOwner` and `OtherOwner` identify a previous-generation hit. When
+  several previous owners shared a handle, report `SameOwner` if the
+  requesting owner held that handle.
+- Implicit application reports `NotRequested` for the Schur block.
+  Global elements, empty interiors and caching disabled produce no
+  decision entries. Aggregate build counts still cover forced builds.
+
+These classifications use one operator handle per owner per generation.
+They add no element history and do not require N1 tracing. The owner
+lookup only explains the result of the exact coefficient comparison.
+A coordinate edit can preserve an operator, and a rigid placement can
+change its last bits. Neither a motion type nor a small relative
+difference authorises reuse. Solution seeds have separate eligibility
+rules. N2 runs with cold field starts throughout.
+
+### N3 combined linear qualification
+
+Use [the N3 comparisons](benchmarks/linear-motion.md) to distinguish
+two questions. Does recovery solve the same constrained equations
+on the displaced triangles? Does the resulting field agree with a
+separately meshed model of the physical offset? The compact CTest
+`eccentric_machine_linear_motion` checks the first across six poses.
+The extended `native_machine_linear_motion_panels` and
+`native_machine_linear_motion_global` tests check both on the full
+ring. They retain the [N2](#n2-motion-reuse) plans, cold field starts
+and exact cache rules through a change in offset.
+
+The explicit comparison selects packed PCG or PETSc CG/GAMG for
+the trace. The implicit comparison uses the L8 matrix-free action
+and its own PCG iteration. Changing the full-system backend does
+not replace this iteration. Compare both against the ordinary
+compressed field before interpreting iteration counts. The timings
+include verification overhead and give no general break-even count.
+
+### N4 combined nonlinear qualification
+
+Use [the N4 sequences](benchmarks/nonlinear-motion.md) for three
+separate decisions. An AGE-only turn and a current edit allow a
+previous field as an initial guess. A change in nodal geometry clears
+it. A rejected movement must leave the original state intact, including
+postprocessing and the converged seed.
+
+Exact Newton updates refactor every owner, even when the ordering and
+symbolic pattern survive. Hybrid elimination keeps nonlinear nodes
+global and reuses local linear factors only inside one solve. Lagged
+PCG uses old blocks as a preconditioner for the current full equations.
+Check the current step residuals and final equilibrium in each case.
+
+The compact `eccentric_machine_nonlinear_motion` CTest uses both exact
+air partitions, hybrid global air and lagged panels. The extended
+`native_machine_nonlinear_motion` test compares ordinary and exact
+tile solves on a 12-pole ring. PETSc trace solves were more expensive
+than ordinary PETSc in that qualification.
+
+### N6 isolated ring comparison
+
+[Measure the N4 oval ring](benchmarks/motion-cost.md) in separate
+processes with equal preparation costs. All three sessions use the
+same displaced coordinates, template ordering and warm-start rules.
+Each change of angle updates the coupling. Only symbolic patterns
+survive in exact elimination. Rebuild all 42 numerical factors per
+Newton step and recover the field before checking full equilibrium.
+The unchanged repeat solves no linear system and contributes nothing
+to the crossover count.
+
 ## Nonlinear and hybrid paths
 
 At iterate $u$, the current native full-field step solves
@@ -512,10 +677,11 @@ linear solve alone cannot certify nonlinear equilibrium.
 The [M1 diagnostic](benchmarks/native-newton.md) uses
 `FSolverAnalysisBackend::setNativeNewtonPartition(plan, verifySteps)`.
 Supply a plan over the current native logical view. A null plan returns
-to ordinary insertion. The diagnostic requires cold planar magnetostatics,
+to ordinary insertion. The diagnostic requires planar magnetostatics,
 checked isotropic B-H curves and both private and retained rows. It rejects
-warm or prescribed initial state, linear qualification and linear recovery
-options. The ordinary path and its stopping rule are unchanged.
+prescribed initial state, linear qualification and linear recovery options.
+M1 runs cold. [M5](#m5-checked-warm-starts) adds opt-in checked seeds.
+The ordinary path and its stopping rule are unchanged.
 
 1. Map [L2 ownership](#l2-native-classification) into solver order once
    per solve. Assemble the ordinary tangent and load, including sources,
@@ -577,8 +743,8 @@ material curve and canonical welded coordinates. The coverage map exists only in
 The fourth argument to `setNativeNewtonPartition` enables
 [symbolic reuse](benchmarks/native-symbolic.md) in the checked Newton
 path. By default the L4 minimum-degree algorithm still computes a fresh
-ordering at every solve. The nonlinear path never uses the L7 numerical
-operator cache.
+ordering at every solve. The fully condensed Newton path does not use
+the L7 numerical operator cache.
 
 * Keep one immutable pattern per private domain. Match the ordered list
   of private full-system rows and the exact sorted nonzero off-diagonal
@@ -601,21 +767,156 @@ operator cache.
   No pattern contains a field, permeability, factor value or accepted
   history.
 
+### M4 hybrid Newton condensation
+
+Use `FSolverAnalysisBackend::setNativeHybridPartition(plan, verifySteps)`
+to select candidate linear domains by logical element ranges. The same
+optional tangent observer as M2 is available. Use `ElementPartition::Global`
+for regions to keep in the full assembly. A new ordinary or full Newton
+plan ends hybrid mode.
+
+1. Classify the welded rows with L2, including signed, AGE, source and
+   prescribed support. Resolve the material of each occurrence before
+   the first assembly. Promote **all** corners of any B-H element to
+   global rows, even inside a selected domain, and keep them there
+   through the initial linearisation, subsequent tangents and corrections.
+   A purely linear problem and a selection with no private rows are
+   rejected. The number of selected elements can exceed the number
+   contributing private rows.
+2. Use M1's constrained full tangent. The current global block includes
+   all steel and all retained-to-retained entries of selected elements.
+   Only blocks involving private rows are extracted. Thus the contribution
+   accumulated from each cached local operator is the negative Schur
+   update. No retained stiffness is counted twice.
+3. Reuse L7's exact sparse coefficient comparisons within this attempt.
+   The interior coefficients determine the LDLᵀ factor. The factor and
+   private-to-global coefficients determine the update in local trace
+   order. Any mismatch rebuilds the affected operator. Loads, row maps,
+   trace solve and recovery are fresh for both field and correction
+   equations. A cache hit never skips a constitutive evaluation, full
+   residual check or relaxation. The cache dies on return or failure.
+4. The [sector experiment](benchmarks/native-hybrid.md) keeps air and
+   steel global and assigns one domain to each winding side and magnet.
+   It measures the cost in retained rows and nonzeros alongside the
+   number of factors saved. Keep the full Newton and ordinary solves
+   as independent controls for subsequent work.
+
+### M5 checked warm starts
+
+Opt in with `AnalysisSession::setNativeWarmStart(true)` after choosing
+full or hybrid condensation. The default remains cold. The
+[M5 measurements](benchmarks/native-warm.md) cover both full partitions
+and the M4 selection.
+
+* The existing native session cache holds the last converged **full**
+  field in solver order and internal units. Recovery, correction and
+  relaxation all precede the final constrained residual check. The
+  scaled potential in the output RHS has different units. Neither it
+  nor a retained vector is a valid substitute for that field.
+* Changes of excitation and AGE angle can keep the field. Installing
+  a plan or leaving condensed mode discards it. The ordinary session
+  invalidations also apply, including changed ordering identity, geometry,
+  interface data, material or circuit preparation, backend, initial state
+  and warm-start policy. A prescribed initial state remains unsupported.
+* Re-evaluate the steel on iteration zero of a seeded attempt. The
+  tangent observer sees iteration zero and `seeded=true`. Check all
+  constrained rows against the new load, including private rows. An
+  exact repeat can finish in one assembly with no local operators or
+  trace solve. Otherwise restrict the saved full field to the first
+  retained field solve. Later trace solves, especially corrections,
+  start from zero. The independent verification solve cannot supply
+  the trace guess.
+* A non-finite field, unsuccessful linear solve, failed recovered
+  residual or exhausted warm budget can trigger one cold retry. Invalid
+  configuration and independent verification mismatches propagate.
+  Reconfigure labels and circuits, allocate fresh systems, and rebuild
+  attempt-local constitutive state, numerical operators and GAMG state.
+  Only previously published M3 symbolic patterns can survive a discarded
+  attempt. The limits are 25 warm and 100 cold assemblies. The diagnostic
+  `setNativeNewtonWarmAssemblyLimit` can reduce the warm limit for a
+  controlled rejection. Plan installation restores 25.
+* The first and retry reports stay distinct. Only a successful solve
+  can replace the saved field and yield a trial. A failed retry publishes
+  no new result. Only `acceptSolution` commits a current trial to session
+  history. Caching a converged guess does not accept that trial.
+
+### M6 lagged block preconditioning
+
+Use `FSolverAnalysisBackend::setNativeLaggedPartition(plan, verifySteps)`
+for the [M6 diagnostic](benchmarks/native-lagged.md). The unknowns are
+all field rows in solver order. The partition defines the preconditioner.
+The operator in PCG is the full **current** constrained tangent.
+This allows steps with no current factorisation while preserving
+the exact Newton equation.
+
+Write the tangent at each preconditioner build in private and retained order as
+
+$$
+J_0 = \begin{pmatrix}D & B \\ B^T & C\end{pmatrix},
+\qquad S_0 = C - B^T D^{-1} B.
+$$
+
+Use the same extraction and local elimination as M1. Factor all private
+blocks of $D$ and the assembled $S_0$. Discard their loads.
+For each PCG residual $r$, apply the frozen inverse by solving
+
+$$
+q = D^{-1} r_i, \qquad
+z_b = S_0^{-1} (r_b - B^T q), \qquad
+z_i = D^{-1}(r_i - B z_b).
+$$
+
+The two sweeps use the same frozen coupling and factors. This fixed
+symmetric positive definite preconditioner only supplies a search
+direction. Every step takes a fresh copy of the assembled upper triangle
+of $J_k$ and its current field or correction load. The [L8](#l8-implicit-trace-solve)
+PCG recurrence now accepts separate matrix and preconditioner actions.
+Reapply $J_k$ at exit and check the original backend rows independently,
+including private residuals. M1 still checks raw and relaxed updates
+when verification is enabled. The final nonlinear gate is unchanged.
+
+Build at the first solve of an attempt. On subsequent steps allow
+128 PCG iterations with the saved factors. If this trial reaches its
+limit, discard its iterate, factor the current tangent and restart PCG
+from zero on the same equation. Allow only the remaining 3,872 iterations.
+Each PCG recurrence has one fixed preconditioner. Only exhaustion of the
+trial budget permits this restart. Count both runs in the linear work
+and record discarded iterations and factor builds separately.
+
+An exact M5 repeat builds nothing. Otherwise a compatible seed starts
+the first full solve. Corrections start from zero. Frozen factors
+survive only until the end of this attempt, including on failure.
+On retry rebuild from the cold tangent. Invalid partitions, bad pivots,
+nonpositive curvature, non-finite results and the 4,000-iteration
+limit cannot produce a successful step. M5 permits one reported cold
+retry after a numerical failure of a seeded attempt.
+
+The selected linear backend supplies assembly and optional independent
+full solves. GAMG applies only to those reference solves. Requesting it
+without verification in this diagnostic is an error. Exact M3 symbolic
+reuse and M4 hybrid elimination remain separate modes.
+
+### M7 isolated nonlinear qualification
+
+Use the [M7 runner and validator](benchmarks/native-newton-qualification.md)
+for cost comparisons. A process owns a single solver. The benchmark
+exports the complete field in logical order and compares it with
+separate ordinary solves after timing. Use winding Lorentz forces on
+the sector. See [N4](#n4-combined-nonlinear-qualification) for full-ring loads.
+
+For the lagged diagnostic only, `setNativeLaggedTrialLimit` accepts
+1 through 3,999 iterations after installing the partition. The allowance
+for a fresh restart is 4,000 minus the discarded trial. Installing a
+partition restores 128. The 32-iteration experiment reduced wasted
+iterations at the cost of additional factor builds. Keep the M6 default.
+
 ### Subsequent nonlinear work
 
-Rebuild changed tangents every Newton step even when geometry is fixed.
-Compare this path with eliminating only linear islands and retaining
-nonlinear steel, changing air and their interfaces in the global solve. Reuse unchanged
-linear blocks in either path. Lagged factors may precondition a solve of
-the current operator. They must never replace its exact action.
+The current
+[GAMG interpolation](native-multigrid.md) lifetime is one attempt.
+Any longer reuse requires independent evidence.
 
-Allow a full, compatible converged seed only under the existing warm-start
-rules. Check it against the new equations. On failed warm attempts reset
-trial state and attempt-local numerical caches before a clean cold retry.
-Keep accepted history separate. The current [GAMG interpolation](native-multigrid.md)
-lifetime is one attempt. Any longer reuse requires independent evidence.
-
-Use [L1 and L9 measurements](instanced-mesh-benchmark.md#extension-benchmarks)
+Use [L1, L9 and M7 measurements](instanced-mesh-benchmark.md#extension-benchmarks)
 to decide which variants justify further work. Verify combined
 [force and circuit outputs](circuit-verification.md#eccentric-machine-checks)
 even if only the linear solver changed.
