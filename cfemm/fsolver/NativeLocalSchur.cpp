@@ -1,5 +1,6 @@
 #include "NativeLocalSchur.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iterator>
@@ -50,9 +51,36 @@ void checkFinite(const std::vector<double> &values)
     throw std::runtime_error(reason.str());
 }
 
+void checkPivot(std::size_t domain, const NativeLocalBlock &block,
+                std::size_t row, double diagonal, double original)
+{
+    if (!std::isfinite(diagonal) || diagonal <= 64 * std::numeric_limits<double>::epsilon() * std::abs(original))
+        failedPivot(domain, block, row, diagonal);
+}
+
 } // namespace
 
-void NativeLocalSchur::factor(std::size_t domain, const NativeLocalBlock &block)
+NativeSymbolicCache::Pattern::Pattern(const NativeLocalBlock &block)
+    : nodes(block.nodes.begin(), block.nodes.begin() + block.interior)
+{
+    // Match the original minimum-degree graph exactly, including its
+    // exclusion of zero off-diagonals. Ignore enumeration order and Kib.
+    for (std::size_t i = 0; i < block.interior; ++i) {
+        const auto start = edges.size();
+        for (const auto &entry : block.rows[i].upper)
+            if (entry.first != i && entry.first < block.interior && entry.second != 0.)
+                edges.emplace_back(i, entry.first);
+        std::sort(edges.begin() + start, edges.end());
+    }
+}
+
+std::size_t NativeSymbolicCache::Pattern::bytes() const
+{
+    return nodes.size()*sizeof(mesh::MeshIndex) + edges.size()*sizeof(edges.front()) +
+           (order.size() + offsets.size() + rows.size())*sizeof(std::size_t);
+}
+
+NativeLocalSchur::Factor::Factor(std::size_t domain, const NativeLocalBlock &block)
 {
     const auto n = block.interior;
     std::vector<double> diagonal(n);
@@ -77,8 +105,7 @@ void NativeLocalSchur::factor(std::size_t domain, const NativeLocalBlock &block)
         const auto p = degree.begin()->second;
         degree.erase(degree.begin());
         const double d = diagonal[p];
-        if (!std::isfinite(d) || d <= 64 * std::numeric_limits<double>::epsilon() * std::abs(original[p]))
-            failedPivot(domain, block, p, d);
+        checkPivot(domain, block, p, d, original[p]);
         pivots.push_back({p, lower.size(), d});
         for (const auto &edge : edges[p]) {
             const auto i = edge.first;
@@ -101,9 +128,64 @@ void NativeLocalSchur::factor(std::size_t domain, const NativeLocalBlock &block)
     }
 }
 
+// Numerical refactorisation on a verified graph. The filled lower array
+// doubles as the active matrix. Each pair lives in the earlier pivot's
+// column. Binary search avoids storing an index per elimination operation.
+NativeLocalSchur::Factor::Factor(std::size_t domain, const NativeLocalBlock &block,
+                                 const NativeSymbolicCache::Pattern &pattern)
+{
+    const auto n = block.interior;
+    std::vector<std::size_t> rank(n);
+    std::vector<double> diagonal(n);
+    pivots.reserve(n);
+    lower.reserve(pattern.rows.size());
+    for (auto row : pattern.rows)
+        lower.emplace_back(row, 0.);
+    for (std::size_t k = 0; k < n; ++k)
+        rank[pattern.order[k]] = k;
+    const auto slot = [&](std::size_t i, std::size_t j) -> double & {
+        if (rank[i] > rank[j])
+            std::swap(i, j);
+        const auto first = pattern.rows.begin() + pattern.offsets[rank[i]];
+        const auto last = pattern.rows.begin() + pattern.offsets[rank[i] + 1];
+        const auto pos = std::lower_bound(first, last, j);
+        if (pos == last || *pos != j)
+            throw std::logic_error("missing symbolic factor entry");
+        return lower[pos - pattern.rows.begin()].second;
+    };
+    for (std::size_t i = 0; i < n; ++i)
+        for (const auto &entry : block.rows[i].upper) {
+            if (entry.first == i)
+                diagonal[i] = entry.second;
+            else if (entry.first < n && entry.second != 0.)
+                slot(i, entry.first) = entry.second;
+        }
+
+    const auto original = diagonal;
+    for (std::size_t k = 0; k < n; ++k) {
+        const auto p = pattern.order[k];
+        const double d = diagonal[p];
+        checkPivot(domain, block, p, d, original[p]);
+        pivots.push_back({p, pattern.offsets[k], d});
+        const auto end = pattern.offsets[k + 1];
+        // Preserve the fresh path's rank-one update order. Entries after
+        // t in this column still contain their unscaled matrix values.
+        for (auto t = pattern.offsets[k]; t < end; ++t) {
+            const auto i = lower[t].first;
+            const double l = lower[t].second / d;
+            diagonal[i] -= l * lower[t].second;
+            for (auto u = t + 1; u < end; ++u)
+                slot(i, lower[u].first) -= l * lower[u].second;
+            lower[t].second = l;
+        }
+    }
+}
+
 // Row-major panel, addressed by original local row throughout LDL^T.
 void NativeLocalSchur::solvePanel(std::vector<double> &values, std::size_t width) const
 {
+    const auto &pivots = numeric->pivots;
+    const auto &lower = numeric->lower;
     const auto end = [&](std::size_t k) {
         return k + 1 == pivots.size() ? lower.size() : pivots[k + 1].offset;
     };
@@ -128,35 +210,62 @@ void NativeLocalSchur::solvePanel(std::vector<double> &values, std::size_t width
 
 std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) const
 {
-    if (rhs.size() != pivots.size())
+    if (rhs.size() != numeric->pivots.size())
         throw std::invalid_argument("wrong local interior RHS size");
     solvePanel(rhs, 1);
     return rhs;
 }
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                                   std::size_t panelWidth)
+                                   std::size_t panelWidth, bool implicit, NativeSymbolicCache *symbolic)
+    : NativeLocalSchur(domain, block, panelWidth, nullptr, implicit, symbolic)
+{}
+
+std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block) const
+{
+    const auto n = block.interior;
+    const auto b = block.rows.size() - n;
+    std::vector<double> q(n), load(b);
+    for (std::size_t i = 0; i < block.rows.size(); ++i) {
+        const double value = block.rows[i].rhs;
+        if (!std::isfinite(value))
+            throw std::invalid_argument("non-finite local load");
+        (i < n ? q[i] : load[i - n]) = value;
+    }
+    if (n && b) {
+        solvePanel(q, 1);
+        for (std::size_t i = 0; i < n; ++i)
+            for (const auto &entry : block.rows[i].upper)
+                if (entry.first >= n)
+                    load[entry.first - n] -= entry.second * q[i];
+        checkFinite(load);
+    }
+    return load;
+}
+
+NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
+                                   std::size_t panelWidth, std::shared_ptr<const Factor> existing,
+                                   bool implicit, NativeSymbolicCache *symbolic)
+    : numeric(std::move(existing))
 {
     const auto n = block.interior;
     const auto count = block.rows.size();
     if (!panelWidth || n > count || block.nodes.size() != count)
         throw std::invalid_argument("invalid local block dimensions or panel width");
     const auto b = count - n;
-    if (b && b >= std::numeric_limits<std::size_t>::max() / b)
+    if (!implicit && b && b >= std::numeric_limits<std::size_t>::max() / b)
         throw std::length_error("local Schur block too large");
-    packed.resize(offset(b));
-    reduced.resize(b);
-    std::vector<double> q(n);
-    std::vector<std::vector<Entry>> coupling(b);
+    traceSize = implicit ? 0 : b;
+    packed.resize(offset(traceSize));
+    std::vector<std::vector<Entry>> coupling(traceSize);
     for (std::size_t i = 0; i < count; ++i) {
         const auto &row = block.rows[i];
-        if (!std::isfinite(row.rhs))
-            throw std::invalid_argument("non-finite local load");
-        (i < n ? q[i] : reduced[i - n]) = row.rhs;
         for (const auto &entry : row.upper) {
             const auto j = entry.first;
             if (j < i || j >= count || !std::isfinite(entry.second))
                 throw std::invalid_argument("invalid local upper triangle");
+            if (implicit)
+                continue;
             if (i >= n)
                 packed[offset(j - n) + i - n] = entry.second;
             else if (j >= n)
@@ -164,16 +273,41 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         }
     }
 
-    const auto start = std::chrono::steady_clock::now();
-    factor(domain, block);
-    factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    if (!n || !b)
+    if (!numeric) {
+        const auto start = std::chrono::steady_clock::now();
+        if (symbolic && n) {
+            NativeSymbolicCache::Pattern key(block);
+            const auto it = symbolic->domains.find(domain);
+            if (it != symbolic->domains.end() && it->second->nodes == key.nodes &&
+                it->second->edges == key.edges) {
+                numeric = std::make_shared<Factor>(domain, block, *it->second);
+                reusedPattern = true;
+                patternBytes = it->second->bytes();
+            } else {
+                // A miss uses the original combined symbolic/numeric
+                // algorithm. Save only its structural output.
+                numeric = std::make_shared<Factor>(domain, block);
+                key.order.reserve(n);
+                key.offsets.reserve(n + 1);
+                key.rows.reserve(numeric->lower.size());
+                for (const auto &pivot : numeric->pivots) {
+                    key.order.push_back(pivot.row);
+                    key.offsets.push_back(pivot.offset);
+                }
+                key.offsets.push_back(numeric->lower.size());
+                for (const auto &entry : numeric->lower)
+                    key.rows.push_back(entry.first);
+                patternBytes = key.bytes();
+                symbolic->domains[domain] = std::make_shared<const NativeSymbolicCache::Pattern>(std::move(key));
+            }
+        } else {
+            numeric = std::make_shared<Factor>(domain, block);
+        }
+        factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    }
+    reduced = condenseLoad(block);
+    if (implicit || !n || !b)
         return;
-    solvePanel(q, 1);
-    for (std::size_t j = 0; j < b; ++j)
-        for (const auto &entry : coupling[j])
-            reduced[j] -= entry.second * q[entry.first];
-    checkFinite(reduced);
 
     // S = Kbb - Kib^T solve(Kii, Kib). Discard each solved panel.
     std::vector<double> work;
@@ -199,7 +333,7 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
 
 double NativeLocalSchur::coefficient(std::size_t i, std::size_t j) const
 {
-    if (i >= reduced.size() || j >= reduced.size())
+    if (i >= traceSize || j >= traceSize)
         throw std::out_of_range("invalid local trace index");
     return packed[offset(std::max(i, j)) + std::min(i, j)];
 }

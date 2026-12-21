@@ -3,14 +3,35 @@
 
 #include "NativeLocalBlock.h"
 
+#include <map>
+#include <memory>
+
 namespace femm {
+
+// M3 keeps one immutable symbolic LDL^T plan per private domain. No
+// coefficients, loads, trace couplings or numerical factors survive here.
+class NativeSymbolicCache {
+    friend class NativeLocalSchur;
+    friend class NativeRetainedSystem;
+    struct Pattern {
+        std::vector<mesh::MeshIndex> nodes;
+        std::vector<std::pair<std::size_t, std::size_t>> edges;
+        // Filled columns in pivot order, with rows in original local order.
+        std::vector<std::size_t> order, offsets, rows;
+
+        explicit Pattern(const NativeLocalBlock &block);
+        std::size_t bytes() const;
+    };
+    std::map<std::size_t, std::shared_ptr<const Pattern>> domains;
+};
 
 // Diagnostic real SPD interior factorisation. All indices presented to the
 // caller stay in the original local order, independent of pivot order.
 class NativeLocalSchur {
 public:
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                     std::size_t panelWidth = 32);
+                     std::size_t panelWidth = 32, bool implicit = false,
+                     NativeSymbolicCache *symbolic = nullptr);
 
     double coefficient(std::size_t i, std::size_t j) const;
     const std::vector<double> &load() const { return reduced; }
@@ -18,15 +39,18 @@ public:
 
     // After scattering S and g, only the triangular solve is needed.
     void releaseTrace() {
+        traceSize = 0;
         std::vector<double>().swap(packed);
         std::vector<double>().swap(reduced);
     }
     std::size_t factorBytes() const {
-        return pivots.size() * sizeof(Pivot) + lower.size() * sizeof(Entry);
+        return numeric->pivots.size() * sizeof(Pivot) + numeric->lower.size() * sizeof(Entry);
     }
-    std::size_t factorEntries() const { return pivots.size() + lower.size(); }
+    std::size_t factorEntries() const { return numeric->pivots.size() + numeric->lower.size(); }
     std::size_t packedBytes() const { return packed.size() * sizeof(double); }
     std::size_t panelBytes() const { return panelSize * sizeof(double); }
+    bool symbolicHit() const { return reusedPattern; }
+    std::size_t symbolicBytes() const { return patternBytes; }
     double factorSeconds() const { return factorTime; }
 
 private:
@@ -35,13 +59,27 @@ private:
         double diagonal;
     };
     using Entry = std::pair<std::size_t, double>;
-    std::vector<Pivot> pivots;
-    std::vector<Entry> lower;
+    struct Factor {
+        Factor(std::size_t domain, const NativeLocalBlock &block);
+        Factor(std::size_t domain, const NativeLocalBlock &block,
+               const NativeSymbolicCache::Pattern &pattern);
+        std::vector<Pivot> pivots;
+        std::vector<Entry> lower;
+    };
+    std::shared_ptr<const Factor> numeric;
+    std::size_t traceSize = 0;
     std::vector<double> packed, reduced;
     std::size_t panelSize = 0;
+    bool reusedPattern = false;
+    std::size_t patternBytes = 0;
     double factorTime = 0.;
 
-    void factor(std::size_t domain, const NativeLocalBlock &block);
+    // Only the cache may supply an already verified Kii factor.
+    friend class NativeBlockCache;
+    NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
+                     std::size_t panelWidth, std::shared_ptr<const Factor> existing, bool implicit,
+                     NativeSymbolicCache *symbolic = nullptr);
+    std::vector<double> condenseLoad(const NativeLocalBlock &block) const;
     void solvePanel(std::vector<double> &values, std::size_t width) const;
 };
 
