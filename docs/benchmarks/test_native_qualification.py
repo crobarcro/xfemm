@@ -8,8 +8,8 @@ from fixed_motion import ANGLES, LIMIT, check_coordinates, check_pairs, check_se
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
-from matched import COUNTS, check_size, series_cases
-from matched_report import compare_mesh
+from matched import COUNTS, COLD_ORDERS, check_size, cold_cases, series_cases
+from matched_report import compare_mesh, check_work as check_matched_work
 from motion_cost import COARSE, check_point, summarize, check_anchor
 
 
@@ -57,6 +57,23 @@ class QualificationTests(unittest.TestCase):
                 compare_mesh(([dict(ref)], bad), ([ref], field))
         with self.assertRaises(ValueError):
             compare_mesh(([dict(ref, air=4)], trial), ([ref], field))
+
+    def test_matched_hybrid_lifetime(self):
+        work = dict(domains=14, assemblies=6, corrections=1, builds=14, hits=56,
+                    symbolic_hits=0, inner_residual=1e-12, private_residual=1e-12, full_residual=1e-12)
+        for i in (0, 1):
+            check_matched_work(work, "nonlinear", 6, "hybrid", "warm", i)
+        with self.assertRaises(ValueError):
+            check_matched_work(dict(work, builds=0, hits=70), "nonlinear", 6, "hybrid", "warm", 1)
+
+    def test_order_balance(self):
+        for div in (1, 6):
+            orders = ["".join(m[0].upper() for m, v, load, _ in cold_cases(div, run)
+                              if v == "legacy" and load == "loaded")
+                      for run in range(1, len(COLD_ORDERS) + 1)]
+            self.assertEqual(tuple(orders), COLD_ORDERS)
+            self.assertEqual(len(set(orders)), 6)
+            self.assertTrue(all(sorted(order) == list("CMN") for order in orders))
 
     def test_pairs(self):
         for (density, div), (drawing, tiled) in COUNTS.items():

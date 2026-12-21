@@ -88,6 +88,11 @@ def check_size(row, density, div, method):
         raise ValueError(f"incorrect mesh {row}")
 
 
+# I1's first pass visits the three loaded packed paths in N, C, M order,
+# interspersed with other controls. Complete all six orderings.
+COLD_ORDERS = ("NCM", "NMC", "CMN", "MNC", "MCN", "CNM")
+
+
 def cold_cases(divisor, run):
     if run == 1:
         for div, method, variant, load, flags in i1.cases():
@@ -99,12 +104,13 @@ def cold_cases(divisor, run):
         for method in ("conventional", "materialized", "native"):
             yield method, "gamg", "loaded", []
     else:
-        for method in ("native", "materialized", "conventional"):
-            yield method, "legacy", "loaded", []
+        paths = {"N": "native", "C": "conventional", "M": "materialized"}
+        for code in COLD_ORDERS[run - 1]:
+            yield paths[code], "legacy", "loaded", []
 
 
 def cold(root, run):
-    for density in (("coarse", "dense") if run == 1 else ("dense", "coarse")):
+    for density in (("coarse", "dense") if run % 2 else ("dense", "coarse")):
         for div in (6, 1):
             data = directory(root, density, div, "original")
             for method, variant, load, flags in cold_cases(div, run):
@@ -223,7 +229,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=Path(__file__).parent)
     args = parser.parse_args()
     if args.mode == "cold":
-        for run in (1, 2):
+        for run in range(1, len(COLD_ORDERS) + 1):
             cold(args.root, run)
     elif args.mode == "series":
         run_bank(args.root)
