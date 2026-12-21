@@ -24,7 +24,11 @@ The times below cover the complete native session solve, including ordering, ass
 
 For a separate check across orderings, invert the permutation before comparing the final potential in logical node order. The relative L2 differences from CM were 1.80e-11 for sector RCM, 6.02e-11 for sector template and 5.83e-11 for ring template. The sector comparison used an extra packed run per ordering whose hash matched the timed runs.
 
-The [5 A replay](performance-guide.md#did-the-earlier-speedup-reproduce)
+The [60° replay](performance-guide.md#sector-storage-at-5-a) compares
+all three orderings on 19,061 and 40,329 nodes. Only the dense resolution
+has an original archive here.
+
+The [full-ring 5 A replay](performance-guide.md#did-the-earlier-speedup-reproduce)
 matched the iteration histories on a different host. Its four measured
 ratios ranged from 1.86× to 2.42×. The two original ring ratios above
 come from a single pair per ordering.

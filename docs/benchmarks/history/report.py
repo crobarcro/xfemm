@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from replay import controls, digest, identity, matched
+from replay import controls, digest, groups, identity, matched
 from matched_report import DRIVES, compare_mesh, physical, series
 from native_qualification import compare, load_export, write_tables
 
@@ -121,9 +121,9 @@ def measure(root, reference, group):
             yield points, summary(data, points, order, times)
 
 
-def report(root, reference, output):
+def report(root, reference, output, sector=False):
     points, summaries, raw = [], [], []
-    for group in matched.groups():
+    for group in groups(sector):
         for rows, record in measure(root, reference, group):
             if rows is None:
                 raw.append(record)
@@ -138,4 +138,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("root", "reference", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--sector", action="store_true", help="check and export only 60 degrees")
     report(**vars(parser.parse_args()))

@@ -5,10 +5,38 @@ import unittest
 
 import numpy as np
 
+from replay import groups
+from storage import sector_error
 from report import DRIVES, controls, coupling, diagnostic, load_export, matched
 
 
 class ReplayTests(unittest.TestCase):
+    def test_sector_size_pairs(self):
+        self.assertEqual(list(groups(False)), list(matched.groups()))
+        self.assertEqual(set(groups(True)), {(density, 6, steel) for density in ("coarse", "dense")
+                                            for steel in ("linear", "nonlinear")})
+        for density, div, _ in groups(True):
+            (n, m), (tiled_n, tiled_m) = matched.COUNTS[density, div]
+            self.assertLess(abs(tiled_n / n - 1), .0005)
+            self.assertLess(abs(tiled_m / m - 1), .0005)
+
+    def test_sector_permutation(self):
+        with TemporaryDirectory() as tmp:
+            reference, trial = Path(tmp) / "cm", Path(tmp) / "rcm"
+            xy = np.array([[0., 1., 0.], [0., 0., 1.]])
+            a = np.array([1., 2., 3.])
+            xy.tofile(str(reference) + ".xy")
+            a.tofile(reference)
+            xy[:, ::-1].tofile(str(trial) + ".xy")
+            a[::-1].tofile(trial)
+            self.assertEqual(sector_error(reference, trial, 3), 0.)
+            a.tofile(trial)
+            with self.assertRaisesRegex(ValueError, "field mismatch"):
+                sector_error(reference, trial, 3)
+            xy[:, [0, 1, 1]].tofile(str(trial) + ".xy")
+            with self.assertRaisesRegex(ValueError, "coordinate mismatch"):
+                sector_error(reference, trial, 3)
+
     def test_selection(self):
         for _, div, steel in matched.groups():
             cases = {c[0]: c for c in matched.series_cases(steel, div)}
