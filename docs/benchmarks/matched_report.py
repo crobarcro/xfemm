@@ -74,7 +74,9 @@ def check_work(d, steel, div, plan, mode, i):
                     or d["symbolic_hits"] != d["builds"] - (0 if i else domains)):
                 raise ValueError("unexpected Newton reuse")
         elif plan == "hybrid":
-            if not d["hits"] or not d["domains"] or d["builds"] != (0 if i else d["domains"]):
+            # Hybrid numerical blocks live for one Newton attempt, including warm solves.
+            if (d["domains"] != 14 or d["builds"] != 14 or d["hits"] != 14 * (steps - 1)
+                    or d["symbolic_hits"]):
                 raise ValueError("unexpected hybrid reuse")
         elif (d["builds"] != (domains + 1) * d["sets"] or d["budget"] != (32 if plan == "short-tiles" else 128)
               or d["discarded"] != d["budget"] * d["restarts"]):
@@ -174,7 +176,14 @@ def measure(root, density, div, steel):
         if label != "untiled":
             physical(points, redraw)
         costs[label] = [row["cumulative_s"] for row in points]
-        yield points, summarize(points, costs, previous)
+        summary = summarize(points, costs, previous)
+        if case[3] != "ordinary":
+            controls = [costs[name] for name, _, _, plan, *_ in matched.series_cases(steel, div)
+                        if plan == "ordinary"]
+            best = [min(prefix) for prefix in zip(*controls)]
+            summary["ahead_best_ordinary"] = sustained(costs[label], best) or "none"
+            summary["vs_best_ordinary"] = costs[label][-1] / best[-1] - 1
+        yield points, summary
 
 
 def report(root, output):

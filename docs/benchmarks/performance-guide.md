@@ -172,6 +172,159 @@ For each 1.25 A cold solve the first comparison uses **untiled packed PCG**. The
 | H2 | 2.67 · 47.2 · -31.3% · +3.3% | 7.00 · 75.2 · -8.5% · +9.7% | Template GAMG |
 | H1 + H2 | 2.85 · 48.2 · -26.7% · +6.8% | 5.85 · 77.3 · -23.5% · -16.5% | H2 |
 
+## What equal node counts leave out
+
+The material counts below are triangle counts. The same number of
+unknowns can put very different resolution into the coils, magnets and
+air. More air triangles can also reduce the proportion of nonlinear work.
+The independent drawing measures the complete workflow at a comparable
+size. For the solver comparison use the expanded and native runs sharing
+the tiled triangulation.
+
+| Drawing | Nodes | Triangles | Air | Magnets | Steel | Coils |
+|---|---:|---:|---:|---:|---:|---:|
+| 360° · coarse · untiled | 101,773 | 201,717 | 28,644 | 1,737 | 87,496 | 83,840 |
+| 360° · coarse · tiled | 101,784 | 200,616 | 66,504 | 1,686 | 75,366 | 57,060 |
+| 360° · dense · untiled | 240,870 | 479,728 | 69,338 | 3,662 | 215,290 | 191,438 |
+| 360° · dense · tiled | 240,906 | 478,500 | 121,890 | 5,916 | 201,006 | 149,688 |
+| 60° · coarse · untiled | 19,052 | 37,333 | 7,936 | 291 | 15,134 | 13,972 |
+| 60° · coarse · tiled | 19,061 | 37,320 | 14,059 | 336 | 13,331 | 9,594 |
+| 60° · dense · untiled | 40,313 | 79,776 | 11,202 | 555 | 36,106 | 31,913 |
+| 60° · dense · tiled | 40,329 | 79,750 | 20,315 | 986 | 33,501 | 24,948 |
+
+| Max absolute differences | Torque N m | Flux linkage Wb turns | Voltage V | Fx / Fy N |
+|---|---:|---:|---:|---:|
+| 60° · coarse · linear | 0.1651 | 0.0001366 | 1.705e-13 | — |
+| 60° · dense · linear | 0.03794 | 5.327e-05 | 4.832e-13 | — |
+| 360° · coarse · linear | 0.2051 | 0.001109 | 4.547e-12 | 0.2926 / 0.4313 |
+| 360° · dense · linear | 0.02394 | 0.0003328 | 3.183e-12 | 0.7563 / 0.1408 |
+
+These are maximum absolute differences between expanded and independent
+results across the six drives at each resolution. Sector force is omitted
+because the AGE resultant requires a full ring. The same-mesh comparison
+instead matches every coordinate bijectively within 10⁻¹² m and checks
+the entire potential field, phase currents, linkages, voltages, torque
+and ring force against expanded output. No interpolation onto the redraw
+enters that check. The independent linear torque difference decreased
+with refinement, but the ring force differences did not decrease in
+both components. Do not infer convergence from node counts or solver
+agreement on one mesh.
+
+## Reading the six-point tables
+
+Use these for repeated solutions and condensation. Each row starts a
+fresh process, meshes once, then solves and post-processes **all six**
+operating points. Degrees are inner AGE angles with the outer side at zero.
+The independent drawing has the same three phase currents. This sequence
+changes phase balance across the whole machine. Local slot reversals have
+separate [qualification results](native-qualification.md).
+
+| Point | Degrees | Phase currents in A |
+|---|---:|---|
+| 1 | 5 | +1.25, −0.625, −0.625 |
+| 2 | 5.25 | +1.25, −0.625, −0.625 |
+| 3 | 11.25 | +1.25, −0.625, −0.625 |
+| 4 | 11.25 | +5, −2.5, −2.5 |
+| 5 | 11.25 | −1.25, +0.5, +0.25 |
+| 6 | 11.25 | 0, 0, 0 |
+
+The linear study fixes relative permeability at 1777. Nonlinear uses
+the fixture's 1117 Steel curve. This tests the historic numerical problem.
+Use the separate in-range steel study below for eccentric motion.
+
+**Each cell gives summed solve seconds, total seconds, peak MiB, change
+in total versus untiled (U), and change in total versus the named previous
+method (P).** Total includes input, mesh, setup, edits, solves and FPProc
+loads and circuits. Field export and external comparison are excluded.
+Negative changes save time. Each case is one isolated series, so small
+differences need replication. All use precision 10⁻¹². Native nonlinear
+runs require a final residual check even for a cold solve. The ordinary
+expanded path uses its existing convergence test. The stronger checks
+and extra outputs put these on a different clock from the 5° cold table.
+
+* `global` is native packed PCG with global ordering. `template` changes
+  the order. `packed` adds H1 and H2. The subsequent rows keep both.
+  `gamg` uses PETSc with reusable interpolation and template ordering.
+* A `seed` uses the preceding solution after a cold first point. Other
+  rows start each field cold. The session itself lives for all six solves.
+  `fresh` also rebuilds linear local operators at every point.
+* `tiles` and `triples` are explicit retained systems with one domain per
+  tile or groups of three adjacent stator tiles. `implicit` applies the
+  Schur correction during PCG. `hybrid` keeps nonlinear regions global.
+  `lagged-tiles` and `short-tiles` use an older factor as a preconditioner
+  with trial limits of 128 and 32 iterations. These last three use seeds.
+  `tiles-gamg` changes the seeded trace solver.
+
+## Linear steel over six operating points
+
+### Full ring with linear steel
+
+| Variant | Coarse · solve s, total s, MiB, Δ U, Δ P | Dense · solve s, total s, MiB, Δ U, Δ P | Previous |
+|---|---:|---:|---:|
+| untiled | 46.24 · 52.96 · 207.6 · — · — | 138.44 · 157.78 · 430.3 · — · — | — |
+| expanded | 37.65 · 43.56 · 212.1 · -17.8% · -17.8% | 130.37 · 145.15 · 484.1 · -8.0% · -8.0% | untiled |
+| global | 27.27 · 31.79 · 201.4 · -40.0% · -27.0% | 122.17 · 140.02 · 433.2 · -11.3% · -3.5% | expanded |
+| template | 27.54 · 32.94 · 230.2 · -37.8% · +3.6% | 122.82 · 144.01 · 543.0 · -8.7% · +2.9% | global |
+| packed | 28.63 · 34.84 · 202.1 · -34.2% · +5.7% | 92.96 · 107.87 · 444.8 · -31.6% · -25.1% | template |
+| seed | 27.41 · 33.59 · 197.9 · -36.6% · -3.6% | 93.87 · 108.95 · 461.4 · -30.9% · +1.0% | packed |
+| gamg | 51.93 · 57.72 · 308.3 · +9.0% · +65.7% | 152.71 · 167.33 · 744.7 · +6.0% · +55.1% | packed |
+| gamg-seed | 61.19 · 68.92 · 308.3 · +30.1% · +19.4% | 162.18 · 177.64 · 680.4 · +12.6% · +6.2% | gamg |
+| tiles-fresh | 27.98 · 34.13 · 273.0 · -35.6% · -2.0% | 89.24 · 103.07 · 619.7 · -34.7% · -4.4% | packed |
+| tiles | 15.54 · 20.28 · 298.4 · -61.7% · -40.6% | 43.36 · 58.53 · 624.7 · -62.9% · -43.2% | tiles-fresh |
+| tiles-seed | 21.63 · 27.83 · 298.8 · -47.5% · +37.2% | 42.46 · 58.56 · 626.3 · -62.9% · +0.1% | tiles |
+| triples-fresh | 32.72 · 38.06 · 261.8 · -28.1% · +9.2% | 143.21 · 158.16 · 597.4 · +0.2% · +46.6% | packed |
+| triples | 16.34 · 22.47 · 276.8 · -57.6% · -41.0% | 43.32 · 58.29 · 633.4 · -63.1% · -63.1% | triples-fresh |
+| triples-seed | 16.48 · 22.55 · 277.5 · -57.4% · +0.4% | 40.84 · 55.31 · 635.4 · -64.9% · -5.1% | triples |
+
+### Sector with linear steel
+
+| Variant | Coarse · solve s, total s, MiB, Δ U, Δ P | Dense · solve s, total s, MiB, Δ U, Δ P | Previous |
+|---|---:|---:|---:|
+| untiled | 4.53 · 5.59 · 47.6 · — · — | 8.86 · 10.80 · 83.1 · — · — | — |
+| expanded | 4.25 · 5.43 · 53.7 · -2.8% · -2.8% | 6.52 · 7.96 · 96.9 · -26.3% · -26.3% | untiled |
+| global | 2.52 · 3.22 · 57.8 · -42.3% · -40.6% | 7.29 · 9.34 · 105.5 · -13.6% · +17.3% | expanded |
+| template | 3.47 · 4.65 · 58.5 · -16.8% · +44.3% | 7.62 · 9.71 · 106.9 · -10.1% · +4.0% | global |
+| packed | 3.30 · 4.19 · 51.1 · -25.0% · -9.9% | 5.96 · 7.59 · 92.4 · -29.7% · -21.8% | template |
+| seed | 3.59 · 4.94 · 50.5 · -11.7% · +17.7% | 5.34 · 6.76 · 90.5 · -37.4% · -10.9% | packed |
+| gamg | 6.38 · 7.25 · 65.9 · +29.7% · +72.9% | 14.62 · 16.56 · 114.7 · +53.3% · +118.2% | packed |
+| gamg-seed | 6.18 · 6.97 · 66.2 · +24.7% · -3.9% | 12.42 · 13.88 · 114.1 · +28.5% · -16.2% | gamg |
+| tiles-fresh | 5.10 · 5.93 · 65.9 · +6.1% · +41.4% | 11.80 · 13.25 · 116.0 · +22.6% · +74.5% | packed |
+| tiles | 4.19 · 5.05 · 71.0 · -9.6% · -14.8% | 5.34 · 6.82 · 127.7 · -36.8% · -48.5% | tiles-fresh |
+| tiles-seed | 4.12 · 5.10 · 70.7 · -8.8% · +0.9% | 6.66 · 8.64 · 128.0 · -20.0% · +26.6% | tiles |
+| implicit-fresh | 2.92 · 3.71 · 59.9 · -33.6% · -11.5% | 13.34 · 15.19 · 107.4 · +40.6% · +100.0% | packed |
+| implicit | 1.50 · 2.20 · 63.2 · -60.7% · -40.8% | 5.59 · 8.10 · 117.4 · -25.0% · -46.7% | implicit-fresh |
+| implicit-seed | 1.44 · 2.14 · 63.0 · -61.7% · -2.6% | 4.07 · 5.58 · 119.9 · -48.4% · -31.2% | implicit |
+
+### When did setup pay back?
+
+For each prefix, take the lowest cumulative total among all eight
+ordinary rows from untiled through gamg-seed. Find the first point after
+which the candidate stays strictly faster through point six, including
+that point. A dash means no sustained lead on this schedule. The
+[summary](matched-series-summary.csv) also reports the first sustained
+lead over untiled and over each variant's immediate predecessor.
+[Point data](matched-series.csv) includes phase clocks and work counts.
+
+| Linear candidate | Coarse ring | Dense ring | Coarse sector | Dense sector |
+|---|---:|---:|---:|---:|
+| Cached explicit tiles | 2 | 2 | — | — |
+| Cached explicit tiles, seeded | 1 | 1 | — | — |
+| Cached triples | 2 | 2 | n/a | n/a |
+| Cached triples, seeded | 3 | 2 | n/a | n/a |
+| Cached implicit | n/a | n/a | 2 | — |
+| Cached implicit, seeded | n/a | n/a | 2 | 4 |
+
+The first solve has no seed. Different first-point rankings between
+seed policies reflect run variability. Use these counts as evidence
+for testing a repeated workload. The crossover can move.
+On the coarse ring, caching explicit tiles cut the total from 34.13 s
+to 20.28 s. Against the fastest ordinary method at 31.79 s this saved
+36% at the cost of 97 MiB more peak memory. On the dense ring the
+corresponding saving was 46% with 180 MiB more. The retained solve is
+most attractive when the operator can be reused and memory permits.
+The [longer L9 sweeps](native-qualification.md) separate changes of
+angle and load and include local slot excitation.
+
 ## Eccentric ring over nine positions
 
 The [coarse runs](coarse-motion-summary.csv) backfill the [dense
