@@ -65,7 +65,8 @@ assembly and preconditioner setup separately, and measure peak memory
 on identical loads. This experiment retains the full tangent and
 checks each solve. The processes shared a four-CPU Xeon Platinum 8573C
 VM with 16 GiB of RAM. Neither process time nor memory isolates the
-hybrid path. Full-ring and warm-started nonlinear solves remain open.
+hybrid path. [M5](native-warm.md) adds warm-started sector solves.
+Full-ring nonlinear qualification remains open.
 
 ## From the analytical system to the sector
 

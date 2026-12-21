@@ -94,12 +94,72 @@ void reject(F operation)
     throw std::runtime_error("invalid retained assembly accepted");
 }
 
+// An identity preconditioner is deliberately poor for the new coupled
+// tangent. Applying it directly would return b instead of (1,2,-1).
+void poorLaggedFactors()
+{
+    auto field = create_backend<double>(default_backend_kind());
+    check(field && field->create(3, 0));
+    for (int i = 0; i < 3; ++i)
+        field->put(1., i, i);
+    NativeLaggedNewton lagged(*field, {1, mesh::ElementPartition::Global, 2});
+    field->put(4096., 0, 0);
+    field->put(-2., 0, 1);
+    field->put(3., 1, 1);
+    field->put(-1., 1, 2);
+    field->put(2., 2, 2);
+    auto &b = field->rhs();
+    b[0] = 4092.;
+    b[1] = 5.;
+    b[2] = -4.;
+    auto &x = field->solution();
+    std::fill(x.begin(), x.end(), 7.);
+    try {
+        lagged.solve(*field, 1.e-13, nullptr, 1);
+        check(false);
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("iteration limit") != std::string::npos);
+    }
+    for (double v : x)
+        close(v, 7.);
+    const auto report = lagged.solve(*field, 1.e-13);
+    check(report.iterations >= 3 && report.residual < 1.e-12);
+    close(x[0], 1.);
+    close(x[1], 2.);
+    close(x[2], -1.);
+    int discarded = 0;
+    const std::vector<std::size_t> owners{1, mesh::ElementPartition::Global, 2};
+    const auto refreshed = lagged.solveNext(*field, 1.e-13, owners, discarded, 1);
+    check(discarded == 1 && refreshed.iterations == 2 && refreshed.implicit.applications == 3);
+    check(refreshed.implicit.preconditionerSolves == 2 && refreshed.implicit.localSolves == 8);
+    close(x[0], 1.);
+    close(x[1], 2.);
+    close(x[2], -1.);
+    check(lagged.solveNext(*field, 1.e-13, owners, discarded).iterations == 1 && discarded == 0);
+    const std::vector<double> exact{1., 2., -1.};
+    check(lagged.solve(*field, 1.e-13, &exact).iterations == 0);
+    std::fill(b.begin(), b.end(), 0.);
+    check(lagged.solve(*field, 1.e-13, &exact).iterations == 0);
+    for (double v : x)
+        close(v, 0.);
+    field->put(-4096., 0, 0);
+    b[0] = 1.;
+    try {
+        lagged.solve(*field, 1.e-13);
+        check(false);
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("non-SPD") != std::string::npos);
+    }
+}
+
 // Two cubic interior laws, one shared trace t and a prescribed d=1.25.
 // F = (2a+a^3-t-d-.75, 4t-a-b-4, 3b+b^3-t+5, 2(d-1.25)).
 // After imposing d the exact root is (1,1,-1,1.25).
 void analyticalNewton()
 {
+    NativeSymbolicCache cache;
     const auto global = mesh::ElementPartition::Global;
+    std::unique_ptr<NativeLaggedNewton> lagged;
     std::vector<double> u{.5, -.25, .25, 0.};
     for (int step = 0; step < 10; ++step) {
         const double a = u[0], b = u[2];
@@ -135,11 +195,29 @@ void analyticalNewton()
                 close(rhs[3], 2.*(1.25 - u[3]));
             }
             auto &x = field->solution();
+            if (!lagged)
+                lagged = std::make_unique<NativeLaggedNewton>(*field, std::vector<std::size_t>{7, global, 9, global});
+            const auto pcg = lagged->solve(*field, 1.e-13, correction ? nullptr : &u);
+            check(pcg.residual < 1.e-11 && pcg.implicit.preconditionerSolves == std::size_t(pcg.iterations));
+            for (int j = 0; j < 4; ++j)
+                close(x[j], expected[j] - (correction ? u[j] : 0.));
             const auto result = NativeRetainedSystem::solveNewtonStep(
                 *field, *trace, {7, global, 9, global}, 1.e-13);
             check(result.recovered && result.reuse.factorBuilds == 2 &&
                   !result.reuse.factorHits && result.residual < 1.e-11);
             std::vector<double> recovered(x.begin(), x.end());
+            auto paired = create_backend<double>(default_backend_kind());
+            const auto parallel = NativeRetainedSystem::solveNewtonStep(
+                *field, *paired, {7, global, 9, global}, 1.e-13, &cache, nullptr, nullptr, true);
+            check(parallel.recovered && parallel.reuse.workers.pairs == 1 &&
+                  parallel.reuse.symbolicHits == (step || correction ? 2u : 0u) &&
+                  parallel.reuse.factorBuilds == 2 && parallel.values == result.values &&
+                  std::equal(recovered.begin(), recovered.end(), x.begin()));
+            for (int i = 0; i < 2; ++i) {
+                check(trace->rhs()[i] == paired->rhs()[i]);
+                for (int j = i; j < 2; ++j)
+                    check(trace->get(i, j) == paired->get(i, j));
+            }
             check(field->solve({}).converged);
             for (int j = 0; j < 4; ++j) {
                 close(recovered[j], x[j]);
@@ -165,6 +243,44 @@ void analyticalNewton()
     field->put(-1., 0, 1);
     reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, 2, global}, 1.e-12); });
     reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, global}, 1.e-12); });
+}
+
+// O2. Odd owner count, non-contiguous labels and either lane failing.
+// A failed build must leave the caller's pattern cache untouched.
+void pairedNewton()
+{
+    const auto global = mesh::ElementPartition::Global;
+    const std::vector<std::size_t> owners{7, 12, 19, global};
+    NativeSymbolicCache cache;
+    const auto run = [&](int bad) {
+        auto field = create_backend<double>(default_backend_kind());
+        auto trace = create_backend<double>(default_backend_kind());
+        check(field && trace && field->create(4, 0));
+        for (int i = 0; i < 3; ++i) {
+            field->put(i == bad ? -2. : 2., i, i);
+            field->put(-1., i, 3);
+            field->rhs()[i] = 1.;
+        }
+        field->put(4., 3, 3);
+        field->rhs()[3] = 1.;
+        auto r = NativeRetainedSystem::solveNewtonStep(
+            *field, *trace, owners, 1.e-13, &cache, nullptr, nullptr, true);
+        check(r.reuse.workers.pairs == 1 && r.reuse.factorBuilds == 3);
+        for (int i = 0; i < 4; ++i)
+            close(field->solution()[i], 1.);
+        return r.reuse.symbolicHits;
+    };
+    for (int bad : {0, 1, 2}) {
+        try {
+            run(bad);
+            check(false);
+        } catch (const std::runtime_error &e) {
+            check(std::string(e.what()).find("domain " + std::to_string(owners[bad]) + ":") !=
+                  std::string::npos);
+        }
+    }
+    check(run(-1) == 0);
+    check(run(-1) == 3);
 }
 
 // M4. F = (2x-t-1, 4t-x-y-4, 3y+y^3-t+5). Only y changes
@@ -216,6 +332,8 @@ void analyticalHybrid()
     close(u[2], -1.);
 }
 
+using Source = NativeReuseStatistics::Source;
+
 void implicitActions()
 {
     // Two private rows, two traces in reverse solver order. Kii^-1 =
@@ -257,6 +375,8 @@ void implicitActions()
             close(a[i], b[i]);
         const auto &r = result.reuse;
         check(!r.schurBytes && !r.schurBuilds && !r.schurHits && r.factorHits == (step == 1));
+        check(r.decisions.at(7).factor == (step == 1 ? Source::SameOwner : Source::Built));
+        check(r.decisions.at(7).schur == Source::NotRequested);
         check(result.implicit.applications == 3 && result.implicit.localSolves == 3 &&
               result.implicit.preconditionerSolves == 1);
         test.commitReuse();
@@ -285,7 +405,10 @@ void reuseOperators()
 {
     NativeBlockCache cache;
     const auto compare = [&](const NativeLocalBlock &a, const NativeLocalBlock &b,
-                             int factorMisses, int schurMisses, int within) {
+                             Source factor, Source schur, Source second) {
+        const int factorMisses = factor == Source::Built;
+        const int schurMisses = schur == Source::Built;
+        const int within = second == Source::WithinSolve;
         std::vector<double> control, actual;
         for (bool enabled : {false, true}) {
             NativeRetainedSystem s(3, {2}, NativeRecovery::KeepFactors, enabled ? &cache : nullptr);
@@ -296,6 +419,9 @@ void reuseOperators()
             check(r.loadBuilds == 2 && r.factorBuilds + r.factorHits == 2 &&
                   r.schurBuilds + r.schurHits == 2);
             if (enabled) {
+                check(r.decisions.size() == 2 && r.decisions.at(3).factor == factor &&
+                      r.decisions.at(3).schur == schur && r.decisions.at(9).factor == second &&
+                      r.decisions.at(9).schur == second);
                 check(int(r.factorBuilds) == factorMisses && int(r.schurBuilds) == schurMisses);
                 check(int(r.withinSolveHits) == within && r.keyBytes && r.factorBytes && r.schurBytes);
                 for (std::size_t i = 0; i < control.size(); ++i)
@@ -308,18 +434,18 @@ void reuseOperators()
     auto a = tile(2.), b = tile(0.);
     b.nodes = {17, 31};
     std::reverse(b.rows[0].upper.begin(), b.rows[0].upper.end());
-    compare(a, b, 1, 1, 1);
+    compare(a, b, Source::Built, Source::Built, Source::WithinSolve);
     a.rows[0].rhs = -1.;
     b.rows[1].rhs = 4.;
-    compare(a, b, 0, 0, 1);
+    compare(a, b, Source::SameOwner, Source::SameOwner, Source::WithinSolve);
     // Changing just Kbb, then Kib, must keep the interior factor.
     a.rows[1].upper.front().second += .5;
-    compare(a, b, 0, 1, 0);
+    compare(a, b, Source::SameOwner, Source::Built, Source::SameOwner);
     a.rows[0].upper[1].second = -.75;
-    compare(a, b, 0, 1, 0);
+    compare(a, b, Source::SameOwner, Source::Built, Source::SameOwner);
     // Even one representable increment is a miss. Nothing is rounded.
     a.rows[0].upper[0].second = std::nextafter(2., 3.);
-    compare(a, b, 1, 1, 0);
+    compare(a, b, Source::Built, Source::Built, Source::SameOwner);
 
     // A failed generation must not replace the last successful one.
     NativeRetainedSystem failed(3, {2}, NativeRecovery::KeepFactors, &cache);
@@ -334,7 +460,10 @@ void reuseOperators()
         failed.commitReuse();
         throw std::runtime_error("published failed assembly");
     } catch (const std::logic_error &) {}
-    compare(a, b, 0, 0, 0);
+    compare(a, b, Source::SameOwner, Source::SameOwner, Source::SameOwner);
+    // Swapping the operators between owners reuses both from the previous
+    // generation, but neither owner retained its own factor.
+    compare(b, a, Source::OtherOwner, Source::OtherOwner, Source::OtherOwner);
     reject([&] { NativeRetainedSystem bad(2, {1}, NativeRecovery::Refactor, &cache); });
 }
 
@@ -345,6 +474,8 @@ int main()
     try {
         reuseOperators();
         analyticalNewton();
+        pairedNewton();
+        poorLaggedFactors();
         analyticalHybrid();
         implicitActions();
         std::vector<double> x;

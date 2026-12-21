@@ -31,11 +31,12 @@ class FemmSession:
     """
 
     def __init__(self, filename: str | PathLike[str], *,
-                 template_cache: str | PathLike[str] | None = None):
-        """Create or reuse a local meshed-template cache for a tiled JSON model."""
+                 template_cache: str | PathLike[str] | None = None,
+                 rotor_frame: bool = False):
+        """Optionally cache tiled meshes and centre rotor functions on the moving shaft."""
         try:
             self._native: NativeSession | None = NativeSession(
-                str(filename), "" if template_cache is None else str(template_cache)
+                str(filename), "" if template_cache is None else str(template_cache), rotor_frame
             )
         except (RuntimeError, ValueError) as exc:
             raise XfemmError(str(exc)) from exc
@@ -84,9 +85,32 @@ class FemmSession:
             instance, sourceLabel, circuit, magnetisationRotation, currentScale
         )
 
-    def instancedInfo(self) -> dict[str, int | bool]:
+    def instancedInfo(self) -> dict[str, int | bool | float]:
         """Return instancing identities and counters for the current session."""
         return self._require_open().instanced_info()
+
+    def setNativeSolver(self, method: str, partition: str = "tiles",
+                        rotorAirMaterial: str = "") -> None:
+        """Select ordinary, linear, explicit, implicit, newton, hybrid or lagged.
+
+        Enable native instancing first. For panels or global partitions
+        supply the rotor air material name. See docs/native-session-options.md.
+        """
+        self._require_open().set_native_solver(method, partition, rotorAirMaterial)
+
+    def setTemplateOrdering(self, enabled: bool) -> None:
+        """Select template ordering before the first native solve."""
+        self._require_open().set_template_ordering(enabled)
+
+    def setEccentricPosition(self, name: str, mechanicalDegrees: float,
+                              motion: dict[str, float]) -> None:
+        """Replace the rotor pose. Lengths are metres, angles are degrees.
+
+        Supply rotorRadius and fixedRadius. Optional staticX/Y are in
+        stator axes, dynamicX/Y in rotor axes. radialAmplitude, order
+        (default 2) and phaseDegrees define a rotor-frame radial cosine.
+        """
+        self._require_open().set_eccentric_position(name, mechanicalDegrees, motion)
 
     def setNativeInstanced(self, enabled: bool) -> None:
         """Override the file's compressed planar solve default for this session."""

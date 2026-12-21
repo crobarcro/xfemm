@@ -70,10 +70,27 @@ separate controls. See [L6 results](benchmarks/native-recovery.md).
 
 ## Eccentric machine checks
 
-**Proposed extension for [J7, K6 and N3–N6](instanced-mesh-task-breakdown.md#next-work).**
-The existing jobs above qualify concentric machines. Keep their fixtures
-and tolerances unchanged. Add separate cases for [displaced geometry](instanced-mesh-distortion.md)
-and [recovered subdomain fields](instanced-mesh-condensation.md).
+**[J7 stationary comparison](benchmarks/static-offset.md) implemented.**
+The extended `native_machine_static_offset` test checks a linear
+balanced drive on the whole ring. It compares three phase currents,
+linkages, signed winding integrals, fields, energies, force components
+and torque without sliding elements. It reuses the independent G5.8
+fixture and the applicable limits. The existing jobs above qualify
+concentric machines.
+
+**[K1–K4 and K6 rotating controls](benchmarks/eccentric-machine.md).**
+Run `eccentric_machine` for the compact sweep and rotor-fixed modes.
+With extended tests enabled, `eccentric_machine_loads` checks drives,
+stress and coenergy derivatives on two independently generated meshes.
+`native_machine_eccentric_ring` checks a balanced 12-pole machine against
+the G5.8 drawing with the rotor moved and the gap filled before meshing.
+These are ordinary full-field solves. For recovered fields see the
+[N3 linear full-ring redraw](benchmarks/linear-motion.md) and
+[N4 nonlinear compact redraw](benchmarks/nonlinear-motion.md).
+[N6](benchmarks/motion-cost.md) compares all three circuits, both
+forces, signed torque and nodal fields against both warm controls
+on identical triangles. The nonlinear 12-pole steel extrapolates
+beyond its table, so its timings establish no extra physical range.
 
 | Check | Reference | Compare |
 | --- | --- | --- |

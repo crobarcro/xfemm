@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <numeric>
 #include <set>
@@ -95,16 +96,24 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
     auto &current = inserted.first->second;
     const auto old = previous.groups.find(key);
     Operator op;
+    using Source = NativeReuseStatistics::Source;
+    const auto last = previous.owners.find(domain);
+    Source source = Source::Built;
     const auto here = current.find(trace);
     if (here != current.end()) {
         op = here->second;
+        source = Source::WithinSolve;
         ++stats.withinSolveHits;
     } else if (old != previous.groups.end()) {
         const auto match = old->second.find(trace);
-        if (match != old->second.end())
+        if (match != old->second.end()) {
             op = match->second;
+            source = last != previous.owners.end() && last->second == op
+                ? Source::SameOwner : Source::OtherOwner;
+        }
     }
 
+    const auto schurSource = implicit ? Source::NotRequested : source;
     if (op) {
         ++stats.factorHits;
         if (!implicit)
@@ -112,10 +121,14 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
         load = op->condenseLoad(block);
     } else {
         std::shared_ptr<const NativeLocalSchur::Factor> factor;
-        if (!current.empty())
+        if (!current.empty()) {
             factor = current.begin()->second->numeric;
-        else if (old != previous.groups.end() && !old->second.empty())
+            source = Source::WithinSolve;
+        } else if (old != previous.groups.end() && !old->second.empty()) {
             factor = old->second.begin()->second->numeric;
+            source = last != previous.owners.end() && last->second->numeric == factor
+                ? Source::SameOwner : Source::OtherOwner;
+        }
         if (factor)
             ++stats.factorHits;
         else
@@ -138,6 +151,8 @@ NativeBlockCache::Operator NativeBlockCache::acquire(
         stats.schurBytes += op->packedBytes();
         current.emplace(std::move(trace), op);
     }
+    owners[domain] = op;
+    stats.decisions[domain] = {source, schurSource};
     return op;
 }
 
@@ -154,19 +169,26 @@ void NativeRetainedSystem::commitReuse()
 void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &block,
                                     const std::vector<int> &trace, std::vector<int> privateRows)
 {
+    insertBlock(domain, block, trace, std::move(privateRows), nullptr);
+}
+
+void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBlock &block,
+                                       const std::vector<int> &trace, std::vector<int> privateRows,
+                                       std::shared_ptr<NativeLocalSchur> fresh)
+{
     const auto start = RetainedClock::now();
     if (block.interior > block.rows.size() || trace.size() != block.rows.size() - block.interior)
         throw std::invalid_argument("incomplete Schur trace");
     if (recovering() && privateRows.size() != block.interior)
         throw std::invalid_argument("incomplete private row map");
     std::shared_ptr<const NativeLocalSchur> schur;
-    std::shared_ptr<NativeLocalSchur> fresh;
     std::vector<double> projected;
     const bool implicit = policy == NativeRecovery::Implicit;
     if (previous && block.interior) {
         schur = next.acquire(domain, block, *previous, reuse, projected, implicit);
     } else {
-        fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit, symbolicCache);
+        if (!fresh)
+            fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit, symbolicCache);
         schur = fresh;
         if (block.interior) {
             ++reuse.factorBuilds;
@@ -277,12 +299,11 @@ void NativeRetainedSystem::reserveSignedEdges()
 // trace principal block and trace RHS enter once, globally. Local blocks
 // contribute only the interior elimination terms. This also handles a seam
 // that acquired a new neighbour during signed averaging.
-NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
-    LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
-    const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
-    NativeBlockCache *linear)
+NativeRetainedSystem NativeRetainedSystem::extractNewton(
+    LinearSystemBackend<double> &field, const std::vector<std::size_t> &owners,
+    NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers)
 {
-    if (symbolic && linear)
+    if ((symbolic || twoWorkers) && linear)
         throw std::invalid_argument("conflicting Newton reuse policies");
     if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
         throw std::invalid_argument("incomplete Newton row ownership");
@@ -335,8 +356,7 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     });
     if (crossesDomains)
         throw std::invalid_argument("Newton edge joins two private domains");
-    for (auto &item : domains) {
-        auto &d = item.second;
+    const auto prepare = [](Domain &d) {
         auto &b = d.block;
         std::sort(d.boundary.begin(), d.boundary.end());
         d.boundary.erase(std::unique(d.boundary.begin(), d.boundary.end()), d.boundary.end());
@@ -347,29 +367,80 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
         for (const auto &entry : d.coupling)
             b.rows[std::get<0>(entry)].upper.emplace_back(
                 b.index(std::get<1>(entry), true), std::get<2>(entry));
-        system.addBlock(item.first, b, d.boundary, std::move(d.rows));
+    };
+
+    // Each lane owns its map of immutable pattern handles. Only the caller
+    // touches the trace, statistics and recovery list, in original owner
+    // order. At most two dense local corrections are live at once.
+    NativeSymbolicCache helper;
+    if (twoWorkers && symbolic)
+        helper = *symbolic;
+    using Owner = decltype(domains)::iterator;
+    const auto build = [](Owner entry, NativeSymbolicCache *cache, double &seconds) {
+        const auto start = RetainedClock::now();
+        auto result = std::make_shared<NativeLocalSchur>(entry->first, entry->second.block,
+                                                         32, false, cache);
+        seconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
+        return result;
+    };
+    const auto insert = [&](Owner entry, std::shared_ptr<NativeLocalSchur> ready) {
+        auto &d = entry->second;
+        system.insertBlock(entry->first, d.block, d.boundary, std::move(d.rows), std::move(ready));
         d = {};
+    };
+    for (auto it = domains.begin(); it != domains.end();) {
+        auto first = it++;
+        prepare(first->second);
+        if (!twoWorkers || it == domains.end()) {
+            insert(first, nullptr);
+            continue;
+        }
+        auto second = it++;
+        prepare(second->second);
+        const auto start = RetainedClock::now();
+        double callerTime = 0., helperTime = 0.;
+        // launch::async prohibits deferred execution. If the caller throws,
+        // the future joins before the input blocks or timers go out of scope.
+        auto pending = std::async(std::launch::async, build, second,
+                                  symbolic ? &helper : nullptr, std::ref(helperTime));
+        auto left = build(first, symbolic, callerTime);
+        auto right = pending.get();
+        if (symbolic)
+            symbolic->domains[second->first] = helper.domains.at(second->first);
+        system.schurSeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
+        auto &workers = system.reuse.workers;
+        ++workers.pairs;
+        workers.callerSeconds += callerTime;
+        workers.helperSeconds += helperTime;
+        workers.imbalanceSeconds += std::abs(callerTime - helperTime);
+        insert(first, std::move(left));
+        insert(second, std::move(right));
     }
-    auto result = system.solve(trace, precision, &field);
+    return system;
+}
+
+NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
+    LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
+    const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
+    NativeBlockCache *linear, const std::vector<double> *fullSeed, bool twoWorkers)
+{
+    // Do not publish half a pair if either factorisation or recovery fails.
+    NativeSymbolicCache staged;
+    if (twoWorkers && symbolic)
+        staged = *symbolic;
+    auto system = extractNewton(field, owners, twoWorkers && symbolic ? &staged : symbolic,
+                                linear, twoWorkers);
+    auto result = system.solve(trace, precision, &field, fullSeed);
     // Only the next step of this attempt can see the operators. A failed
     // full residual check aborts the attempt and discards the cache.
     system.commitReuse();
+    if (twoWorkers && symbolic)
+        *symbolic = std::move(staged);
     return result;
 }
 
-NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
-                                                  double precision,
-                                                  LinearSystemBackend<double> *field,
-                                                  const std::vector<double> *fullSeed)
+std::vector<int> NativeRetainedSystem::coalesceUpper()
 {
-    if (fullSeed && (!field || fullSeed->size() != compact.size() ||
-        !std::all_of(fullSeed->begin(), fullSeed->end(), [](double v) { return std::isfinite(v); })))
-        throw std::invalid_argument("invalid full seed for retained solve");
-    if (recovering() != bool(field) || field == &backend)
-        throw std::invalid_argument("recovery needs a separate full system");
-    const auto assemblyStart = RetainedClock::now();
-    if (policy != NativeRecovery::Implicit)
-        reserveSignedEdges();
     // Coalesce overlaps in insertion order. Count each symmetric partner
     // for AIJ preallocation, before the backend applies signed constraints.
     std::vector<int> sizes(full.size());
@@ -391,6 +462,23 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
         }
         row.resize(used);
     }
+    return sizes;
+}
+
+NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
+                                                  double precision,
+                                                  LinearSystemBackend<double> *field,
+                                                  const std::vector<double> *fullSeed)
+{
+    if (fullSeed && (!field || fullSeed->size() != compact.size() ||
+        !std::all_of(fullSeed->begin(), fullSeed->end(), [](double v) { return std::isfinite(v); })))
+        throw std::invalid_argument("invalid full seed for retained solve");
+    if (recovering() != bool(field) || field == &backend)
+        throw std::invalid_argument("recovery needs a separate full system");
+    const auto assemblyStart = RetainedClock::now();
+    if (policy != NativeRecovery::Implicit)
+        reserveSignedEdges();
+    const auto sizes = coalesceUpper();
     const auto upperBytes = [&]() {
         std::size_t bytes = upper.size() * sizeof(upper.front());
         for (const auto &row : upper)
@@ -523,6 +611,62 @@ void NativeRetainedSystem::multiply(const std::vector<double> &x, std::vector<do
     stats.applySeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
 }
 
+namespace {
+struct PCGIterationLimit : std::runtime_error {
+    PCGIterationLimit() : std::runtime_error("native PCG iteration limit exceeded") {}
+};
+} // namespace
+
+// L8 and M6 both require a fixed SPD preconditioner per linear solve.
+// Recompute the true residual with the supplied current action at exit.
+template<class Multiply, class Precondition>
+static void checkedPCG(const std::vector<double> &rhs, std::vector<double> &x,
+                       std::vector<double> &product, bool seeded, double precision, int limit,
+                       Multiply multiply, Precondition precondition, NativeRetainedResult &result)
+{
+    using Vector = std::vector<double>;
+    const auto dot = [](const Vector &a, const Vector &b) {
+        return std::inner_product(a.begin(), a.end(), b.begin(), 0.);
+    };
+    Vector residual = rhs, direction(x.size());
+    const double b2 = dot(rhs, rhs);
+    if (seeded && b2 > 0.) {
+        multiply(x);
+        for (std::size_t i = 0; i < x.size(); ++i)
+            residual[i] -= product[i];
+    } else {
+        std::fill(x.begin(), x.end(), 0.);
+    }
+    double previousDot = 0.;
+    while (dot(residual, residual) > precision * precision * b2) {
+        if (result.iterations >= limit)
+            throw PCGIterationLimit();
+        auto z = precondition(residual);
+        const double rho = dot(residual, z);
+        const double beta = result.iterations ? rho / previousDot : 0.;
+        for (std::size_t i = 0; i < x.size(); ++i)
+            direction[i] = z[i] + beta * direction[i];
+        previousDot = rho;
+        multiply(direction);
+        const double curvature = dot(direction, product);
+        if (!(rho > 0. && curvature > 0.) || !std::isfinite(rho) || !std::isfinite(curvature))
+            throw std::runtime_error("non-SPD native PCG step");
+        const double alpha = rho / curvature;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            x[i] += alpha * direction[i];
+            residual[i] -= alpha * product[i];
+        }
+        ++result.iterations;
+    }
+    // Reapply the actual constrained operator independently of the recurrence.
+    multiply(x);
+    for (std::size_t i = 0; i < x.size(); ++i)
+        residual[i] = rhs[i] - product[i];
+    result.residual = std::sqrt(dot(residual, residual)) / (b2 > 0. ? std::sqrt(b2) : 1.);
+    if (!std::isfinite(b2) || !std::isfinite(result.residual) || result.residual > 1.e-5)
+        throw std::runtime_error("native PCG residual exceeds tolerance");
+}
+
 // Diagnostic PCG for the real SPD path only. Use a sparse factor of the
 // uncondensed trace principal submatrix as a preconditioner. No backend
 // matrix entries or Schur columns are requested by this solver.
@@ -596,7 +740,7 @@ NativeRetainedResult NativeRetainedSystem::solveImplicit(double precision,
     stats.setupSeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
 
     using Vector = std::vector<double>;
-    Vector expanded(n), action(n), rhs(m), x(m), direction(m), product(m);
+    Vector expanded(n), action(n), rhs(m), x(m), product(m);
     const auto project = [&](const Vector &input, Vector &output) {
         std::fill(output.begin(), output.end(), 0.);
         for (int i = 0; i < n; ++i)
@@ -609,57 +753,24 @@ NativeRetainedResult NativeRetainedSystem::solveImplicit(double precision,
         multiply(expanded, action, stats);
         project(action, product);
     };
-    const auto dot = [](const Vector &a, const Vector &b) {
-        return std::inner_product(a.begin(), a.end(), b.begin(), 0.);
-    };
     if (std::any_of(known.begin(), known.end(), [](double v) { return v != 0.; }))
         multiply(known, action, stats);
     for (int i = 0; i < n; ++i)
         action[i] = load[i] - action[i];
     project(action, rhs);
-    Vector residual = rhs;
-    const double b2 = dot(rhs, rhs);
-    // Gather one representative per free coordinate. Prescriptions and
-    // signed copies are always reconstructed from the current equations.
-    if (fullSeed && b2 > 0.) {
+    // Gather one representative per free coordinate.
+    if (fullSeed)
         for (int i = 0; i < n; ++i)
             if (parent[i] == i && column[i] >= 0)
                 x[column[i]] = (*fullSeed)[full[i]];
-        applyFree(x);
-        for (int i = 0; i < m; ++i)
-            residual[i] -= product[i];
-    }
-    double previousDot = 0.;
-    while (dot(residual, residual) > precision * precision * b2) {
-        if (result.iterations >= 10000)
-            throw std::runtime_error("implicit trace PCG iteration limit exceeded");
+    const auto precondition = [&](const Vector &residual) {
         const auto before = RetainedClock::now();
         auto z = preconditioner.solveInterior(residual);
         ++stats.preconditionerSolves;
         stats.preconditionerSeconds += std::chrono::duration<double>(RetainedClock::now() - before).count();
-        const double rho = dot(residual, z);
-        const double beta = result.iterations ? rho / previousDot : 0.;
-        for (int i = 0; i < m; ++i)
-            direction[i] = z[i] + beta * direction[i];
-        previousDot = rho;
-        applyFree(direction);
-        const double curvature = dot(direction, product);
-        if (!(rho > 0. && curvature > 0.) || !std::isfinite(rho) || !std::isfinite(curvature))
-            throw std::runtime_error("non-SPD implicit trace PCG step");
-        const double alpha = rho / curvature;
-        for (int i = 0; i < m; ++i) {
-            x[i] += alpha * direction[i];
-            residual[i] -= alpha * product[i];
-        }
-        ++result.iterations;
-    }
-    // Reapply the actual constrained operator independently of the recurrence.
-    applyFree(x);
-    for (int i = 0; i < m; ++i)
-        residual[i] = rhs[i] - product[i];
-    result.residual = std::sqrt(dot(residual, residual)) / (b2 > 0. ? std::sqrt(b2) : 1.);
-    if (!std::isfinite(b2) || !std::isfinite(result.residual) || result.residual > 1.e-5)
-        throw std::runtime_error("implicit trace residual exceeds tolerance");
+        return z;
+    };
+    checkedPCG(rhs, x, product, fullSeed != nullptr, precision, 10000, applyFree, precondition, result);
     for (int i = 0; i < n; ++i)
         expanded[i] += known[i];
     result.values = std::move(expanded);
@@ -711,6 +822,136 @@ void NativeRetainedSystem::recover(NativeRetainedResult &result,
         throw std::invalid_argument("incomplete recovered field");
     result.recovered = true;
     result.recoverySeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
+}
+
+NativeLaggedNewton::NativeLaggedNewton(LinearSystemBackend<double> &first,
+                                       const std::vector<std::size_t> &owners)
+    : blocks(NativeRetainedSystem::extractNewton(first, owners, nullptr, nullptr))
+{
+    if (!domains())
+        throw std::invalid_argument("lagged Newton requires private rows");
+    blocks.coalesceUpper();
+    NativeLocalBlock schur;
+    schur.interior = blocks.full.size();
+    schur.nodes.assign(blocks.full.begin(), blocks.full.end());
+    schur.rows.resize(schur.interior);
+    for (std::size_t i = 0; i < schur.interior; ++i)
+        schur.rows[i].upper.assign(blocks.upper[i].begin(), blocks.upper[i].end());
+    trace = std::make_unique<NativeLocalSchur>(mesh::ElementPartition::Global, schur);
+    bytes = trace->factorBytes();
+    blocks.upper.clear();
+    blocks.load.clear();
+    for (auto &block : blocks.recoveryBlocks) {
+        block.rhs.clear();
+        bytes += block.factor->factorBytes();
+    }
+}
+
+// Apply the inverse of the frozen block matrix to the current residual.
+// Both triangular sweeps use the same frozen coupling and private factors.
+std::vector<double> NativeLaggedNewton::apply(const std::vector<double> &r) const
+{
+    std::vector<double> reduced, work, z(r.size());
+    reduced.reserve(blocks.full.size());
+    for (int row : blocks.full)
+        reduced.push_back(r[row]);
+    for (const auto &block : blocks.recoveryBlocks) {
+        work.resize(block.rows.size());
+        for (std::size_t i = 0; i < work.size(); ++i)
+            work[i] = r[block.rows[i]];
+        work = block.factor->solveInterior(std::move(work));
+        for (const auto &e : block.coupling)
+            reduced[blocks.compact[e.traceRow]] -= e.value * work[e.local];
+    }
+    reduced = trace->solveInterior(std::move(reduced));
+    for (std::size_t i = 0; i < reduced.size(); ++i)
+        z[blocks.full[i]] = reduced[i];
+    for (const auto &block : blocks.recoveryBlocks) {
+        work.resize(block.rows.size());
+        for (std::size_t i = 0; i < work.size(); ++i)
+            work[i] = r[block.rows[i]];
+        for (const auto &e : block.coupling)
+            work[e.local] -= e.value * z[e.traceRow];
+        work = block.factor->solveInterior(std::move(work));
+        for (std::size_t i = 0; i < work.size(); ++i)
+            z[block.rows[i]] = work[i];
+    }
+    return z;
+}
+
+NativeRetainedResult NativeLaggedNewton::solveNext(LinearSystemBackend<double> &current, double precision,
+                                                   const std::vector<std::size_t> &owners,
+                                                   int &discarded, int trialLimit)
+{
+    if (trialLimit < 1 || trialLimit >= 4000)
+        throw std::invalid_argument("invalid lagged PCG trial limit");
+    discarded = 0;
+    const auto trial = RetainedClock::now();
+    try {
+        return solve(current, precision, nullptr, trialLimit);
+    } catch (const PCGIterationLimit &) {
+        // Never change the preconditioner inside a CG recurrence. No trial
+        // field was published. Start from zero on the same equation.
+        discarded = trialLimit;
+    }
+    const auto refresh = RetainedClock::now();
+    *this = NativeLaggedNewton(current, owners);
+    const auto ready = RetainedClock::now();
+    auto result = solve(current, precision, nullptr, 4000 - discarded);
+    result.implicit.discardedSeconds = std::chrono::duration<double>(refresh - trial).count();
+    result.implicit.setupSeconds = std::chrono::duration<double>(ready - refresh).count();
+    result.iterations += discarded;
+    result.implicit.applications += discarded;
+    result.implicit.preconditionerSolves += discarded;
+    result.implicit.localSolves += 2 * domains() * discarded;
+    return result;
+}
+
+NativeRetainedResult NativeLaggedNewton::solve(LinearSystemBackend<double> &current, double precision,
+                                               const std::vector<double> *seed, int maxIterations) const
+{
+    const auto n = blocks.compact.size();
+    if (current.dimension() != static_cast<int>(n) || !(precision > 0. && precision < 1.) ||
+        maxIterations <= 0 || (seed && (seed->size() != n ||
+        !std::all_of(seed->begin(), seed->end(), [](double x) { return std::isfinite(x); }))))
+        throw std::invalid_argument("invalid lagged Newton solve");
+
+    // Snapshot the current upper triangle once per step, including signed
+    // constraints and AGE entries. Never use the frozen matrix for J*p.
+    struct Entry { int i, j; double value; };
+    const auto snapshot = RetainedClock::now();
+    std::vector<Entry> entries;
+    current.for_each_matrix_entry([&](int i, int j, double value) {
+        if (value != 0.)
+            entries.push_back({i, j, value});
+    });
+    using Vector = std::vector<double>;
+    Vector rhs(current.rhs().begin(), current.rhs().end()), product(n), x(n);
+    if (seed)
+        x = *seed;
+    NativeRetainedResult result;
+    result.fullRows = blocks.full;
+    auto &stats = result.implicit;
+    stats.snapshotSeconds = std::chrono::duration<double>(RetainedClock::now() - snapshot).count();
+    stats.preconditionerBytes = bytes;
+    const auto multiply = [&](const Vector &v) {
+        std::fill(product.begin(), product.end(), 0.);
+        for (const auto &e : entries) {
+            product[e.i] += e.value * v[e.j];
+            if (e.i != e.j)
+                product[e.j] += e.value * v[e.i];
+        }
+        ++stats.applications;
+    };
+    const auto precondition = [&](const Vector &r) {
+        ++stats.preconditionerSolves;
+        stats.localSolves += 2 * domains();
+        return apply(r);
+    };
+    checkedPCG(rhs, x, product, seed != nullptr, precision, maxIterations, multiply, precondition, result);
+    // Publish only after checking the current equations, even on a zero RHS.
+    std::copy(x.begin(), x.end(), current.solution().begin());
+    return result;
 }
 
 } // namespace femm

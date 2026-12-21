@@ -10,10 +10,10 @@ DRIVES = [(5.25, 0, 0, 0), (5.25, 1.25, -.625, -.625), (5.25, 5, -2.5, -2.5),
           (5.25, -1.25, .5, .25), (8, 1.25, -.625, -.625)]
 
 
-def valid_step(d, iteration):
+def valid_step(d, iteration, residual="trace"):
     return (d["iteration"] == iteration and d["correction"] in (0, 1)
             and 0 < d["relaxation"] <= 1
-            and 0 <= d["trace"] <= 1e-5 and 0 <= d["full"] <= 1e-5
+            and 0 <= d[residual] <= 1e-5 and 0 <= d["full"] <= 1e-5
             and 0 <= d["interior"] <= 1e-8 and 0 <= d["equation_error"] <= 1e-7
             and 0 <= d["update_error"] <= 1e-7)
 
