@@ -8,7 +8,7 @@ from fixed_motion import ANGLES, LIMIT, check_coordinates, check_settings, recip
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
-from matched import COUNTS, check_size, series_cases
+from matched import COUNTS, COLD_ORDERS, check_size, cold_cases, series_cases
 from matched_report import compare_mesh, check_work as check_matched_work
 from motion_cost import COARSE, check_point, summarize, check_anchor
 
@@ -65,6 +65,15 @@ class QualificationTests(unittest.TestCase):
             check_matched_work(work, "nonlinear", 6, "hybrid", "warm", i)
         with self.assertRaises(ValueError):
             check_matched_work(dict(work, builds=0, hits=70), "nonlinear", 6, "hybrid", "warm", 1)
+
+    def test_order_balance(self):
+        for div in (1, 6):
+            orders = ["".join(m[0].upper() for m, v, load, _ in cold_cases(div, run)
+                              if v == "legacy" and load == "loaded")
+                      for run in range(1, len(COLD_ORDERS) + 1)]
+            self.assertEqual(tuple(orders), COLD_ORDERS)
+            self.assertEqual(len(set(orders)), 6)
+            self.assertTrue(all(sorted(order) == list("CMN") for order in orders))
 
     def test_pairs(self):
         for (density, div), (drawing, tiled) in COUNTS.items():

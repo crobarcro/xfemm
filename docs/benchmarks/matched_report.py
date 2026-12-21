@@ -15,7 +15,8 @@ DRIVES.extend([(11.25, 5, -2.5, -2.5), (11.25, -1.25, .5, .25), (11.25, 0, 0, 0)
 
 
 def cold_rows(root):
-    for run in (1, 2):
+    controls = {}
+    for run in range(1, len(matched.COLD_ORDERS) + 1):
         for density in ("coarse", "dense"):
             for div in (6, 1):
                 data = matched.directory(root, density, div, "original")
@@ -41,6 +42,10 @@ def cold_rows(root):
                             raise ValueError(f"unexpected settings or retry {path}")
                         if variant == "legacy" and load == "loaded":
                             packed[method] = p
+                            key = (density, div, method)
+                            work = tuple(p[k] for k in ("sha256", "iterations", "assemblies", "sumA2"))
+                            if controls.setdefault(key, work) != work:
+                                raise ValueError(f"{path} repeated workload changed")
                         if variant == "linked":
                             for k in ("iterations", "sumA2", "sha256"):
                                 if p[k] != packed[method][k]:

@@ -1,24 +1,37 @@
 # Machine performance at comparable mesh sizes
 
-**The clearest gains are in meshing and memory.** On a loaded full
-ring, generating the tiled mesh took 0.024–0.046 s on average, against
-3.056–4.529 s for the whole drawing. Native peak memory fell by 54%
-at the coarse resolution and 51% at the dense resolution. Both paths
-still solve the entire welded field.
+**On the full ring, native tiling cut median solve time by 26% on
+the coarse mesh and 16% on the dense mesh.** Peak process memory fell
+54% and 51%. These are loaded cold solves with packed PCG. Each pair
+has nearly the same number of unknowns.
 
-**Solve time depends on how the tiles are used.** At 1.25 A with
-packed PCG, expanding the tiles before solving was quickest of the
-three basic ring paths in both runs at both resolutions. Using the native
-representation took 16% and 11% longer than expanding on average, but
-saved 55% and 59% of peak memory. The native solve averaged 29% and
-11% less time than the untiled drawing. The latter comparison reversed
-in the first dense run. On this shared machine the same coarse untiled
-solve took 22.51 and 43.87 s. Treat the means as observations. More runs are needed for
-reliable predictions.
+| Full ring, 1.25 A | Coarse untiled → native | Dense untiled → native |
+|---|---:|---:|
+| Nodes | 101,773 → 101,784 | 240,870 → 240,906 |
+| Median meshing time | 1.964 → 0.026 s | 5.280 → 0.053 s |
+| Median solve time | 26.41 → 19.60 s | 82.92 → 70.02 s |
+| Highest peak RSS | 154.9 → 71.5 MiB | 298.3 → 145.9 MiB |
+
+**Where did the savings come from?** Meshing two templates removes most
+of the triangulation work. Even expanding those tiles to ordinary solver
+arrays reduced median solve time by 25% coarse and 21% dense versus
+the untiled drawings. On the same triangles, keeping the mesh native
+mainly saved memory. The native solve was 1.5% faster than expanded
+coarse and 7.5% slower dense. Timings overlap on this shared host.
+Native beat untiled in six of six coarse and five of six dense runs.
+
+**For repeated solves**, cached explicit tiles paid back by point two
+on both linear rings. Warm exact tiles beat the best ordinary nonlinear
+ring method by 19% coarse and 16% dense. Warm GAMG won both nonlinear
+sectors. The eccentric ring results below show why resolution and the
+choice of control matter.
 
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
-[Solver changes](#solver-and-assembly-changes) · [Techniques](#what-changed) ·
-[Raw measurements](matched-cold.csv) · [Reproduction](#reproduce)
+[Solver changes](#solver-and-assembly-changes) ·
+[Accuracy](#what-equal-node-counts-leave-out) ·
+[Repeated solves](#reading-the-six-point-tables) ·
+[Motion](#eccentric-ring-over-nine-positions) ·
+[Techniques](#what-changed) · [Reproduction](#reproduce)
 
 The [earlier measurements](https://github.com/crobarcro/xfemm/blob/338b73356c84952d7dc9e2a39f771ccd75b30053/docs/benchmarks/performance-guide.md)
 remain available for historical studies and combinations with no
@@ -77,12 +90,17 @@ defaults are unchanged.
 
 ## Loaded cold solves, zero current and saturation
 
-These are fresh [I1](i1.md) runs at 5° with the original 1117 Steel,
+These [I1](i1.md) runs ([156 records](matched-cold.csv)) start fresh at 5° with the original 1117 Steel,
 NdFeB 40 MGOe and 10⁻⁸ model precision. The three currents are
-(I, −I/2, −I/2) A with I = 1.25 A for the main comparison. The repeats
-reverse the path order. Mesh and setup are two-run means in seconds.
+(I, −I/2, −I/2) A with I = 1.25 A for the main comparison. For the loaded
+packed comparison, each of the six possible orders of untiled, expanded
+and native was measured once. The first order was part of the broader
+I1 matrix and included intervening workloads. The other five ran just
+these paths. The first two passes preceded the six-point study, with
+the four remaining orders added afterwards. Mesh, setup and solve are
+medians in seconds. Percentages compare medians.
 Setup is session synchronisation, including ordering. Solve covers one
-session solve without FPProc. The RSS column gives the higher process
+session solve without FPProc. The RSS column gives the highest process
 peak through the solve. Negative percentages mean less solve time.
 Expanded compares with untiled, native with expanded.
 
@@ -94,14 +112,14 @@ field and global system.
 
 ### Full ring at 5°
 
-| Mesh and path | Nodes | Mesh s | Setup s | Solve 1 / 2 s | Mean s | vs untiled | vs previous | RSS MiB |
+| Mesh and path | Nodes | Mesh s | Setup s | Solve range s | Median s | vs untiled | vs previous | RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| coarse · Untiled | 101,773 | 3.056 | 0.387 | 22.51 / 43.87 | 33.19 | — | — | 154.6 |
-| coarse · Expanded | 101,784 | 0.026 | 0.545 | 15.74 / 24.94 | 20.34 | -38.7% | -38.7% | 157.7 |
-| coarse · Native | 101,784 | 0.024 | 0.069 | 19.92 / 27.36 | 23.64 | -28.8% | +16.2% | 71.5 |
-| dense · Untiled | 240,870 | 4.529 | 0.586 | 76.14 / 87.30 | 81.72 | — | — | 298.3 |
-| dense · Expanded | 240,906 | 0.052 | 1.835 | 68.49 / 62.55 | 65.52 | -19.8% | -19.8% | 356.5 |
-| dense · Native | 240,906 | 0.046 | 0.161 | 78.04 / 67.58 | 72.81 | -10.9% | +11.1% | 145.9 |
+| coarse · Untiled | 101,773 | 1.964 | 0.322 | 22.51–43.87 | 26.41 | — | — | 154.9 |
+| coarse · Expanded | 101,784 | 0.030 | 0.654 | 15.74–25.53 | 19.90 | -24.7% | -24.7% | 157.8 |
+| coarse · Native | 101,784 | 0.026 | 0.083 | 18.24–27.36 | 19.60 | -25.8% | -1.5% | 71.5 |
+| dense · Untiled | 240,870 | 5.280 | 0.755 | 76.14–97.08 | 82.92 | — | — | 298.3 |
+| dense · Expanded | 240,906 | 0.054 | 2.058 | 62.55–74.03 | 65.13 | -21.4% | -21.4% | 356.9 |
+| dense · Native | 240,906 | 0.053 | 0.209 | 60.12–78.80 | 70.02 | -15.6% | +7.5% | 145.9 |
 
 | First run | 0 A s | 1.25 A s | 5 A s | Assemblies | Iterations | Assembly s | Linear s | Stored MiB | Expanded MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -114,14 +132,14 @@ field and global system.
 
 ### Sector at 5°
 
-| Mesh and path | Nodes | Mesh s | Setup s | Solve 1 / 2 s | Mean s | vs untiled | vs previous | RSS MiB |
+| Mesh and path | Nodes | Mesh s | Setup s | Solve range s | Median s | vs untiled | vs previous | RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| coarse · Untiled | 19,052 | 0.371 | 0.048 | 3.89 / 4.59 | 4.24 | — | — | 39.0 |
-| coarse · Expanded | 19,061 | 0.034 | 0.100 | 3.07 / 3.37 | 3.22 | -24.1% | -24.1% | 41.9 |
-| coarse · Native | 19,061 | 0.032 | 0.032 | 2.79 / 2.27 | 2.53 | -40.3% | -21.3% | 26.7 |
-| dense · Untiled | 40,313 | 0.560 | 0.094 | 7.65 / 10.57 | 9.11 | — | — | 60.7 |
-| dense · Expanded | 40,329 | 0.070 | 0.182 | 5.00 / 5.84 | 5.42 | -40.5% | -40.5% | 74.2 |
-| dense · Native | 40,329 | 0.067 | 0.072 | 6.55 / 6.12 | 6.34 | -30.4% | +16.9% | 39.5 |
+| coarse · Untiled | 19,052 | 0.292 | 0.050 | 3.57–4.59 | 4.17 | — | — | 39.0 |
+| coarse · Expanded | 19,061 | 0.034 | 0.092 | 2.51–3.37 | 3.09 | -25.8% | -25.8% | 42.0 |
+| coarse · Native | 19,061 | 0.026 | 0.031 | 2.27–2.79 | 2.36 | -43.4% | -23.7% | 26.7 |
+| dense · Untiled | 40,313 | 0.717 | 0.098 | 7.65–11.59 | 9.91 | — | — | 60.7 |
+| dense · Expanded | 40,329 | 0.060 | 0.211 | 5.00–8.08 | 6.63 | -33.1% | -33.1% | 74.4 |
+| dense · Native | 40,329 | 0.057 | 0.067 | 6.12–10.16 | 6.79 | -31.6% | +2.3% | 39.5 |
 
 | First run | 0 A s | 1.25 A s | 5 A s | Assemblies | Iterations | Assembly s | Linear s | Stored MiB | Expanded MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -198,6 +216,10 @@ the tiled triangulation.
 | 60° · dense · linear | 0.03794 | 5.327e-05 | 4.832e-13 | — |
 | 360° · coarse · linear | 0.2051 | 0.001109 | 4.547e-12 | 0.2926 / 0.4313 |
 | 360° · dense · linear | 0.02394 | 0.0003328 | 3.183e-12 | 0.7563 / 0.1408 |
+| 60° · coarse · nonlinear | 0.1591 | 7.368e-05 | 1.705e-13 | — |
+| 60° · dense · nonlinear | 0.03883 | 3.915e-05 | 4.832e-13 | — |
+| 360° · coarse · nonlinear | 0.1984 | 0.0009004 | 4.547e-12 | 0.2882 / 0.4823 |
+| 360° · dense · nonlinear | 0.02891 | 0.0002427 | 3.183e-12 | 0.7517 / 0.1473 |
 
 These are maximum absolute differences between expanded and independent
 results across the six drives at each resolution. Sector force is omitted
@@ -209,6 +231,13 @@ enters that check. The independent linear torque difference decreased
 with refinement, but the ring force differences did not decrease in
 both components. Do not infer convergence from node counts or solver
 agreement on one mesh.
+
+All 106 series (636 solves) passed the applicable checks. Across the
+native comparisons with expanded output the largest differences were
+1.28e−10 in nodal potential, 6.99e−10 N m in torque, 1.75e−8 N in
+a force component and 1.47e−12 Wb turns in phase linkage, rounded up.
+These checks use 10⁻¹² precision and include FPProc. The separate cold
+study uses the original precision, repeat checksums and work counts.
 
 ## Reading the six-point tables
 
@@ -325,6 +354,64 @@ most attractive when the operator can be reused and memory permits.
 The [longer L9 sweeps](native-qualification.md) separate changes of
 angle and load and include local slot excitation.
 
+## Nonlinear steel over six operating points
+
+### Full ring with nonlinear steel
+
+| Variant | Coarse · solve s, total s, MiB, Δ U, Δ P | Dense · solve s, total s, MiB, Δ U, Δ P | Previous |
+|---|---:|---:|---:|
+| untiled | 390.35 · 397.58 · 251.3 · — · — | 1103.48 · 1124.05 · 650.9 · — · — | — |
+| expanded | 253.14 · 259.55 · 268.8 · -34.7% · -34.7% | 835.18 · 851.06 · 652.9 · -24.3% · -24.3% | untiled |
+| global | 283.94 · 289.96 · 232.2 · -27.1% · +11.7% | 916.15 · 932.24 · 446.5 · -17.1% · +9.5% | expanded |
+| template | 261.64 · 268.29 · 230.6 · -32.5% · -7.5% | 755.36 · 777.11 · 541.9 · -30.9% · -16.6% | global |
+| packed | 240.15 · 246.47 · 212.1 · -38.0% · -8.1% | 793.75 · 811.24 · 481.9 · -27.8% · +4.4% | template |
+| seed | 152.90 · 159.27 · 212.8 · -59.9% · -35.4% | 466.58 · 479.69 · 483.9 · -57.3% · -40.9% | packed |
+| gamg | 163.17 · 168.45 · 316.6 · -57.6% · -31.7% | 509.66 · 526.18 · 705.0 · -53.2% · -35.1% | packed |
+| gamg-seed | 121.53 · 127.05 · 316.9 · -68.0% · -24.6% | 357.04 · 374.40 · 744.7 · -66.7% · -28.8% | gamg |
+| tiles | 146.75 · 152.50 · 263.9 · -61.6% · -38.1% | 362.12 · 378.57 · 609.7 · -66.3% · -53.3% | packed |
+| tiles-seed | 96.98 · 102.39 · 263.9 · -74.2% · -32.9% | 301.62 · 315.57 · 609.6 · -71.9% · -16.6% | tiles |
+
+### Sector with nonlinear steel
+
+| Variant | Coarse · solve s, total s, MiB, Δ U, Δ P | Dense · solve s, total s, MiB, Δ U, Δ P | Previous |
+|---|---:|---:|---:|
+| untiled | 39.71 · 40.79 · 56.3 · — · — | 114.83 · 117.77 · 115.1 · — · — | — |
+| expanded | 25.91 · 26.80 · 64.2 · -34.3% · -34.3% | 72.66 · 75.24 · 124.3 · -36.1% · -36.1% | untiled |
+| global | 33.56 · 34.47 · 51.4 · -15.5% · +28.6% | 80.41 · 82.79 · 106.8 · -29.7% · +10.0% | expanded |
+| template | 26.51 · 27.31 · 51.6 · -33.0% · -20.8% | 67.06 · 68.96 · 107.0 · -41.4% · -16.7% | global |
+| packed | 27.83 · 28.71 · 51.6 · -29.6% · +5.1% | 85.38 · 88.03 · 98.5 · -25.3% · +27.6% | template |
+| seed | 18.25 · 19.28 · 52.9 · -52.7% · -32.8% | 44.56 · 46.47 · 98.8 · -60.5% · -47.2% | packed |
+| gamg | 20.70 · 21.58 · 73.0 · -47.1% · -24.8% | 55.09 · 57.16 · 132.8 · -51.5% · -35.1% | packed |
+| gamg-seed | 15.69 · 16.46 · 73.9 · -59.6% · -23.7% | 34.42 · 36.41 · 131.1 · -69.1% · -36.3% | gamg |
+| tiles | 30.04 · 30.87 · 67.6 · -24.3% · +7.5% | 52.25 · 53.89 · 122.1 · -54.2% · -38.8% | packed |
+| tiles-seed | 26.87 · 27.97 · 67.6 · -31.4% · -9.4% | 43.89 · 45.77 · 122.2 · -61.1% · -15.1% | tiles |
+| triples | 28.95 · 29.87 · 64.9 · -26.8% · +6.8% | 50.21 · 52.33 · 112.7 · -55.6% · +14.3% | tiles-seed |
+| hybrid | 118.91 · 119.71 · 90.5 · +193.5% · +328.0% | 165.38 · 167.07 · 131.3 · +41.9% · +265.0% | tiles-seed |
+| lagged-tiles | 115.37 · 116.47 · 86.5 · +185.6% · +316.4% | 126.09 · 127.89 · 161.7 · +8.6% · +179.4% | tiles-seed |
+| short-tiles | 172.19 · 173.40 · 86.7 · +325.2% · +519.9% | 177.68 · 179.49 · 173.4 · +52.4% · +292.1% | tiles-seed |
+| tiles-gamg | 96.74 · 97.62 · 80.1 · +139.4% · +249.0% | 125.41 · 127.12 · 125.9 · +7.9% · +177.7% | tiles-seed |
+
+### How much did the nonlinear solver change?
+
+Warm exact tiles won both rings on this schedule. The coarse and dense
+totals were 74% and 72% below the untiled cold control. That comparison
+combines the drawing, representation, initial guess and algorithm. Against
+warm ordinary GAMG on the **same tiled mesh**, the savings were 19.4%
+and 15.7%. Peak memory was 53 and 135 MiB lower than warm GAMG but
+51 and 126 MiB higher than warm packed PCG. Warm exact led the best
+ordinary prefix from point one coarse and point two dense. Cold exact
+never sustained a lead over the best ordinary method including warm starts.
+
+Warm GAMG won both sectors at 16.46 and 36.41 s. The hybrid retained
+system was large despite 14 reusable linear blocks. Those blocks are
+rebuilt at the start of each Newton attempt and reused within it.
+The lagged approaches spent time refreshing the preconditioner.
+The shorter trial budget made them slower in both sectors.
+
+These are operating-point comparisons on the original material law.
+The fixture can exceed its last steel knot. Do not use those peak fields
+as validated material predictions.
+
 ## Eccentric ring over nine positions
 
 The [coarse runs](coarse-motion-summary.csv) backfill the [dense
@@ -377,6 +464,22 @@ python3 -B docs/benchmarks/fixed_motion.py report /tmp/coarse --coarse --output 
 # For the original dense controls use stator and omit --coarse.
 ```
 
+### Two-worker experiment
+
+[PR #156](https://github.com/crobarcro/xfemm/pull/156) tests a caller
+and one helper building private Newton contributions before inserting
+them in owner order. The table uses its own freshly timed serial control.
+Both runs used identical fields and Newton trajectories within each
+resolution. The experiment required a 10% end-to-end saving in both
+orders. Only one of four measurements reached it. Keep the serial path.
+
+| Ring | Serial total s | Paired total s | Paired vs serial | Serial → paired peak MiB, maximum |
+|---|---:|---:|---:|---:|
+| Coarse | 169.20 / 186.10 | 161.02 / 165.78 | −4.84% / −10.92% | 267.7 → 271.4 |
+| Dense | 313.31 / 383.28 | 286.09 / 389.66 | −8.69% / +1.67% | 611.7 → 607.5 |
+
+[Two-worker measurements and commands](https://github.com/crobarcro/xfemm/blob/1c660f27a89e9d8883b237a46fabffab6e5b4738/docs/benchmarks/paired-motion.md)
+
 ## What changed
 
 The development has branches. The middle column names the simpler implementation
@@ -413,6 +516,7 @@ that each technique extends. A simulation can combine several rows.
 | [N1–N3 moving air](linear-motion.md) | Uniform tile ownership | Let moving air panels own private rows or leave the collar global. The first choice reduces trace size. The second isolates changed air from reusable interiors. Compare both explicit and implicit recovery with ordinary solves. |
 | [N4–N6 combined sessions](motion-cost.md) | Separate motion and nonlinear experiments | Combine validated absolute poses, circuit updates, nonlinear elimination and eligibility checks. Public session selectors expose qualified combinations. N6 isolates full-ring costs with a rotor-fixed offset and ovality. |
 | [Stator-fixed sweep](fixed-motion.md) | N6 warm rotor-relative motion | Turn through one pole pitch with a fixed world offset. Revalidate coordinates at every move, retain symbolic information, clear the warm field and compare with both reusable GAMG orderings plus H1/H2. The magnet and steel also change. |
+| [O2 paired elimination](#two-worker-experiment) | Serial exact Newton | Build two private tile corrections concurrently, then merge them in the same deterministic order. Only local work can overlap. The speed target was missed at both resolutions. |
 
 ## How to choose
 
@@ -501,13 +605,13 @@ from 11,034 to 25,254 but cut builds after a shift from 42 to six.
 
 ## Reproduce
 
-Run from the repository root. The cold and six-point benchmark sources
-are at `654947d78262944260be669809feccd836814238` with the reporting
-code added in `f7a51c7`. The machine was a shared Intel Xeon Platinum
+Run from the repository root. The cold and six-point C++ benchmark sources
+are at `654947d78262944260be669809feccd836814238` with the Python driver and reporting
+code in this checkout. The machine was a shared Intel Xeon Platinum
 8573C VM with four CPUs of quota, 16 GiB, GCC 14.2, CMake 4.5.1, Ninja,
 Release, PETSc 3.22.5 complex and Open MPI 5.0.7. The Tangle library
 was built from the pinned `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`.
-The two production paths share the executable. The driver uses one
+Both runtime backends share the executable. The driver uses one
 timed process at once, one rank and one BLAS/OpenMP thread. The host
 is shared and CPU affinity was unrestricted.
 
@@ -515,8 +619,9 @@ Use Python 3 with NumPy and SciPy, GNU time and timeout. Use a new
 results directory per build. Keep it in place to resume an interrupted
 run. [Input generation](matched.py) uses the checked-in [radial
 fixtures](../../mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md).
-Each cold row records the SHA-256 of the actual input, angle, method,
-work, RSS and phase clocks. The size overrides are command arguments.
+Each cold row records the SHA-256 of the actual input, method,
+work, RSS and phase clocks. The driver sets 5° for every cold solve
+and 5.25° for the warm follow-up. Size overrides are command arguments.
 PETSc uses relative tolerance 10⁻¹² and a 4,000 iteration ceiling.
 The model precision for the original cold workload is 10⁻⁸.
 
@@ -532,8 +637,18 @@ python3 -B docs/benchmarks/matched.py series /tmp/matched
 python3 -B docs/benchmarks/matched.py report /tmp/matched --output /tmp/matched
 ```
 
+The complete tables include 156 cold-study records, including four
+warm follow-ups, 106 independent six-point series and two runs of
+each motion configuration. A first study ran all cold cases once.
+The subsequent five passes repeated only the loaded packed comparison.
+The series total uses the sum of the setup and point clocks. The
+separate process clock also covers export and diagnostics. The
+[report checks](matched_report.py) reject unexpected work, sizes and
+differences in fields on the same mesh. Run all stages with the same
+working directory and results path.
+
 The [I1 source and controls](i1.md) document the original measurements.
-Only the current build is used in the matched cold tables. The
+The matched cold tables use the same C++ sources throughout. The
 [full-ring circuit](../circuit-verification.md) and [independent G5.8
 reference](../instanced-mesh-benchmark.md#qualified-independent-full-ring-test)
 remain separate validation studies. A matched node count does not
