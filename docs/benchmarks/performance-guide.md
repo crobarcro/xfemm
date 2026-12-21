@@ -1,14 +1,228 @@
-# Machine performance from meshing to moving nonlinear rings
+# Machine performance at comparable mesh sizes
 
-**Choose by workload.** For a single conventional drawing, try packed PCG
-or PETSc before changing the mesh. For many fixed-permeability ring
-positions, explicit cached condensation paid for itself within three
-positions in L9. For nonlinear sectors, ordinary solvers won M7. For the
-two nonlinear ring motion studies, packed exact Newton was fastest.
-None of these measurements justifies a universal solver switch.
+**The clearest gains are in meshing and memory.** On a loaded full
+ring, generating the tiled mesh took 0.024–0.046 s on average, against
+3.056–4.529 s for the whole drawing. Native peak memory fell by 54%
+at the coarse resolution and 51% at the dense resolution. Both paths
+still solve the entire welded field.
 
-[Techniques](#what-changed) · [Timings](#measured-comparisons) ·
-[Trade-offs](#how-to-choose) · [Open PETSc investigation](https://github.com/crobarcro/xfemm/issues/155)
+**Solve time depends on how the tiles are used.** At 1.25 A with
+packed PCG, expanding the tiles before solving was quickest of the
+three basic ring paths in both runs at both resolutions. Using the native
+representation took 16% and 11% longer than expanding on average, but
+saved 55% and 59% of peak memory. The native solve averaged 29% and
+11% less time than the untiled drawing. The latter comparison reversed
+in the first dense run. On this shared machine the same coarse untiled
+solve took 22.51 and 43.87 s. Treat the means as observations. More runs are needed for
+reliable predictions.
+
+[Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
+[Solver changes](#solver-and-assembly-changes) · [Techniques](#what-changed) ·
+[Raw measurements](matched-cold.csv) · [Reproduction](#reproduce)
+
+The [earlier measurements](https://github.com/crobarcro/xfemm/blob/338b73356c84952d7dc9e2a39f771ccd75b30053/docs/benchmarks/performance-guide.md)
+remain available for historical studies and combinations with no
+matched backfill. The old comparison of a 101,773-node conventional ring
+with 240,906 tiled nodes mixed mesh refinement with solver changes.
+The new pairs differ by less than 0.05% in node count. Equal counts
+alone do not guarantee equal accuracy, particularly for torque.
+
+## How the comparison works
+
+**Two independent drawings, three solver paths.** The coarse target is the
+original full or sector FEMM drawing. The dense target is the published
+two-template machine. For each target the other drawing was sized using
+node counts alone. No test uses six copies of a sector solve as a timing
+for a ring. The full field has six rotor and 36 stator tiles. The sector
+has one rotor and six stator tiles with periodic ends.
+
+* **Untiled** triangulates the entire conventional drawing and uses the
+  ordinary materialised solver. The main control uses packed PCG. The
+  linked-row control measures the earlier storage algorithm on current
+  code. This is a backfill with the same build for each path.
+* **Expanded** meshes two templates, places them, welds shared nodes and
+  creates ordinary solver arrays. Comparing this with untiled includes
+  any difference in triangle distribution, equation ordering and
+  conditioning, even with nearly equal system dimensions.
+* **Native** starts from the same welded triangles as expanded and stores
+  repeated geometry once. Each welded node still gets its own unknown.
+  Comparing these rows isolates the change of solver path. It includes
+  each path's setup, ordering and convergence policy within the stated clock.
+
+### Why the earlier counts differed
+
+The FEMM drawings requested a 15° minimum angle and the templates 30°.
+In a mesh-only check, setting just the tiled minimum to 15° gave 129,522
+ring nodes, down from 240,906. Setting the full drawing to 30° gave
+284,149, up from 101,773. Tangle also caps unconstrained areas using
+the squared bounding-box diagonal divided by 10,000. A small template
+therefore gets a tighter default. A FEMM label carries a diameter,
+whereas the JSON property is an area. Welding removes duplicate seam
+nodes. There is no requirement for a tiled field to be twice as large.
+
+| Target | Untiled controls | Tiled controls | Node gap | Triangle gap |
+|---|---|---|---:|---:|
+| Coarse ring | Original 15° | 15°, size 1.428125 mm | 0.011% | 0.546% |
+| Dense ring | 28°, diameter cap 2.09375 mm | Original 30° | 0.015% | 0.256% |
+| Coarse sector | Original 15° | 15°, size 1.265625 mm | 0.047% | 0.035% |
+| Dense sector | 28°, diameter cap 2.3875 mm | Original 30° | 0.040% | 0.033% |
+
+Gaps are absolute differences divided by the untiled count. In generated
+dense drawings, replace automatic diameters and cap larger ones. In
+coarse templates, set the maximum area to the square of the stated size
+for all regions using the mesher's explicit override. Keep the geometry,
+welds, material definitions, turns and sliding boundaries. The two
+extents were calibrated separately. The checked-in fixtures and production
+defaults are unchanged.
+
+## Loaded cold solves, zero current and saturation
+
+These are fresh [I1](i1.md) runs at 5° with the original 1117 Steel,
+NdFeB 40 MGOe and 10⁻⁸ model precision. The three currents are
+(I, −I/2, −I/2) A with I = 1.25 A for the main comparison. The repeats
+reverse the path order. Mesh and setup are two-run means in seconds.
+Setup is session synchronisation, including ordering. Solve covers one
+session solve without FPProc. The RSS column gives the higher process
+peak through the solve. Negative percentages mean less solve time.
+Expanded compares with untiled, native with expanded.
+
+The second table for each extent shows run 1 solve seconds for all
+three drives. Work counters and component times are for the 1.25 A
+column. Stored and expanded sizes refer to the mesh alone. A native
+solver can use the compressed mesh directly but still stores a full
+field and global system.
+
+### Full ring at 5°
+
+| Mesh and path | Nodes | Mesh s | Setup s | Solve 1 / 2 s | Mean s | vs untiled | vs previous | RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| coarse · Untiled | 101,773 | 3.056 | 0.387 | 22.51 / 43.87 | 33.19 | — | — | 154.6 |
+| coarse · Expanded | 101,784 | 0.026 | 0.545 | 15.74 / 24.94 | 20.34 | -38.7% | -38.7% | 157.7 |
+| coarse · Native | 101,784 | 0.024 | 0.069 | 19.92 / 27.36 | 23.64 | -28.8% | +16.2% | 71.5 |
+| dense · Untiled | 240,870 | 4.529 | 0.586 | 76.14 / 87.30 | 81.72 | — | — | 298.3 |
+| dense · Expanded | 240,906 | 0.052 | 1.835 | 68.49 / 62.55 | 65.52 | -19.8% | -19.8% | 356.5 |
+| dense · Native | 240,906 | 0.046 | 0.161 | 78.04 / 67.58 | 72.81 | -10.9% | +11.1% | 145.9 |
+
+| First run | 0 A s | 1.25 A s | 5 A s | Assemblies | Iterations | Assembly s | Linear s | Stored MiB | Expanded MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| coarse · Untiled | 29.91 | 22.51 | 33.21 | 9 | 4,768 | 1.72 | 20.77 | 15.50 | 15.50 |
+| coarse · Expanded | 21.64 | 15.74 | 24.64 | 9 | 4,629 | 1.21 | 14.51 | 15.46 | 15.46 |
+| coarse · Native | 20.48 | 19.92 | 27.65 | 9 | 4,629 | 0.84 | 18.97 | 1.08 | 15.46 |
+| dense · Untiled | 54.55 | 76.14 | 111.87 | 9 | 6,886 | 4.42 | 71.66 | 36.71 | 36.71 |
+| dense · Expanded | 39.00 | 68.49 | 89.24 | 9 | 6,228 | 3.29 | 65.16 | 36.67 | 36.67 |
+| dense · Native | 47.01 | 78.04 | 76.97 | 9 | 6,228 | 2.34 | 75.49 | 2.15 | 36.67 |
+
+### Sector at 5°
+
+| Mesh and path | Nodes | Mesh s | Setup s | Solve 1 / 2 s | Mean s | vs untiled | vs previous | RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| coarse · Untiled | 19,052 | 0.371 | 0.048 | 3.89 / 4.59 | 4.24 | — | — | 39.0 |
+| coarse · Expanded | 19,061 | 0.034 | 0.100 | 3.07 / 3.37 | 3.22 | -24.1% | -24.1% | 41.9 |
+| coarse · Native | 19,061 | 0.032 | 0.032 | 2.79 / 2.27 | 2.53 | -40.3% | -21.3% | 26.7 |
+| dense · Untiled | 40,313 | 0.560 | 0.094 | 7.65 / 10.57 | 9.11 | — | — | 60.7 |
+| dense · Expanded | 40,329 | 0.070 | 0.182 | 5.00 / 5.84 | 5.42 | -40.5% | -40.5% | 74.2 |
+| dense · Native | 40,329 | 0.067 | 0.072 | 6.55 / 6.12 | 6.34 | -30.4% | +16.9% | 39.5 |
+
+| First run | 0 A s | 1.25 A s | 5 A s | Assemblies | Iterations | Assembly s | Linear s | Stored MiB | Expanded MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| coarse · Untiled | 3.53 | 3.89 | 5.52 | 9 | 2,544 | 1.49 | 2.40 | 2.91 | 2.91 |
+| coarse · Expanded | 2.30 | 3.07 | 2.83 | 9 | 2,215 | 1.13 | 1.94 | 2.88 | 2.88 |
+| coarse · Native | 2.23 | 2.79 | 3.39 | 9 | 2,215 | 0.94 | 1.83 | 0.84 | 2.88 |
+| dense · Untiled | 7.96 | 7.65 | 7.37 | 9 | 3,632 | 2.53 | 5.11 | 6.15 | 6.15 |
+| dense · Expanded | 5.88 | 5.00 | 5.82 | 9 | 2,442 | 1.98 | 3.02 | 6.12 | 6.12 |
+| dense · Native | 4.74 | 6.55 | 6.34 | 9 | 2,442 | 2.53 | 3.99 | 1.80 | 6.12 |
+
+## Solver and assembly changes
+
+For each 1.25 A cold solve the first comparison uses **untiled packed PCG**. The last column names the previous variant. Each cell shows solve seconds, peak MiB, change from untiled, then change from that previous variant. All four values use run 1. A negative percentage saves time.
+
+### Full ring solver choices
+
+| Method | Coarse · s, MiB, Δ untiled, Δ previous | Dense · s, MiB, Δ untiled, Δ previous | Previous |
+|---|---:|---:|---:|
+| Untiled linked | 54.28 · 146.6 · +141.1% · — | 172.75 · 284.6 · +126.9% · — | — |
+| Untiled packed | 22.51 · 154.5 · — · -58.5% | 76.14 · 298.3 · — · -55.9% | Untiled linked |
+| Native linked | 55.81 · 62.1 · +147.9% · +2.8% | 189.37 · 124.3 · +148.7% · +9.6% | Untiled linked |
+| Native packed | 19.92 · 71.4 · -11.5% · -64.3% | 78.04 · 145.9 · +2.5% · -58.8% | Native linked |
+| Template packed | 11.38 · 71.1 · -49.5% · -42.9% | 65.25 · 144.7 · -14.3% · -16.4% | Native packed |
+| Untiled GAMG | 32.51 · 248.5 · +44.4% · +44.4% | 125.76 · 545.9 · +65.2% · +65.2% | Untiled packed |
+| Expanded GAMG | 27.80 · 238.2 · +23.5% · -14.5% | 84.07 · 529.4 · +10.4% · -33.2% | Untiled GAMG |
+| Native GAMG | 24.77 · 158.7 · +10.0% · -10.9% | 82.44 · 357.9 · +8.3% · -1.9% | Expanded GAMG |
+| Reuse GAMG | 29.08 · 158.6 · +29.2% · +17.4% | 81.47 · 358.0 · +7.0% · -1.2% | Native GAMG |
+| Template GAMG | 28.68 · 158.4 · +27.4% · -1.4% | 66.42 · 317.7 · -12.8% · -18.5% | Reuse GAMG |
+| H1 | 32.14 · 160.5 · +42.8% · +12.1% | 64.25 · 322.7 · -15.6% · -3.3% | Template GAMG |
+| H2 | 31.53 · 168.7 · +40.1% · +9.9% | 71.66 · 341.7 · -5.9% · +7.9% | Template GAMG |
+| H1 + H2 | 22.32 · 170.6 · -0.9% · -29.2% | 65.25 · 346.7 · -14.3% · -8.9% | H2 |
+
+### Sector solver choices
+
+| Method | Coarse · s, MiB, Δ untiled, Δ previous | Dense · s, MiB, Δ untiled, Δ previous | Previous |
+|---|---:|---:|---:|
+| Untiled linked | 5.73 · 38.2 · +47.3% · — | 15.70 · 59.6 · +105.3% · — | — |
+| Untiled packed | 3.89 · 39.0 · — · -32.1% | 7.65 · 60.7 · — · -51.3% | Untiled linked |
+| Native linked | 6.30 · 25.1 · +61.8% · +9.8% | 10.67 · 36.5 · +39.5% · -32.0% | Untiled linked |
+| Native packed | 2.79 · 26.7 · -28.3% · -55.7% | 6.55 · 39.4 · -14.4% · -38.7% | Native linked |
+| Template packed | 2.45 · 26.6 · -37.0% · -12.2% | 6.11 · 39.3 · -20.1% · -6.6% | Native packed |
+| Untiled GAMG | 3.79 · 58.5 · -2.5% · -2.5% | 10.77 · 89.2 · +40.8% · +40.8% | Untiled packed |
+| Expanded GAMG | 3.14 · 59.5 · -19.3% · -17.2% | 6.47 · 102.8 · -15.4% · -39.9% | Untiled GAMG |
+| Native GAMG | 3.11 · 45.1 · -20.1% · -1.0% | 6.64 · 71.3 · -13.2% · +2.6% | Expanded GAMG |
+| Reuse GAMG | 2.53 · 45.4 · -35.0% · -18.7% | 6.59 · 70.9 · -13.8% · -0.7% | Native GAMG |
+| Template GAMG | 2.59 · 44.9 · -33.5% · +2.3% | 6.39 · 71.1 · -16.5% · -3.1% | Reuse GAMG |
+| H1 | 2.49 · 46.0 · -36.0% · -3.8% | 6.71 · 73.6 · -12.3% · +5.0% | Template GAMG |
+| H2 | 2.67 · 47.2 · -31.3% · +3.3% | 7.00 · 75.2 · -8.5% · +9.7% | Template GAMG |
+| H1 + H2 | 2.85 · 48.2 · -26.7% · +6.8% | 5.85 · 77.3 · -23.5% · -16.5% | H2 |
+
+## Eccentric ring over nine positions
+
+The [coarse runs](coarse-motion-summary.csv) backfill the [dense
+stator-fixed study](fixed-motion.md). Both use annealed carbon steel
+forgings, a bonded NdFeB magnet, 5 A balanced drive, 50 µm world-fixed
+offset and 50 µm ovality, from 0° through 30° in 3.75° steps. These are
+different materials from the concentric studies. All variants use the
+same moving coordinates within a resolution, H1 and H2. GAMG reuses
+interpolation. The untiled drawing has no measured equivalent for this
+motion. The control is ordinary native packed PCG on all welded rows.
+
+Each pair is run 1 / reverse order. Total includes preparation, edits,
+validation, solution and FPProc. Diagnostics for a rejected move and
+unchanged repeat follow the nine positions. Only the unchanged repeat
+uses the previous field. RSS covers the entire process.
+
+| Mesh and path | Solve s | Total s | RSS MiB | Total vs packed |
+|---|---:|---:|---:|---:|
+| Coarse · packed | 270.55 / 252.22 | 283.48 / 264.93 | 203.8 / 203.8 | — |
+| Coarse · global GAMG | 180.74 / 208.70 | 194.22 / 223.16 | 320.4 / 320.4 | −31% / −16% |
+| Coarse · template GAMG | 158.54 / 227.15 | 170.33 / 244.53 | 318.1 / 318.3 | −40% / −8% |
+| Coarse · exact tiles | 164.57 / 153.66 | 179.39 / 166.57 | 266.6 / 266.7 | −37% / −37% |
+| Dense · packed | 692.02 / 715.89 | 723.15 / 747.42 | 459.1 / 459.2 | — |
+| Dense · global GAMG | 390.87 / 392.89 | 420.19 / 422.22 | 754.1 / 754.1 | −42% / −44% |
+| Dense · template GAMG | 410.23 / 384.13 | 442.05 / 413.75 | 707.2 / 707.3 | −39% / −45% |
+| Dense · exact tiles | 312.10 / 327.61 | 342.13 / 358.51 | 612.1 / 611.6 | −53% / −52% |
+
+**The best ordinary solver matters.** On the coarse ring, exact tiles
+took 5.3% longer than the best GAMG order in run 1 and 25.4% less in
+run 2. Against the fastest ordinary cumulative time at each prefix,
+there was no sustained lead in run 1 and a lead from the first point in
+run 2. On the dense ring the savings were 18.6% and 13.4%, with a lead
+from the first point both times. Keep the two densities separate. The
+trace only shrank from 6,120 to 5,340 rows when going from 240,906 to
+101,784 field nodes. The dense controls were recorded earlier, so the
+time ratios above compare variants within the same resolution and run.
+
+[All coarse points](coarse-motion.csv) passed the same field, load,
+circuit, motion, rejected-edit and curve checks as the dense points.
+The largest same-mesh potential difference was below 5.57e−14 and the
+largest trial flux density below 1.985 T. Between resolutions, comparing
+the nine exact fields through their observables gave maximum differences
+of 0.0858 N m in torque, 0.0535 N in a force component and 0.000931 Wb
+turns in linkage. The largest absolute dense torque was only 0.3814 N m.
+Check convergence of the required output before selecting the coarse mesh.
+
+```bash
+bash docs/benchmarks/motion_cost.sh /tmp/coarse coarse
+python3 -B docs/benchmarks/fixed_motion.py report /tmp/coarse --coarse --output /tmp/coarse
+# For the original dense controls use stator and omit --coarse.
+```
 
 ## What changed
 
@@ -47,539 +261,44 @@ that each technique extends. A simulation can combine several rows.
 | [N4–N6 combined sessions](motion-cost.md) | Separate motion and nonlinear experiments | Combine validated absolute poses, circuit updates, nonlinear elimination and eligibility checks. Public session selectors expose qualified combinations. N6 isolates full-ring costs with a rotor-fixed offset and ovality. |
 | [Stator-fixed sweep](fixed-motion.md) | N6 warm rotor-relative motion | Turn through one pole pitch with a fixed world offset. Revalidate coordinates at every move, retain symbolic information, clear the warm field and compare with both reusable GAMG orderings plus H1/H2. The magnet and steel also change. |
 
-## Measured comparisons
-
-Each table below is a section of the same comparison, grouped by the
-clock being measured. **Times are seconds, memory is peak process RSS
-in MiB** unless a different quantity is labelled. A percentage is
-100 × (row time / comparator time − 1). Negative saves time. Each
-comparison gives the comparator's seconds as well. Read across one row,
-never multiply percentages down the tables. Where a variant has two
-parents, the named control defines the comparison.
-
-**Untiled** means the independently meshed conventional xfemm drawing
-of the same extent and drive. The sector has 19,052 conventional versus
-40,329 tiled nodes. The ring has 101,773 versus 240,906. A comparison
-therefore includes discretisation differences. A dash means no matching
-measurement. A native ordinary solve of all tiled rows, a materialised
-copy of those rows and an offline full LU are three different controls.
-None substitutes for the original drawing. In particular, dividing a
-nine-position sweep by one conventional I1 solve would misrepresent both.
-
-### Meshing and cold starts
-
-The [historical as-drawn measurements](../instanced-mesh-benchmark.md)
-use repeated session medians. Each cell gives mesh / solve seconds.
-The percentage compares solve time. The two conventional rows in each extent
-use different backends on their own conventional drawings.
-
-
-| Machine and variant | Mesh / median solve s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| sector · legacy · conventional | 0.21 / 2.96 | — | — | 28.4 |
-| sector · legacy · materialized | 0.04 / 6.04 | 2.96 (+104.1%) | conventional 2.96 (+104.1%) | 72.0 |
-| sector · legacy · native | 0.04 / 5.49 | 2.96 (+85.5%) | materialized 6.04 (-9.1%) | 30.4 |
-| sector · petsc · conventional | 0.18 / 1.48 | — | — | 79.9 |
-| sector · petsc · materialized | 0.03 / 2.86 | 1.48 (+93.2%) | conventional 1.48 (+93.2%) | 130.8 |
-| sector · petsc · native | 0.03 / 2.84 | 1.48 (+91.9%) | materialized 2.86 (-0.7%) | 104.1 |
-| full · legacy · conventional | 0.98 / 28.74 | — | — | 130.8 |
-| full · legacy · materialized | 0.03 / 88.46 | 28.74 (+207.8%) | conventional 28.74 (+207.8%) | 381.0 |
-| full · legacy · native | 0.03 / 102.79 | 28.74 (+257.7%) | materialized 88.46 (+16.2%) | 124.7 |
-| full · petsc · conventional | 0.99 / 20.62 | — | — | 291.7 |
-| full · petsc · materialized | 0.03 / 73.66 | 20.62 (+257.2%) | conventional 20.62 (+257.2%) | 604.5 |
-| full · petsc · native | 0.03 / 74.53 | 20.62 (+261.4%) | materialized 73.66 (+1.2%) | 420.9 |
-
-These zero-current, 0° tests used three solves per process and PETSc
-3.19.6 with ILU(3). Compare within a backend and extent. Runners differed.
-H3 separately took **0.0406 s** to mesh and write the sector versus
-**0.0119 s** to reload (−71%). The 856 KiB file is disk usage.
-
-### I1 nonlinear baseline
-
-[Raw I1 runs](i1.csv) · [Method](i1.md). One observation per cell.
-At 5°, phase peaks are 0, 1.25 or 5 A. Asymmetric reverses one slot.
-Legacy means packed. Global and template are native PETSc with reusable
-GAMG. H1 and H2 each branch from template. H12 adds H1 to H2.
-Checked cold uses residual verification. Warm moves to 5.25° and its
-preceding cold solve is context only. RSS at that point is cumulative.
-
-| Machine and variant | Solve s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| 360° · zero · conventional | 21.02 | — | — | 155.8 |
-| 360° · zero · materialized | 40.62 | 21.02 (+93.3%) | conventional 21.02 (+93.3%) | 355.6 |
-| 360° · zero · native | 41.03 | 21.02 (+95.2%) | materialized 40.62 (+1.0%) | 145.4 |
-| 360° · zero · template | 46.81 | 21.02 (+122.7%) | native 41.03 (+14.1%) | 317.4 |
-| 360° · loaded · conventional | 22.83 | — | — | 154.2 |
-| 360° · loaded · materialized | 58.20 | 22.83 (+155.0%) | conventional 22.83 (+155.0%) | 355.7 |
-| 360° · loaded · native | 46.20 | 22.83 (+102.4%) | materialized 58.20 (-20.6%) | 145.4 |
-| 360° · loaded · global | 62.40 | 22.83 (+173.4%) | native 46.20 (+35.1%) | 317.4 |
-| 360° · loaded · template | 72.27 | 22.83 (+216.6%) | global 62.40 (+15.8%) | 317.2 |
-| 360° · loaded · H1 | 62.91 | 22.83 (+175.6%) | template 72.27 (-12.9%) | 322.5 |
-| 360° · loaded · H2 | 53.61 | 22.83 (+134.9%) | template 72.27 (-25.8%) | 341.6 |
-| 360° · loaded · H12 | 50.41 | 22.83 (+120.8%) | H2 53.61 (-6.0%) | 345.9 |
-| 360° · loaded · checked cold | 56.93 | 22.83 (+149.4%) | template 72.27 (-21.2%) | 328.4 |
-| 360° · loaded · warm move | 30.26 | — | checked cold 56.93 (-46.9%) | 419.2 |
-| 360° · saturated · conventional | 31.52 | — | — | 155.4 |
-| 360° · saturated · materialized | 73.25 | 31.52 (+132.4%) | conventional 31.52 (+132.4%) | 355.9 |
-| 360° · saturated · native | 60.69 | 31.52 (+92.5%) | materialized 73.25 (-17.2%) | 145.5 |
-| 360° · saturated · template | 48.97 | 31.52 (+55.3%) | native 60.69 (-19.3%) | 317.3 |
-| 360° · asymmetric · materialized | 50.34 | — | — | 354.1 |
-| 360° · asymmetric · native | 50.79 | — | materialized 50.34 (+0.9%) | 145.5 |
-| 360° · asymmetric · template | 47.99 | — | native 50.79 (-5.5%) | 318.2 |
-| 60° · zero · conventional | 2.93 | — | — | 38.1 |
-| 60° · zero · materialized | 4.98 | 2.93 (+69.9%) | conventional 2.93 (+69.9%) | 74.4 |
-| 60° · zero · native | 4.71 | 2.93 (+60.8%) | materialized 4.98 (-5.4%) | 39.0 |
-| 60° · zero · template | 5.90 | 2.93 (+101.4%) | native 4.71 (+25.2%) | 71.1 |
-| 60° · loaded · conventional | 3.42 | — | — | 38.8 |
-| 60° · loaded · materialized | 6.42 | 3.42 (+87.5%) | conventional 3.42 (+87.5%) | 74.2 |
-| 60° · loaded · native | 4.96 | 3.42 (+44.8%) | materialized 6.42 (-22.7%) | 39.1 |
-| 60° · loaded · global | 5.65 | 3.42 (+64.9%) | native 4.96 (+13.9%) | 71.0 |
-| 60° · loaded · template | 6.02 | 3.42 (+76.0%) | global 5.65 (+6.7%) | 71.0 |
-| 60° · loaded · H1 | 5.96 | 3.42 (+74.0%) | template 6.02 (-1.1%) | 73.3 |
-| 60° · loaded · H2 | 5.87 | 3.42 (+71.4%) | template 6.02 (-2.6%) | 75.1 |
-| 60° · loaded · H12 | 5.67 | 3.42 (+65.6%) | H2 5.87 (-3.4%) | 77.2 |
-| 60° · loaded · checked cold | 6.29 | 3.42 (+83.8%) | template 6.02 (+4.5%) | 71.0 |
-| 60° · loaded · warm move | 3.31 | — | checked cold 6.29 (-47.4%) | 95.4 |
-| 60° · saturated · conventional | 4.13 | — | — | 38.8 |
-| 60° · saturated · materialized | 7.22 | 4.13 (+74.9%) | conventional 4.13 (+74.9%) | 74.2 |
-| 60° · saturated · native | 6.35 | 4.13 (+53.7%) | materialized 7.22 (-12.1%) | 39.1 |
-| 60° · saturated · template | 5.84 | 4.13 (+41.5%) | native 6.35 (-8.0%) | 71.0 |
-
-### Storage, ordering and assembly experiments
-
-[Packed storage](packed-pcg.md) uses 5 A at 5°, including ordering.
-Ring template memory is the increase in peak RSS from the earlier
-experiment. [Serial PETSc](serial-machine.md) gives totals over eight
-operating points, then a separate three-solve H series. Memory there
-is median peak RSS. The rows marked volume time only that assembly phase.
-
-| Machine and variant | Timed scope s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| sector · CM · linked | 11.42 | — | — | 79.7 |
-| sector · CM · packed | 6.02 | — | linked 11.42 (-47.2%) | 82.5 |
-| sector · template · linked | 10.10 | — | — | 79.7 |
-| sector · template · packed | 5.18 | — | linked 10.10 (-48.7%) | 82.5 |
-| sector · RCM · linked | 11.33 | — | — | 79.7 |
-| sector · RCM · packed | 5.44 | — | linked 11.33 (-52.0%) | 82.5 |
-| ring · CM · linked | 518.21 | — | — | 372.3 |
-| ring · CM · packed | 74.23 | — | linked 518.21 (-85.7%) | 393.5 |
-| ring · template · packed | 62.57 | — | linked 549.34 (-88.6%) | +21.30 |
-| ring · eight solves · CM ILU | 551.64 | — | — | 355.0 |
-| ring · eight solves · template ILU | 383.38 | — | CM ILU 551.64 (-30.5%) | 300.1 |
-| ring · eight solves · CM GAMG | 307.38 | — | CM ILU 551.64 (-44.3%) | 359.8 |
-| ring · eight solves · template GAMG | 302.49 | — | CM GAMG 307.38 (-1.6%) | 319.3 |
-| ring · three solves · template GAMG | 113.07 | — | — | 319.3 |
-| ring · three solves · H1 | 114.14 | — | template GAMG 113.07 (+0.9%) | 325.3 |
-| ring · three solves · H2 | 112.91 | — | template GAMG 113.07 (-0.1%) | 343.6 |
-| ring · three solves · H12 | 113.80 | — | H2 112.91 (+0.8%) | 347.9 |
-| sector · volume · legacy H1 | 0.2900 | — | off 0.3140 (-7.6%) | 39.8 |
-| sector · volume · PETSc H1 | 0.5120 | — | off 0.5960 (-14.1%) | 81.8 |
-| sector · volume · legacy H2 | 0.1740 | — | off 0.2350 (-26.0%) | 42.7 |
-
-### Linear condensation development
-
-[Offline LU](linear-sweep.md) is the median total for 17 captured
-positions including factor updates and recovery, excluding FEM assembly.
-L4 reports factor plus formation time only, with packed Schur storage.
-L5 reports retained solve time only. L6 reports complete native session
-solve totals and maximum recovery payload. L7 and L8 sum solves within
-each sweep and take the median over orders. Their RSS and L5 RSS are for
-**shared comparison processes**, so the isolated L9 numbers below
-are preferable. The GAMG subset in L8 uses the indicated explicit
-control. Read [L4](native-schur.md), [L5](native-retained.md),
-[L6](native-recovery.md), [L7](native-reuse.md) and [L8](native-implicit.md)
-for the separate clocks and correctness gates.
-
-| Machine and variant | Timed scope s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| ring · LU · full | 18.74 | — | — | 444.2 |
-| ring · LU · tiles | 11.73 | — | full 18.74 (-37.4%) | 746.0 |
-| ring · LU · triples | 9.86 | — | tiles 11.73 (-15.9%) | 645.8 |
-| sector · LU · full | 2.04 | — | — | 103.6 |
-| sector · LU · tiles | 1.49 | — | full 2.04 (-27.0%) | 132.3 |
-| sector · LU · triples | 1.44 | — | tiles 1.49 (-3.6%) | 163.9 |
-| L4 · sector · packed · tiles × 3 | 7.13 | — | — | Schur 1.69 |
-| L4 · sector · packed · triples × 3 | 11.59 | — | tiles 7.13 (+62.5%) | Schur 0.97 |
-| L4 · ring · packed · tiles × 3 | 42.50 | — | — | Schur 10.14 |
-| L4 · ring · packed · triples × 3 | 80.30 | — | tiles 42.50 (+89.0%) | Schur 5.84 |
-| L4 · sector · petsc · tiles × 3 | 6.28 | — | — | Schur 1.69 |
-| L4 · sector · petsc · triples × 3 | 11.11 | — | tiles 6.28 (+77.0%) | Schur 0.97 |
-| L4 · ring · petsc · tiles × 3 | 37.85 | — | — | Schur 10.14 |
-| L4 · ring · petsc · triples × 3 | 77.41 | — | tiles 37.85 (+104.5%) | Schur 5.84 |
-| L5 · sector · packed · tiles × 3 | 1.13 | — | — | 79.2 |
-| L5 · sector · packed · triples × 3 | 0.3957 | — | tiles 1.13 (-65.0%) | 79.2 |
-| L5 · anti · packed · tiles × 3 | 0.6090 | — | — | 79.1 |
-| L5 · anti · packed · triples × 3 | 0.4456 | — | tiles 0.6090 (-26.8%) | 79.1 |
-| L5 · ring · packed · tiles × 4 | 9.89 | — | — | 335.7 |
-| L5 · ring · packed · triples × 4 | 4.45 | — | tiles 9.89 (-55.0%) | 335.7 |
-| L5 · sector · petsc · tiles × 3 | 6.68 | — | — | 120.1 |
-| L5 · sector · petsc · triples × 3 | 4.00 | — | tiles 6.68 (-40.2%) | 120.1 |
-| L5 · anti · petsc · tiles × 3 | 6.32 | — | — | 113.2 |
-| L5 · anti · petsc · triples × 3 | 2.35 | — | tiles 6.32 (-62.9%) | 113.2 |
-| L5 · ring · petsc · tiles × 4 | 115.38 | — | — | 606.9 |
-| L5 · ring · petsc · triples × 4 | 50.26 | — | tiles 115.38 (-56.4%) | 606.9 |
-| L6 · sector · legacy · triples · keep × 3 | 11.90 | — | ordinary 3.11 (+282.8%) | payload 11.81 |
-| L6 · sector · legacy · tiles · keep × 3 | 6.99 | — | ordinary 3.11 (+124.9%) | payload 10.13 |
-| L6 · sector · legacy · triples · refactor × 3 | 25.99 | — | ordinary 3.97 (+555.0%) | payload 4.40 |
-| L6 · sector · legacy · tiles · refactor × 3 | 13.78 | — | ordinary 3.97 (+247.2%) | payload 4.38 |
-| L6 · sector · petsc · triples · keep × 3 | 12.99 | — | ordinary 6.90 (+88.3%) | payload 11.81 |
-| L6 · sector · petsc · tiles · keep × 3 | 10.48 | — | ordinary 6.90 (+51.9%) | payload 10.13 |
-| L6 · sector · petsc · triples · refactor × 3 | 29.53 | — | ordinary 9.53 (+209.8%) | payload 4.40 |
-| L6 · sector · petsc · tiles · refactor × 3 | 18.42 | — | ordinary 9.53 (+93.2%) | payload 4.38 |
-| L6 · anti · packed · triples · keep × 3 | 9.43 | — | ordinary 2.66 (+254.7%) | payload 11.81 |
-| L6 · anti · packed · tiles · keep × 3 | 6.04 | — | ordinary 2.66 (+127.1%) | payload 10.13 |
-| L6 · anti · packed · triples · refactor × 3 | 17.16 | — | ordinary 3.38 (+407.3%) | payload 4.40 |
-| L6 · anti · packed · tiles · refactor × 3 | 14.52 | — | ordinary 3.38 (+329.2%) | payload 4.38 |
-| L6 · ring · packed · triples · keep × 4 | 92.51 | — | ordinary 60.69 (+52.4%) | payload 70.88 |
-| L6 · ring · packed · tiles · keep × 4 | 60.34 | — | ordinary 60.69 (-0.6%) | payload 60.78 |
-| L6 · ring · packed · triples · refactor × 4 | 144.34 | — | ordinary 61.74 (+133.8%) | payload 26.40 |
-| L6 · ring · packed · tiles · refactor × 4 | 89.07 | — | ordinary 61.74 (+44.2%) | payload 26.27 |
-| L7 · sector · loads · tiles · packed | 6.32 | — | fresh 14.92 (-57.6%) | 144.8 |
-| L7 · sector · loads · triples · packed | 6.30 | — | fresh 19.84 (-68.3%) | 142.7 |
-| L7 · sector · positions · tiles · packed | 16.85 | — | fresh 39.54 (-57.4%) | 154.5 |
-| L7 · sector · positions · triples · packed | 13.62 | — | fresh 59.96 (-77.3%) | 155.6 |
-| L7 · ring · loads · tiles · packed | 43.17 | — | fresh 105.12 (-58.9%) | 705.5 |
-| L7 · ring · loads · triples · packed | 47.38 | — | fresh 171.00 (-72.3%) | 750.1 |
-| L7 · ring · positions · tiles · packed | 103.75 | — | fresh 294.40 (-64.8%) | 803.1 |
-| L7 · ring · positions · triples · packed | 107.13 | — | fresh 468.27 (-77.1%) | 808.9 |
-| L7 · sector · loads · tiles · gamg | 24.68 | — | fresh 30.96 (-20.3%) | 171.8 |
-| L7 · sector · positions · triples · gamg | 71.15 | — | fresh 131.38 (-45.8%) | 172.5 |
-| L8 · sector · loads · tiles · packed | 5.93 | — | explicit 7.74 (-23.5%) | 151.1 |
-| L8 · sector · loads · triples · packed | 7.14 | — | explicit 8.55 (-16.5%) | 156.5 |
-| L8 · sector · positions · tiles · packed | 11.92 | — | explicit 15.20 (-21.6%) | 164.4 |
-| L8 · sector · positions · triples · packed | 16.12 | — | explicit 17.33 (-7.0%) | 168.3 |
-| L8 · ring · loads · tiles · packed | 59.67 | — | explicit 49.66 (+20.2%) | 772.6 |
-| L8 · ring · loads · triples · packed | 61.30 | — | explicit 43.47 (+41.0%) | 820.8 |
-| L8 · ring · positions · tiles · packed | 135.37 | — | explicit 108.12 (+25.2%) | 843.2 |
-| L8 · ring · positions · triples · packed | 130.35 | — | explicit 85.95 (+51.6%) | 887.2 |
-| L8 · sector · loads · tiles · gamg | 18.70 | — | explicit 33.47 (-44.1%) | 174.8 |
-| L8 · sector · positions · triples · gamg | 46.88 | — | explicit 67.91 (-31.0%) | 192.0 |
-
-### L9 isolated linear comparisons
-
-[Individual solves](native-qualification.csv) · [Totals](native-qualification-summary.csv).
-Steel has constant relative permeability 1,777. Six sector loads or seven
-ring loads include a return to zero. Only the ring has a slot reversal.
-Both position sweeps have 17 angles over 0–60°. The explicit ring and
-implicit sector finalists use H1/H2 and template ordering, as do ordinary
-controls. Fresh forces reconstruction. Cold permits reuse without a
-field seed. Warm additionally permits the preceding field as a guess.
-
-For these and the other isolated runs below, the first number is the
-median of the sum of solve times within each process. The second is
-the median end-to-end series time including preparation and FPProc.
-**Changes compare solve time**. Use the second number for a throughput
-decision. Memory is maximum isolated RSS. There are four sector orders
-in L9 and two runs elsewhere. The linked files keep individual runs.
-
-#### Sector · loads
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed-cold | 5.18 / 6.59 | — | — | 89.9 |
-| packed-warm | 5.89 / 7.41 | — | packed-cold 5.18 (+13.8%) | 90.3 |
-| gamg-cold | 14.14 / 16.06 | — | packed-cold 5.18 (+173.2%) | 115.9 |
-| gamg-warm | 14.86 / 16.87 | — | gamg-cold 14.14 (+5.1%) | 113.2 |
-| implicit-fresh | 9.54 / 10.99 | — | packed-cold 5.18 (+84.3%) | 111.4 |
-| implicit-cold | 4.20 / 5.81 | — | implicit-fresh 9.54 (-55.9%) | 115.0 |
-| implicit-warm | 3.71 / 5.14 | — | implicit-cold 4.20 (-11.8%) | 119.9 |
-
-#### Sector · positions
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed-cold | 15.31 / 19.33 | — | — | 100.6 |
-| packed-warm | 19.56 / 24.31 | — | packed-cold 15.31 (+27.8%) | 97.4 |
-| gamg-cold | 39.41 / 44.41 | — | packed-cold 15.31 (+157.4%) | 121.9 |
-| gamg-warm | 46.08 / 52.09 | — | gamg-cold 39.41 (+16.9%) | 121.9 |
-| implicit-fresh | 35.51 / 40.66 | — | packed-cold 15.31 (+131.9%) | 118.2 |
-| implicit-cold | 10.41 / 14.81 | — | implicit-fresh 35.51 (-70.7%) | 125.4 |
-| implicit-warm | 10.66 / 15.15 | — | implicit-cold 10.41 (+2.4%) | 123.0 |
-
-#### Ring · loads
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed-cold | 93.70 / 108.01 | — | — | 443.4 |
-| packed-warm | 126.69 / 145.19 | — | packed-cold 93.70 (+35.2%) | 436.7 |
-| gamg-cold | 159.31 / 174.94 | — | packed-cold 93.70 (+70.0%) | 686.0 |
-| gamg-warm | 190.32 / 208.26 | — | gamg-cold 159.31 (+19.5%) | 724.7 |
-| tiles-fresh | 119.43 / 136.74 | — | packed-cold 93.70 (+27.5%) | 622.4 |
-| tiles-cold | 44.76 / 62.39 | — | tiles-fresh 119.43 (-62.5%) | 656.8 |
-| tiles-warm | 46.98 / 65.14 | — | tiles-cold 44.76 (+5.0%) | 658.7 |
-| triples-fresh | 156.07 / 173.35 | — | packed-cold 93.70 (+66.6%) | 608.0 |
-| triples-cold | 46.61 / 62.38 | — | triples-fresh 156.07 (-70.1%) | 665.6 |
-| triples-warm | 43.14 / 62.39 | — | triples-cold 46.61 (-7.5%) | 667.3 |
-
-#### Ring · positions
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed-cold | 243.86 / 280.80 | — | — | 464.9 |
-| packed-warm | 256.68 / 292.79 | — | packed-cold 243.86 (+5.3%) | 463.5 |
-| gamg-cold | 384.15 / 420.90 | — | packed-cold 243.86 (+57.5%) | 731.0 |
-| gamg-warm | 457.86 / 499.57 | — | gamg-cold 384.15 (+19.2%) | 686.0 |
-| tiles-fresh | 234.85 / 270.98 | — | packed-cold 243.86 (-3.7%) | 652.7 |
-| tiles-cold | 94.70 / 132.26 | — | tiles-fresh 234.85 (-59.7%) | 686.9 |
-| tiles-warm | 85.02 / 120.07 | — | tiles-cold 94.70 (-10.2%) | 688.9 |
-| triples-fresh | 452.92 / 498.26 | — | packed-cold 243.86 (+85.7%) | 632.2 |
-| triples-cold | 79.97 / 117.83 | — | triples-fresh 452.92 (-82.3%) | 695.5 |
-| triples-warm | 77.78 / 115.37 | — | triples-cold 79.97 (-2.7%) | 697.4 |
-
-### Nonlinear sector
-
-[M3](native-symbolic.csv) isolates factor construction over two tooth
-drives including corrections. Memory here is the maximum reported symbolic
-payload. M1–M2 and M4–M6 ran verification solves in the same processes.
-Use [M7](native-newton-qualification.md) for the complete comparison of
-their production-like variants.
-
-| Machine and variant | Factor s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| legacy · tiles · 25 updates | 5.76 | — | rebuild 47.10 (-87.8%) | symbolic 6.96 |
-| legacy · triples · 25 updates | 18.77 | — | rebuild 86.49 (-78.3%) | symbolic 7.74 |
-| petsc · tiles · 24 updates | 7.01 | — | rebuild 44.52 (-84.3%) | symbolic 6.96 |
-| petsc · triples · 25 updates | 12.35 | — | rebuild 108.67 (-88.6%) | symbolic 7.74 |
-
-[M7 results](native-newton-qualification-summary.csv) include six
-phase points with motion and a repeat, or two tooth drives. Global
-means global GAMG, gamg alone means template GAMG, and a GAMG suffix
-selects the trace backend. Bare tiles or triples use packed exact
-Newton. Lagged and short are full PCG with a 128 or 32 iteration
-preconditioner trial. Every warm row compares with its own cold row.
-
-#### Phase · nonlinear sector
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed-cold | 100.81 / 104.02 | — | — | 93.7 |
-| packed-warm | 39.79 / 41.97 | — | packed-cold 100.81 (-60.5%) | 93.9 |
-| global-cold | 60.48 / 63.29 | — | packed-cold 100.81 (-40.0%) | 130.8 |
-| global-warm | 38.37 / 41.13 | — | global-cold 60.48 (-36.6%) | 130.6 |
-| gamg-cold | 63.19 / 65.38 | — | global-cold 60.48 (+4.5%) | 133.2 |
-| gamg-warm | 45.49 / 48.24 | — | gamg-cold 63.19 (-28.0%) | 131.2 |
-| tiles-cold | 76.80 / 79.27 | — | packed-cold 100.81 (-23.8%) | 122.3 |
-| tiles-warm | 51.65 / 54.28 | — | tiles-cold 76.80 (-32.7%) | 122.3 |
-| triples-cold | 91.30 / 93.36 | — | tiles-cold 76.80 (+18.9%) | 117.8 |
-| triples-warm | 51.03 / 53.31 | — | triples-cold 91.30 (-44.1%) | 113.9 |
-| tiles-gamg-cold | 229.14 / 231.77 | — | tiles-cold 76.80 (+198.4%) | 126.0 |
-| tiles-gamg-warm | 112.63 / 115.13 | — | tiles-gamg-cold 229.14 (-50.8%) | 125.9 |
-| triples-gamg-cold | 194.28 / 197.07 | — | triples-cold 91.30 (+112.8%) | 122.7 |
-| triples-gamg-warm | 102.28 / 104.62 | — | triples-gamg-cold 194.28 (-47.4%) | 121.7 |
-| hybrid-cold | 343.34 / 346.30 | — | tiles-cold 76.80 (+347.1%) | 132.3 |
-| hybrid-warm | 168.32 / 170.79 | — | hybrid-cold 343.34 (-51.0%) | 130.7 |
-| hybrid-gamg-cold | 595.26 / 597.62 | — | tiles-gamg-cold 229.14 (+159.8%) | 234.7 |
-| hybrid-gamg-warm | 248.39 / 250.40 | — | hybrid-gamg-cold 595.26 (-58.3%) | 259.2 |
-| lagged-tiles-cold | 300.61 / 303.12 | — | tiles-cold 76.80 (+291.4%) | 141.8 |
-| lagged-tiles-warm | 109.67 / 112.23 | — | lagged-tiles-cold 300.61 (-63.5%) | 139.7 |
-| lagged-triples-cold | 186.94 / 189.46 | — | triples-cold 91.30 (+104.7%) | 134.9 |
-| lagged-triples-warm | 73.02 / 75.39 | — | lagged-triples-cold 186.94 (-60.9%) | 134.9 |
-| short-tiles-cold | 376.35 / 378.46 | — | lagged-tiles-cold 300.61 (+25.2%) | 163.7 |
-| short-tiles-warm | 138.77 / 140.91 | — | short-tiles-cold 376.35 (-63.1%) | 133.6 |
-| short-triples-cold | 248.26 / 250.65 | — | lagged-triples-cold 186.94 (+32.8%) | 142.0 |
-| short-triples-warm | 100.78 / 103.20 | — | short-triples-cold 248.26 (-59.4%) | 135.7 |
-
-#### Tooth · nonlinear sector
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed-cold | 38.12 / 39.35 | — | — | 87.4 |
-| packed-warm | 30.73 / 31.79 | — | packed-cold 38.12 (-19.4%) | 87.7 |
-| global-cold | 22.57 / 23.65 | — | packed-cold 38.12 (-40.8%) | 129.0 |
-| global-warm | 25.98 / 27.57 | — | global-cold 22.57 (+15.1%) | 127.5 |
-| gamg-cold | 22.07 / 22.99 | — | global-cold 22.57 (-2.2%) | 126.3 |
-| gamg-warm | 31.43 / 32.86 | — | gamg-cold 22.07 (+42.4%) | 126.1 |
-| tiles-cold | 27.08 / 28.21 | — | packed-cold 38.12 (-29.0%) | 122.3 |
-| tiles-warm | 29.02 / 30.01 | — | tiles-cold 27.08 (+7.2%) | 122.4 |
-| triples-cold | 33.84 / 34.72 | — | tiles-cold 27.08 (+25.0%) | 110.2 |
-| triples-warm | 36.48 / 37.37 | — | triples-cold 33.84 (+7.8%) | 110.0 |
-| tiles-gamg-cold | 85.18 / 86.20 | — | tiles-cold 27.08 (+214.5%) | 125.9 |
-| tiles-gamg-warm | 79.37 / 80.34 | — | tiles-gamg-cold 85.18 (-6.8%) | 125.9 |
-| triples-gamg-cold | 47.72 / 48.51 | — | triples-cold 33.84 (+41.0%) | 119.7 |
-| triples-gamg-warm | 64.47 / 65.51 | — | triples-gamg-cold 47.72 (+35.1%) | 124.8 |
-| hybrid-cold | 150.36 / 151.53 | — | tiles-cold 27.08 (+455.2%) | 129.6 |
-| hybrid-warm | 114.07 / 114.91 | — | hybrid-cold 150.36 (-24.1%) | 129.4 |
-| hybrid-gamg-cold | 224.92 / 225.89 | — | tiles-gamg-cold 85.18 (+164.1%) | 234.6 |
-| hybrid-gamg-warm | 206.24 / 207.12 | — | hybrid-gamg-cold 224.92 (-8.3%) | 234.4 |
-| lagged-tiles-cold | 118.87 / 120.01 | — | tiles-cold 27.08 (+338.9%) | 159.6 |
-| lagged-tiles-warm | 110.68 / 111.76 | — | lagged-tiles-cold 118.87 (-6.9%) | 159.6 |
-| lagged-triples-cold | 75.71 / 76.69 | — | triples-cold 33.84 (+123.7%) | 136.5 |
-| lagged-triples-warm | 67.30 / 68.24 | — | lagged-triples-cold 75.71 (-11.1%) | 136.7 |
-| short-tiles-cold | 140.72 / 141.69 | — | lagged-tiles-cold 118.87 (+18.4%) | 160.5 |
-| short-tiles-warm | 140.84 / 141.79 | — | short-tiles-cold 140.72 (+0.1%) | 160.4 |
-| short-triples-cold | 86.92 / 87.77 | — | lagged-triples-cold 75.71 (+14.8%) | 138.6 |
-| short-triples-warm | 103.52 / 104.78 | — | short-triples-cold 86.92 (+19.1%) | 138.5 |
-
-### Distorted full machines
-
-The compact case is a complete two-pole annulus. Ring means the full
-12-pole machine. Each row totals session solve times over its own poses.
-[J7](static-offset.csv) uses five linear stationary offsets. Redraw
-solves are the independent conventional full geometry on a different
-mesh. The previous control expands the same distorted triangles. Memory
-is stored / expanded mesh only. [N2](motion-reuse-ring.csv) uses three
-linear cases with fresh versus cached operators. Memory there is maximum
-key + factor + Schur payload.
-
-| Machine and variant | Solve s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| J7 · ring · legacy · native | 221.89 | 225.75 (-1.7%) | expanded 252.45 (-12.1%) | mesh 5.75 / 48.63 |
-| J7 · ring · petsc · native | 99.81 | 136.19 (-26.7%) | expanded 141.79 (-29.6%) | mesh 5.75 / 48.63 |
-| N2 · ring · legacy · panels | 95.59 | — | fresh 137.74 (-30.6%) | cache 129.20 |
-| N2 · ring · petsc · panels | 324.09 | — | fresh 407.51 (-20.5%) | cache 129.20 |
-| N2 · ring · legacy · global | 143.21 | — | fresh 183.64 (-22.0%) | cache 122.20 |
-| N2 · ring · petsc · global | 164.32 | — | fresh 216.00 (-23.9%) | cache 122.20 |
-
-[N3](linear-motion.md) compares six compact linear poses or two
-translated ring positions. Ring redraw times are counted once per pose
-in each comparison, never added to session time. The independent mesh
-is a physical reference. Its runtime ratio includes different mesh
-density and formulation. Native rows compare against the materialised
-reference. Panel and global refer to air ownership, not node order.
-Implicit uses its own PCG. The backend label identifies the companion
-control. Isolated memory was not recorded for these session paths.
-
-| Machine and variant | Solve s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| compact · legacy · none · native | 0.1586 | — | expanded 0.2214 (-28.4%) | — |
-| compact · legacy · panels · explicit | 0.3699 | — | native 0.1586 (+133.2%) | — |
-| compact · legacy · global · explicit | 0.3470 | — | native 0.1586 (+118.7%) | — |
-| compact · legacy · panels · implicit | 0.3332 | — | explicit 0.3699 (-9.9%) | — |
-| compact · legacy · global · implicit | 0.3035 | — | explicit 0.3470 (-12.5%) | — |
-| compact · petsc · none · native | 0.5536 | — | expanded 0.7783 (-28.9%) | — |
-| compact · petsc · panels · explicit | 0.7370 | — | native 0.5536 (+33.1%) | — |
-| compact · petsc · global · explicit | 0.6328 | — | native 0.5536 (+14.3%) | — |
-| compact · petsc · panels · implicit | 0.6346 | — | explicit 0.7370 (-13.9%) | — |
-| compact · petsc · global · implicit | 0.4698 | — | explicit 0.6328 (-25.8%) | — |
-| ring · legacy · panels · native | 71.06 | 82.33 (-13.7%) | expanded 91.27 (-22.1%) | — |
-| ring · legacy · panels · explicit | 93.66 | 82.33 (+13.8%) | native 71.06 (+31.8%) | — |
-| ring · legacy · panels · implicit | 67.26 | 82.33 (-18.3%) | explicit 93.66 (-28.2%) | — |
-| ring · legacy · global · native | 52.55 | 72.95 (-28.0%) | expanded 64.82 (-18.9%) | — |
-| ring · legacy · global · explicit | 85.41 | 72.95 (+17.1%) | native 52.55 (+62.5%) | — |
-| ring · legacy · global · implicit | 47.43 | 72.95 (-35.0%) | explicit 85.41 (-44.5%) | — |
-| ring · petsc · panels · native | 18.25 | 36.16 (-49.5%) | expanded 35.95 (-49.2%) | — |
-| ring · petsc · panels · explicit | 283.70 | 36.16 (+684.5%) | native 18.25 (+1454.5%) | — |
-| ring · petsc · panels · implicit | 54.74 | 36.16 (+51.4%) | explicit 283.70 (-80.7%) | — |
-| ring · petsc · global · native | 21.84 | 23.57 (-7.3%) | expanded 42.98 (-49.2%) | — |
-| ring · petsc · global · explicit | 120.53 | 23.57 (+411.4%) | native 21.84 (+451.9%) | — |
-| ring · petsc · global · implicit | 37.44 | 23.57 (+58.8%) | explicit 120.53 (-68.9%) | — |
-
-[N4](nonlinear-motion.md) uses eight compact points including
-mixed displacement, ovality and lobing. The ring schedule has four
-points covering a dynamic offset, added ovality, an unchanged repeat
-after rejection and asymmetric current. Fresh rebuilds an ordinary
-session. Cold and warm name requested policies. Geometry changes can
-still force a cold start. Isolated RSS first becomes available for
-the moving nonlinear ring in N6.
-
-| Machine and variant | Solve s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| compact · legacy · fresh | 1.05 | — | — | — |
-| compact · legacy · ordinary-cold | 1.04 | — | fresh 1.05 (-0.5%) | — |
-| compact · legacy · ordinary-warm | 0.8479 | — | ordinary-cold 1.04 (-18.6%) | — |
-| compact · legacy · panels-cold | 1.37 | — | ordinary-cold 1.04 (+31.4%) | — |
-| compact · legacy · panels-warm | 1.16 | — | panels-cold 1.37 (-15.0%) | — |
-| compact · legacy · global-cold | 1.41 | — | ordinary-cold 1.04 (+35.8%) | — |
-| compact · legacy · global-warm | 1.17 | — | global-cold 1.41 (-17.5%) | — |
-| compact · legacy · hybrid-cold | 4.24 | — | ordinary-cold 1.04 (+307.1%) | — |
-| compact · legacy · hybrid-warm | 3.51 | — | hybrid-cold 4.24 (-17.1%) | — |
-| compact · legacy · lagged-cold | 5.82 | — | ordinary-cold 1.04 (+459.0%) | — |
-| compact · legacy · lagged-warm | 3.28 | — | lagged-cold 5.82 (-43.7%) | — |
-| compact · petsc · fresh | 2.79 | — | — | — |
-| compact · petsc · ordinary-cold | 2.64 | — | fresh 2.79 (-5.5%) | — |
-| compact · petsc · ordinary-warm | 2.22 | — | ordinary-cold 2.64 (-15.9%) | — |
-| compact · petsc · panels-cold | 3.36 | — | ordinary-cold 2.64 (+27.4%) | — |
-| compact · petsc · panels-warm | 2.60 | — | panels-cold 3.36 (-22.6%) | — |
-| compact · petsc · global-cold | 5.87 | — | ordinary-cold 2.64 (+122.7%) | — |
-| compact · petsc · global-warm | 3.85 | — | global-cold 5.87 (-34.4%) | — |
-| compact · petsc · hybrid-cold | 5.69 | — | ordinary-cold 2.64 (+115.7%) | — |
-| compact · petsc · hybrid-warm | 4.69 | — | hybrid-cold 5.69 (-17.6%) | — |
-| compact · petsc · lagged-cold | 3.43 | — | ordinary-cold 2.64 (+30.0%) | — |
-| compact · petsc · lagged-warm | 2.74 | — | lagged-cold 3.43 (-20.2%) | — |
-| ring · legacy · fresh | 569.69 | — | — | — |
-| ring · legacy · ordinary-warm | 354.67 | — | fresh 569.69 (-37.7%) | — |
-| ring · legacy · exact-warm | 153.74 | — | ordinary-warm 354.67 (-56.7%) | — |
-| ring · petsc · fresh | 323.26 | — | — | — |
-| ring · petsc · ordinary-warm | 261.61 | — | fresh 323.26 (-19.1%) | — |
-| ring · petsc · exact-warm | 648.94 | — | ordinary-warm 261.61 (+148.1%) | — |
-
-### Isolated nonlinear motion
-
-[N6](motion-cost.md) has three rotor-fixed poses over 0.5° with original
-1117 steel and strong magnets. [The follow-up](fixed-motion.md) has
-nine stator-fixed poses over 30°, bonded magnets and annealed steel,
-H1/H2 on every path and GAMG interpolation reuse within each solve.
-The repeat and rejected movement are excluded. Each exact row compares
-to the corresponding ordinary packed solver. Compare all-in seconds with
-the faster PETSc control for the practical decision.
-
-#### Rotor-fixed ring
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed | 219.60 / 227.75 | — | — | 527.2 |
-| gamg | 136.70 / 144.93 | — | packed 219.60 (-37.8%) | 678.0 |
-| exact | 106.31 / 114.13 | — | packed 219.60 (-51.6%) | 582.7 |
-
-#### Stator-fixed ring
-
-| Machine and variant | Solve / all-in s | Untiled s (change) | Previous method, s (change) | Memory MiB |
-|---|---:|---:|---|---:|
-| packed | 703.95 / 735.29 | — | — | 459.2 |
-| gamg | 397.18 / 427.90 | — | packed 703.95 (-43.6%) | 707.3 |
-| global | 391.88 / 421.20 | — | gamg 397.18 (-1.3%) | 754.1 |
-| exact | 319.85 / 350.32 | — | packed 703.95 (-54.6%) | 612.1 |
-
 ## How to choose
 
-### Mesh once, then decide how much to expand
+### Mesh storage and working memory
 
-On the loaded ring in I1, conventional meshing took 1.619 s and native
-template meshing took 0.043 s. The subsequent solve took 22.83 versus
-46.20 s. The native path still solves around 2.37 times as many field
-unknowns as that conventional drawing. The large win in meshing does
-not offset the extra solver work in this example. The cleaner test of
-compression compares **identical triangles**. Moving from materialised
-to native there reduced peak RSS from 355.7 to 145.4 MiB and solve time
-from 58.20 to 46.20 s. With a reversed slot it saved similar memory
-but was slightly slower.
+On the dense ring, storing templates and mappings took 2.15 MiB against
+36.67 MiB for the expanded mesh, a 94% reduction. The process used
+145.9 MiB even with native storage. Unknowns, matrix entries and solver
+workspace still scale with the welded problem. Full post-processing
+also needs working arrays. A long-lived session avoids remeshing and
+reordering across current and sliding-angle changes. The H3 file cache
+saves initial meshing across processes. This study times uncached starts.
 
-The sector imposes periodicity, so six times its time cannot predict the
-ring. Use a sector only for compatible excitation and geometry. A welded
-ring can represent an independent tooth, eccentric pull and asymmetric
-phases. The [independent G5.8 check](../instanced-mesh-benchmark.md#qualified-independent-full-ring-test)
-used 249,405 conventional and 304,968 tiled nodes. Its 2,078 / 1,507 s
-and 1.35 / 2.14 GiB for legacy / PETSc include three paths, verification
-matrices and post-processing. They do not give an isolated speed ratio.
+A sector imposes periodicity on the field. Multiplying a sector timing
+by six cannot predict the ring cost. Use a ring for local excitation,
+asymmetric pull or eccentric motion that violates sector periodicity.
 
-A template file saves repeated meshing across processes. A long-lived
-session also saves rebuilding welds and permutations. H6 authoring,
-frame support, transactional updates and diagnostic counters are enabling
-features without separate speed measurements. Distinguish persistent
-mesh bytes from working memory for unknowns, preconditioners, factors
-and FPProc. The I1 ring's stored mesh alone was 2.25 MiB versus 36.67
-MiB expanded. The process needs considerably more.
+### Packing, ordering and assembly
 
-### Spend the time where the backend needs it
+Packing changed the untiled ring's solve from 54.28 to 22.51 s coarse
+and 172.75 to 76.14 s dense with identical iteration counts and field
+checksums within each pair. The cost was about 8 and 14 MiB. On tiny
+problems conversion can dominate. See the [storage study](packed-pcg.md).
 
-Packing made the largest difference to the linked-list ring solver.
-The initial conversion can cost more than the entire solve when the
-initial residual already passes. Ordering affects locality and the
-preconditioner itself. Template ordering cut I1 ring ordering from
-0.151 s to 0.011 s, yet its closing seam raised element bandwidth
-from 1,580 to 212,476 in the ordering study. Time the solver as well.
+Template ordering reduced native packed time on both rings in the
+single-run comparison. It changes the preconditioned iteration sequence
+as well as the time to construct a permutation. Its closing seam can
+span much of the matrix. Measure the solve and the order separately.
 
-GAMG often reduces iterations sharply. On I1 load, global GAMG used
-773 iterations and native packed used 6,228, yet packed finished first.
-Setup, per-iteration cost and constrained assembly matter. The separate
-[PETSc 3.22 convergence study](petsc-322-ring.md) checks tolerances and
-iteration limits. A change in mesh, version or tolerance needs its own
-control. H1 can spend its savings on validation and lookups. H2 helps
-most when repeated Newton steps contain many constant linear elements.
-The serial three-solve comparison reduced the volume phase from 7.67
-to 6.70 s with both switches, while total time grew by 0.73 s.
+The plain GAMG rows request PETSc GAMG explicitly. Reuse enables native
+interpolation reuse within a nonlinear attempt. Template GAMG then
+changes the order. H1 and H2 each start from Template GAMG. Neither
+alone consistently improved the total. Check the volume assembly time
+in the CSV separately from constraint insertion, preconditioning and
+linear iterations. [Issue #155](https://github.com/crobarcro/xfemm/issues/155)
+tracks PETSc assembly. [PETSc convergence](petsc-322-ring.md) depends
+on the version, precision and iteration ceiling.
 
-### Eliminate only when the operator can pay back setup
+### Condensation and motion
 
 Write the interior equations as Kii uᵢ + Kib uᵦ = fᵢ. Factor Kii once
 when it is unchanged, solve against the coupling columns, and subtract
@@ -596,15 +315,6 @@ checks](native-blocks.md) and L1 ownership analysis measured correctness
 and capacity before a complete solve existed. L5's smaller trace and
 L6's recovery costs show why trace time alone is insufficient.
 
-In L9 the four cached explicit ring variants beat the fastest ordinary
-prefix by the fourth load or third position in both runs. The retained
-systems had 6,120 tile rows or 3,504 triple rows. Triples reduce trace
-work but increase local fill and initial cost. The cached explicit
-paths reached 697.4 MiB versus 464.9 MiB for packed controls. Implicit
-tiles avoid dense trace storage but revisit interiors in every action.
-They consistently paid back by the fourth warm sector load. Sector
-position results varied and explicit methods won L8 on the full ring.
-
 ### Reuse structure more freely than numbers
 
 The same steel template in [M2](native-tooth.md) reached 2.024 T in
@@ -619,9 +329,7 @@ control acceptance. Rejected iterations and refreshes can dominate.
 On M7, an ordinary method won each matched sector series. Warm global
 GAMG and packed traded the phase lead. Cold GAMG won the local reversal.
 A seed helps when the previous field is sufficiently close. Residual
-checks and a possible retry can erase that advantage. Compare the
-complete schedule, including reversals, rather than just the easiest
-unchanged repeat.
+checks and rejected attempts count towards the total.
 
 ### Geometry determines which state survives
 
@@ -637,42 +345,43 @@ are accuracy evidence without a paired solver benchmark.
 stators but changed even the rigid rotor blocks at floating-point
 precision. On N3, leaving the collar global increased retained rows
 from 11,034 to 25,254 but cut builds after a shift from 42 to six.
-A smaller trace can make each implicit action much dearer. On N4 the
-full-ring packed exact path saved 57% over ordinary warm packed while
-the PETSc trace cost 2.48 times ordinary warm PETSc. The compact
-nonlinear ring favoured ordinary solves. [N5](../native-session-options.md)
-exposes the choices across languages without separate gateway speed claims.
 
-For scale, the following **whole verification job** high-water marks
-include multiple solutions and reference data. They cannot be assigned
-to individual variants in the distorted tables.
+## Reproduce
 
-| Shared full-ring job | Packed MiB | PETSc MiB |
-|---|---:|---:|
-| [J7](static-offset.md) | 1,844.5 | 2,267.1 |
-| [N2](motion-reuse.md) panels / global | 795.0 / 767.6 | 1,345.3 / 1,278.8 |
-| [N3](linear-motion.md) panels / global | 2,678.3 / 2,649.7 | 3,405.0 / 3,279.8 |
-| [N4](nonlinear-motion.md) | 772.3 | 1,151.4 |
+Run from the repository root. The cold and six-point benchmark sources
+are at `654947d78262944260be669809feccd836814238` with the reporting
+code added in `f7a51c7`. The machine was a shared Intel Xeon Platinum
+8573C VM with four CPUs of quota, 16 GiB, GCC 14.2, CMake 4.5.1, Ninja,
+Release, PETSc 3.22.5 complex and Open MPI 5.0.7. The Tangle library
+was built from the pinned `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`.
+The two production paths share the executable. The driver uses one
+timed process at once, one rank and one BLAS/OpenMP thread. The host
+is shared and CPU affinity was unrestricted.
 
-### Which improvement is worth testing next?
+Use Python 3 with NumPy and SciPy, GNU time and timeout. Use a new
+results directory per build. Keep it in place to resume an interrupted
+run. [Input generation](matched.py) uses the checked-in [radial
+fixtures](../../mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md).
+Each cold row records the SHA-256 of the actual input, angle, method,
+work, RSS and phase clocks. The size overrides are command arguments.
+PETSc uses relative tolerance 10⁻¹² and a 4,000 iteration ceiling.
+The model precision for the original cold workload is 10⁻⁸.
 
-N6 reached 2.90 T outside the original 2.46 T table. The longer
-stator-fixed experiment changed the magnet and used a handbook curve
-with a 2.413 T upper knot. Every Newton evaluation stayed below 2.334 T.
-This checks the numerical operating range, without validating a specific
-steel batch. Both motion studies favoured exact packed tiles. Differences
-between studies cannot be attributed to eccentricity alone.
+```bash
+cmake -G Ninja -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
+  -DXFEMM_USE_PETSc=ON -DXFEMM_MESHER_BACKEND=Tangle \
+  -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
+cmake --build build --target instanced_solver_benchmark native_machine_g5_5_test
+python3 -B docs/benchmarks/test_native_qualification.py
+mkdir -p /tmp/matched
+python3 -B docs/benchmarks/matched.py cold /tmp/matched
+python3 -B docs/benchmarks/matched.py series /tmp/matched
+python3 -B docs/benchmarks/matched.py report /tmp/matched --output /tmp/matched
+```
 
-The nine-position results saved 78.06 and 55.24 s against the fastest
-ordinary control in each order. Assembly alone accounted for 61.59 and
-51.75 s of the difference. [Issue #155](https://github.com/crobarcro/xfemm/issues/155)
-tracks profiling of constraint handling and PETSc finalisation. That
-investigation can change the fastest comparator.
-
-The serial local phase took 119.17 / 126.80 s. Perfect two-way scaling
-would save about 17–18% overall, including work that may need serial
-insertion. Halving just the factor time saves about 9%. The proposed O2
-test therefore includes private Schur work and a deterministic merge,
-with fresh ordinary and serial comparisons, a 10% end-to-end target
-and a 5 GiB process limit. Those percentages are scenarios. The
-[serial report](fixed-motion.md) defines the acceptance test.
+The [I1 source and controls](i1.md) document the original measurements.
+Only the current build is used in the matched cold tables. The
+[full-ring circuit](../circuit-verification.md) and [independent G5.8
+reference](../instanced-mesh-benchmark.md#qualified-independent-full-ring-test)
+remain separate validation studies. A matched node count does not
+replace their physics checks.
