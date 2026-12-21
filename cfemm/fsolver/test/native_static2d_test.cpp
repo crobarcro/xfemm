@@ -1348,7 +1348,7 @@ bool testOccurrenceTangents()
 
 // Keep domain zero unchanged while merging two other subdomains. A stale
 // cache would report a hit on the first step after either partition switch.
-bool testSymbolicNewton()
+bool testSymbolicNewton(bool paired)
 {
     const auto mesh = makeDrivenWedges();
     auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1378,6 +1378,8 @@ bool testSymbolicNewton()
             if (reject)
                 throw std::runtime_error("reject after first factorisation");
         }, true);
+        if (paired)
+            cached->setNativeNewtonTwoWorkers(true);
         for (double drive : {1., 20.}) {
             for (auto *session : {&control, &candidate})
                 session->setCircuitCurrent(session->model().circuit("phase"), drive);
@@ -1400,6 +1402,7 @@ bool testSymbolicNewton()
             for (std::size_t i = 0; i < steps.size(); ++i) {
                 const auto &s = steps[i];
                 const auto &ref = expected[i];
+                REQUIRE(s.workers.pairs == (paired ? domains / 2 : 0));
                 REQUIRE(ref.symbolicBuilds == domains && !ref.symbolicHits && !ref.symbolicBytes);
                 REQUIRE(ref.factorBuilds == domains && s.factorBuilds == domains && s.symbolicBytes);
                 const bool cold = i == 0 && drive == 1.;
@@ -1923,7 +1926,8 @@ int main()
         {"I2-rejected-move", testRejectedMove},
         {"M1-Newton-condensation", testNewtonCondensation},
         {"M2-occurrence-tangents", testOccurrenceTangents},
-        {"M3-symbolic-Newton", testSymbolicNewton},
+        {"M3-symbolic-Newton", [] { return testSymbolicNewton(false); }},
+        {"O2-paired-Newton", [] { return testSymbolicNewton(true); }},
         {"M4-hybrid-Newton", testHybridNewton},
         {"M5-checked-warm-start", testCondensedWarmStart},
         {"warm-start-invalidation", testWarmStartInvalidation},

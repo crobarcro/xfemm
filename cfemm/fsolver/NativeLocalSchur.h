@@ -12,6 +12,7 @@ namespace femm {
 // coefficients, loads, trace couplings or numerical factors survive here.
 class NativeSymbolicCache {
     friend class NativeLocalSchur;
+    friend class NativeRetainedSystem;
     struct Pattern {
         std::vector<mesh::MeshIndex> nodes;
         std::vector<std::pair<std::size_t, std::size_t>> edges;

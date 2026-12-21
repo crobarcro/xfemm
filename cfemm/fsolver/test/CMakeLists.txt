@@ -136,6 +136,14 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
 
 set(radial_machine_fixture_root "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine")
 set(radial_machine_tiled_fixture "${radial_machine_fixture_root}/data/radial_machine_tiled.json")
+add_executable(analysis_session_options_test analysis_session_options_test.cpp)
+target_link_libraries(analysis_session_options_test PRIVATE native_equivalence)
+add_test(NAME analysis_session_options COMMAND analysis_session_options_test
+    "${radial_machine_fixture_root}/../tiled_motion.json"
+    "${radial_machine_fixture_root}/../tiled_ring.json" "${radial_machine_tiled_fixture}")
+set_tests_properties(analysis_session_options PROPERTIES TIMEOUT 600
+    LABELS "magnetics;solver;instanced;AGE;N5"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME analysis_session_rotor_group
     COMMAND analysis_session_machine_test "${radial_machine_tiled_fixture}")
 set_tests_properties(analysis_session_rotor_group PROPERTIES

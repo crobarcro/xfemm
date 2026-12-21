@@ -57,8 +57,11 @@ checks rigid group poses and undo against explicit coordinates.
 [J2–J6](instanced-mesh-distortion.md#j2-cartesian-displacements)
 cover displacement from reference coordinates, mesh acceptance and
 physics. [J7](benchmarks/static-offset.md) checks the stationary ring
-with conforming air against an independent redraw. K, N, optional M8
-and O remain open.
+with conforming air against an independent redraw.
+[K1–K4 and K6](benchmarks/eccentric-machine.md) qualify rotating
+eccentric machines with a circular band. [N1–N6](benchmarks/motion-cost.md)
+cover combined qualification and session delivery. K5, M8 and O
+remain optional.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -600,18 +603,15 @@ Enabling an optimisation by default requires separate performance evidence.
 
 ## Next work
 
-1. Start N5 with a small, explicit table of supported combinations.
-   Use [N3](benchmarks/linear-motion.md) and
-   [N4](benchmarks/nonlinear-motion.md) to distinguish linear recovery,
-   exact Newton updates, hybrid elimination and lagged PCG. Keep ordinary
-   native controls and opt-in research methods.
-2. Exercise one motion sequence through C++, Python, MATLAB and Octave.
-   Match the displacement frames, seed decisions, load signs and rejected
-   edits. Round-trip existing generator output before extending tiled JSON.
-   Keep the independent compact redraw and the extended ring separate.
-3. Use N6 to decide where to recommend the new paths. K5, M8 and O
-   remain optional. Defer M8 until a specific workload justifies
-   additional local nonlinear iterations.
+1. Use the [N5 support matrix](native-session-options.md) and
+   [N6 cost comparison](benchmarks/motion-cost.md) to select a control.
+   Keep the ordinary solver as the default.
+2. Before recommending a change for a machine design, repeat the paired
+   measurement over the target angle range with a validated material
+   curve and the fastest applicable ordinary configuration. Include
+   changing coordinates if the orbit has stator-fixed components.
+3. Keep K5, M8 and O optional. Require a measured bottleneck and a
+   stopping rule before starting a new solver experiment.
 
 Each task below includes its minimum check. Keep unsupported cases explicit.
 Use the [distortion](instanced-mesh-distortion.md) and
@@ -783,13 +783,16 @@ ordinary solver wins. Keep approximate solves out of the exact path.
   Include asymmetric loading, ovality, saturation, force components,
   linkage, warm starts, rejected moves and a fresh-session control.
   [Compact physical checks and full-machine stress test](benchmarks/nonlinear-motion.md).
-- [ ] **N5** Expose supported combinations in C++, Python, MATLAB and
+- [x] **N5** Expose supported combinations in C++, Python, MATLAB and
   Octave. Depends on N4. Version any tiled JSON extension, exercise the
   mfemm/RNFoundry generator, round-trip old inputs unchanged and reject
   unsupported options. Document units, frames, defaults and diagnostics.
-- [ ] **N6** Publish the support matrix, CI split and cost comparisons.
+  [Session-only options and validation](native-session-options.md).
+  No schema change. The MATLAB R2024b compact check passed in N6.
+- [x] **N6** Publish the support matrix, CI split and cost comparisons.
   Depends on N5. Run small PR checks and separately bounded full-ring
   jobs. Archive errors, resource use, input recipes and failed cases.
+  [Isolated ring timings, pass criteria and CI split](benchmarks/motion-cost.md).
 
 **Exit check.** State which combinations are qualified and which deliver
 a measured benefit on a combined workload. Leave slower paths opt-in.
@@ -804,6 +807,15 @@ a named workload, comparator and stop condition before implementation.
   retained solve dominates. Measure convergence and coarse problem size.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.
+  The [nine-position stator-fixed study](benchmarks/fixed-motion.md)
+  supports a two-worker experiment. Local elimination and insertion
+  took 35% of total time. Compare with serial exact and both reusable
+  GAMG orderings plus packed PCG. Stop if the proposed 10% saving,
+  memory or correctness checks fail.
+  [Bounded O2 results](benchmarks/paired-motion.md) show bitwise field
+  agreement and low RSS. End-to-end savings of 8.69% and −1.67%
+  missed the dense target in both orders. The coarse mesh saved
+  4.84% and 10.92%, meeting the target only once. Stop without promotion.
 - [ ] **O3** Try hierarchical condensation for large interfaces. Measure
   additional fill and recovery cost against one level.
 - [ ] **O4** Differentiate condensed operators with respect to shape.

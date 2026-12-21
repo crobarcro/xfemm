@@ -163,6 +163,47 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
         }
 }
 
+void FSolverAnalysisBackend::configureNativeMethod(
+    NativeMethod method, std::shared_ptr<const mesh::ElementPartition> plan)
+{
+    const bool linear = method == NativeMethod::Explicit || method == NativeMethod::Implicit;
+    setNativeLinearQualification(linear || method == NativeMethod::Linear);
+    m_nativeSeed.clear();
+    if (linear)
+        setNativeAssemblyPartition(std::move(plan), {}, true,
+            method == NativeMethod::Explicit ? NativeRecovery::KeepFactors : NativeRecovery::Implicit, true);
+    else if (method == NativeMethod::Newton)
+        setNativeNewtonPartition(std::move(plan), false, {}, true);
+    else if (method == NativeMethod::Hybrid)
+        setNativeHybridPartition(std::move(plan));
+    else if (method == NativeMethod::Lagged)
+        setNativeLaggedPartition(std::move(plan));
+    else
+        setNativeAssemblyPartition(nullptr);
+}
+
+FSolverAnalysisBackend::NativeStatistics FSolverAnalysisBackend::nativeStatistics() const
+{
+    NativeStatistics out;
+    if (!hasNativeSessionResult()) return out;
+    const auto &report = nativeSolveReport();
+    out.coldRetry = report.coldRetry.status == NativeStaticSolveReport::Status::Converged;
+    const auto &r = out.coldRetry ? report.coldRetry : report.first;
+    out.assemblies = r.assemblies;
+    out.iterations = r.linearIterations;
+    out.retainedDofs = r.retainedDofs;
+    out.residual = r.linearResidual >= 0. ? r.linearResidual : r.finalNonlinearResidual;
+    out.factorBuilds = r.retained.reuse.factorBuilds;
+    out.factorHits = r.retained.reuse.factorHits;
+    for (const auto &step : r.newtonSteps) {
+        out.factorBuilds += step.factorBuilds;
+        out.factorHits += step.factorHits;
+        out.symbolicHits += step.symbolicHits;
+        out.laggedBuilds += step.laggedBuilds;
+    }
+    return out;
+}
+
 void FSolverAnalysisBackend::setTemplateOrdering(bool enabled)
 {
     if (m_nativeView && enabled != m_templateOrdering)
@@ -545,6 +586,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
+        newton.twoWorkers = m_twoWorkers;
         newton.lagged = m_laggedNewton;
         newton.trialLimit = m_laggedTrialLimit;
         newton.warmAssemblyLimit = m_newtonWarmLimit;
