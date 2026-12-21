@@ -36,6 +36,7 @@
 #include "femmcomplex.h"
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace femm {
@@ -176,6 +177,14 @@ public:
     bool bIsWound; ///< true, if Turns>1, but also in some other conditions; set by \c FSolver::GetFillFactor()
 
     //---- fpproc attributes:
+    /** Optional origin of a planar in-memory expression, in template
+     * metres before preparation and world metres on a solver label. */
+    std::optional<CComplex> magnetisationOriginMetres;
+    CComplex expressionPoint(CComplex centroid, double metresPerUnit) const {
+        if (magnetisationOriginMetres)
+            centroid -= *magnetisationOriginMetres / metresPerUnit;
+        return centroid;
+    }
     double MagDir;   ///< magnetization direction (\c deg), if constant. \sa MagDirFctn
     std::string MagDirFctn; ///< \brief Lua expression describing magnetization direction
     int Case;

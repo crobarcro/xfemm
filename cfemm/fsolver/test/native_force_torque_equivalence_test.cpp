@@ -10,6 +10,7 @@
 #include "CMaterialProp.h"
 #include "CPointProp.h"
 #include "mesh/InstancedMesh.h"
+#include "mesh/PlanarLoad.h"
 #include "mesh/LogicalMeshView.h"
 
 #include <algorithm>
@@ -147,6 +148,51 @@ struct Pair {
         native.setNativeInstanced(true);
     }
 };
+
+// Integrate a known pair of adjacent harmonics directly. Both components
+// and both moments are nonzero, so mixed axes and lever-arm signs matter.
+void circularLoad()
+{
+    FPProc post;
+    post.Frequency = 0.;
+    post.Depth = .08;
+    post.agelist.emplace_back();
+    auto &a = post.agelist.back();
+    a.BdryName = "control";
+    a.ri = .049;
+    a.ro = .051;
+    a.agc = CComplex(.004, -.007);
+    a.totalArcLength = 360.;
+    CComplex rc[]{0., .4, .15}, rs[]{0., .23, -.11};
+    CComplex tc[]{0., -.1, .31}, ts[]{0., .16, .21};
+    a.nn = 3;
+    a.brc = rc;
+    a.brs = rs;
+    a.btc = tc;
+    a.bts = ts;
+    double t;
+    CComplex fx, fy;
+    check(post.gapDCForceIntegral("control", fx, fy) == FPProcError::NoError &&
+          post.gapDCTorqueIntegral("control", t) == FPProcError::NoError, "AGE load unavailable");
+    const PlanarLoad load{fx.re, fy.re, t, a.agc.re, a.agc.im};
+    double x = 0., y = 0., origin = 0., centre = 0.;
+    for (int j = 0; j < 256; ++j) {
+        const double theta = 2*pi*j/256, c = std::cos(theta), s = std::sin(theta);
+        const double br = .4*c + .23*s + .15*std::cos(2*theta) - .11*std::sin(2*theta);
+        const double bt = -.1*c + .16*s + .31*std::cos(2*theta) + .21*std::sin(2*theta);
+        const double factor = post.Depth * .05 * (2*pi/256) / (4*pi*1.e-7);
+        const double dx = factor * (.5*(br*br-bt*bt)*c - br*bt*s);
+        const double dy = factor * (.5*(br*br-bt*bt)*s + br*bt*c);
+        x += dx;
+        y += dy;
+        origin += (.004+.05*c)*dy - (-.007+.05*s)*dx;
+        centre += .05*(c*dy-s*dx);
+    }
+    check(std::hypot(load.fx-x, load.fy-y) < 1.e-7 && std::abs(t-centre) < 1.e-8 &&
+          std::abs(load.about(0.,0.).torque-origin) < 1.e-8 && std::abs(origin-centre) > .1,
+          "incorrect AGE force or moment reference");
+    post.agelist.clear();
+}
 
 void biasedCoilForce()
 {
@@ -327,6 +373,7 @@ int main(int argc, char **argv)
         return 2;
     }
     try {
+        circularLoad();
         biasedCoilForce();
         ageTorque(argv[1]);
         std::cout << "G5.4 native force and torque equivalence passed\n";

@@ -231,6 +231,52 @@ void rejects(Operation operation)
     } catch (const Error &) {}
 }
 
+void slidingCollar(bool native)
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(makeModel()), backend);
+    session.setNativeInstanced(native);
+    auto m = makeMachine(true);
+    // Multiplying a derived tile pitch by the repeat count can round
+    // below 360 even when both traces weld into closed rings.
+    m.airGapCouplings.at(0).totalArcLengthDegrees = std::nextafter(360.,0.);
+    session.setInstancedMesh(m);
+    if (native) {
+        session.prepareMesh();
+        auto plan = ElementPartition::byInstance(*session.logicalView(), {0,0,0,0,0,0,1,1,1,1});
+        backend->setNativeAssemblyPartition(std::make_shared<ElementPartition>(std::move(plan)));
+        backend->setNativePartitionTracing(true);
+    }
+    const auto initial = session.solve();
+    const auto keys = session.prepared().identities;
+    Displacement2D f;
+    f.collar = Displacement2D::Collar{.04, .05, .002, -.001};
+    Displacements shifts;
+    for (std::size_t i = 0; i < 6; ++i) shifts[i] = f;
+    session.setDisplacements(shifts);
+    const auto moved = session.solve();
+    const auto next = session.prepared().identities;
+    assert(keys.sameOrdering(next) && keys.geometry != next.geometry &&
+           keys.interfaceData == next.interfaceData && keys.interfaceTopology == next.interfaceTopology);
+    assert(backend->preparationWork().orderings == 1);
+    rejects<std::invalid_argument>([&] { session.acceptSolution(initial); });
+    for (auto &entry : shifts) entry.second.collar->innerX = .011;
+    // The rotor still clears the stator at .06 m, but crosses the band at .05 m.
+    rejects<std::runtime_error>([&] { session.setDisplacements(shifts); });
+    for (auto &entry : shifts) entry.second.collar->outerRadius = .053;
+    rejects<std::runtime_error>([&] { session.setDisplacements(shifts); });
+    rejects<std::runtime_error>([&] { session.setDisplacements({{0, f}}); });
+    assert(session.acceptSolution(moved));
+    if (native) {
+        session.setAirGapAngle(session.model().airGap("sliding-gap"), 7.5, 0.);
+        session.solve();
+        const auto &changes = backend->nativePartitionChanges();
+        assert(!changes.cold && changes.interfaceChanged && !changes.movedNodes);
+        for (const auto &d : changes.domains)
+            assert(!d.second.schurInvalid() && !d.second.loadInvalid());
+    }
+}
+
 void testGroup(bool native)
 {
     auto backend = std::make_shared<FSolverAnalysisBackend>();
@@ -280,6 +326,12 @@ void testGroup(bool native)
     const auto mesh = session.mesh();
     const auto view = session.logicalView();
     const auto builds = session.viewGenerationCount() + session.materializationCount();
+    // J1 poses preserve the I4 concentric AGE contract. A whole turn
+    // added to the current mechanical angle must leave the trial usable.
+    session.setGroupPose(rotor, {0., 0., 365.25});
+    assert(session.diagnostics().placement == Placement::Unchanged);
+    rejects<std::invalid_argument>([&] { session.setGroupPose(rotor, {.001, 0., 5.25}); });
+    rejects<std::invalid_argument>([&] { session.setGroupPose(rotor, {0., 0., 5.25, .001, 0.}); });
     session.setGroupTransform(rotor, pose); // no-op
     session.synchronize();
     const auto reused = session.diagnostics();
@@ -463,7 +515,7 @@ void testFullRingGroup(const std::string &path)
     assert(original->instanceCount() == 42);
     checkMachinePartitions(*session);
     const auto group = session->assemblyGroup({0, 1, 2, 3, 4, 5});
-    session->setGroupTransform(group, {5.25});
+    session->setGroupPose(group, {0., 0., 5.25});
     assert(session->prepareMesh() == count);
     const auto rotated = session->logicalView();
     assert(original != rotated);
@@ -471,8 +523,37 @@ void testFullRingGroup(const std::string &path)
     const auto incomplete = session->assemblyGroup({0, 1, 2, 3, 4});
     rejects<std::runtime_error>([&] { session->setGroupTransform(incomplete, {2.}); });
     assert(session->logicalView() == rotated);
-    session->setGroupTransform(group, {});
+    rejects<std::invalid_argument>([&] { session->setGroupPose(group, {0., 0., 0., .0001, 0.}); });
+    assert(session->logicalView() == rotated);
+    session->setGroupPose(group, {});
+    const auto restored = session->logicalView();
     assert(session->viewGenerationCount() == 3 && !session->materializationCount());
+    assert(restored->identities().geometry == original->identities().geometry);
+    assert(rotated->identities().sameOrdering(original->identities()));
+
+    // Apply one world rotation to each original rotor point independently
+    // of the composed instance transforms. Every stator node stays fixed.
+    const double c = std::cos(5.25 * Pi / 180.), s = std::sin(5.25 * Pi / 180.);
+    double worst = 0.;
+    std::size_t rotorNodes = 0;
+    for (MeshIndex i = 0; i < original->nodeCount(); ++i) {
+        double x, y, a, b;
+        original->nodeCoordinates(i, x, y);
+        restored->nodeCoordinates(i, a, b);
+        assert(a == x && b == y);
+        rotated->nodeCoordinates(i, a, b);
+        if (original->nodeProvenance(i).instanceIndex < 6) {
+            ++rotorNodes;
+            const double error = std::hypot(a - (c*x - s*y), b - (s*x + c*y));
+            assert(error < 1.e-14);
+            worst = std::max(worst, error);
+        } else {
+            assert(a == x && b == y);
+        }
+    }
+    assert(rotorNodes && rotorNodes < original->nodeCount());
+    std::cout << "rigid pose nodes=" << original->nodeCount() << " rotor=" << rotorNodes
+              << " max_error_m=" << worst << '\n';
 }
 
 } // namespace
@@ -485,6 +566,8 @@ int main(int argc, char **argv)
             return 0;
         }
         testPartitionSupport();
+        slidingCollar(false);
+        slidingCollar(true);
         testGroup(false);
         testGroup(true);
         if (!testIndependentDomainsAndSweep())
