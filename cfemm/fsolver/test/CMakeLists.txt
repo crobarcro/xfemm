@@ -70,7 +70,7 @@ add_test(NAME analysis_session COMMAND analysis_session_test)
 set_tests_properties(analysis_session PROPERTIES LABELS "magnetics;solver;unit")
 
 add_executable(analysis_session_instanced_test analysis_session_instanced_test.cpp)
-target_link_libraries(analysis_session_instanced_test PRIVATE fsolver)
+target_link_libraries(analysis_session_instanced_test PRIVATE native_equivalence)
 add_test(NAME analysis_session_instanced COMMAND analysis_session_instanced_test)
 set_tests_properties(analysis_session_instanced PROPERTIES
     LABELS "magnetics;solver;instanced;unit")
@@ -86,6 +86,12 @@ add_library(native_equivalence STATIC NativeEquivalence.cpp NativeMatrixFieldEqu
 target_link_libraries(native_equivalence PUBLIC fsolver fpproc)
 target_include_directories(native_equivalence PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 
+add_executable(analysis_session_distortion_test analysis_session_distortion_test.cpp)
+target_link_libraries(analysis_session_distortion_test PRIVATE native_equivalence)
+add_test(NAME analysis_session_distortion COMMAND analysis_session_distortion_test)
+set_tests_properties(analysis_session_distortion PROPERTIES
+    LABELS "magnetics;solver;instanced;native;geometry;unit" TIMEOUT 90)
+
 add_executable(native_equivalence_harness_test native_equivalence_harness_test.cpp)
 target_link_libraries(native_equivalence_harness_test PRIVATE native_equivalence)
 add_test(NAME native_equivalence_harness COMMAND native_equivalence_harness_test)
@@ -95,6 +101,25 @@ set_tests_properties(native_equivalence_harness PROPERTIES
 # G5.5 RNFoundry-derived full-physics cross-fixture check. A 60-degree
 # machine sector runs on every build; the complete 360-degree sweep can be
 # invoked explicitly with --full, using the same test executable.
+add_executable(eccentric_machine_test eccentric_machine_test.cpp)
+target_link_libraries(eccentric_machine_test PRIVATE native_equivalence)
+add_test(NAME eccentric_machine_nonlinear_motion COMMAND eccentric_machine_test --nonlinear-motion)
+set_tests_properties(eccentric_machine_nonlinear_motion PROPERTIES TIMEOUT 600
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N4"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
+add_test(NAME eccentric_machine_linear_motion COMMAND eccentric_machine_test --linear-motion)
+set_tests_properties(eccentric_machine_linear_motion PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N3"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
+add_test(NAME eccentric_machine_reuse COMMAND eccentric_machine_test --motion-reuse)
+set_tests_properties(eccentric_machine_reuse PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N2"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
+add_test(NAME eccentric_machine COMMAND eccentric_machine_test)
+set_tests_properties(eccentric_machine PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;K"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
+
 add_executable(native_machine_g5_5_test native_machine_g5_5_test.cpp)
 target_link_libraries(native_machine_g5_5_test PRIVATE native_equivalence)
 add_test(NAME native_machine_g5_5
@@ -111,6 +136,14 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
 
 set(radial_machine_fixture_root "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine")
 set(radial_machine_tiled_fixture "${radial_machine_fixture_root}/data/radial_machine_tiled.json")
+add_executable(analysis_session_options_test analysis_session_options_test.cpp)
+target_link_libraries(analysis_session_options_test PRIVATE native_equivalence)
+add_test(NAME analysis_session_options COMMAND analysis_session_options_test
+    "${radial_machine_fixture_root}/../tiled_motion.json"
+    "${radial_machine_fixture_root}/../tiled_ring.json" "${radial_machine_tiled_fixture}")
+set_tests_properties(analysis_session_options PROPERTIES TIMEOUT 600
+    LABELS "magnetics;solver;instanced;AGE;N5"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME analysis_session_rotor_group
     COMMAND analysis_session_machine_test "${radial_machine_tiled_fixture}")
 set_tests_properties(analysis_session_rotor_group PROPERTIES
@@ -146,6 +179,12 @@ add_test(NAME native_machine_warm_start
 set_tests_properties(native_machine_warm_start PROPERTIES
     TIMEOUT 480
     LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;machine;regression")
+
+add_test(NAME native_recovery_sector COMMAND native_machine_g5_5_test
+    "${radial_machine_tiled_fixture}" --recover-sector)
+set_tests_properties(native_recovery_sector PROPERTIES TIMEOUT 300
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    LABELS "magnetics;solver;postprocessor;instanced;native;AGE;machine;circuit")
 
 option(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS
     "Register the opt-in full-ring RNFoundry machine validation" OFF)
@@ -191,6 +230,51 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_8_prepare_independent_fixture PROPERTIES
         FIXTURES_SETUP g58_independent_fixture
         LABELS "magnetics;RNFoundry;G5.8;extended-machine")
+    add_test(NAME eccentric_machine_loads COMMAND eccentric_machine_test --loads)
+    add_test(NAME native_machine_nonlinear_motion
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --nonlinear-ring)
+    set_tests_properties(native_machine_nonlinear_motion PROPERTIES
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;N4;extended-machine")
+    add_test(NAME native_machine_eccentric_ring
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --eccentric-ring
+          "${g58_prepared_fixture}")
+    set_tests_properties(native_machine_eccentric_ring PROPERTIES FIXTURES_REQUIRED g58_independent_fixture)
+    set_tests_properties(eccentric_machine_loads native_machine_eccentric_ring PROPERTIES
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;K6;extended-machine")
+    foreach(air panels global)
+        add_test(NAME native_machine_linear_motion_${air}
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --linear-${air}
+              "${g58_prepared_fixture}")
+        set_tests_properties(native_machine_linear_motion_${air} PROPERTIES
+            FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 4200 RUN_SERIAL TRUE
+            ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+            LABELS "magnetics;solver;postprocessor;instanced;native;N3;extended-machine")
+        add_test(NAME native_machine_reuse_${air}
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --reuse-${air}
+              "${g58_prepared_fixture}")
+        set_tests_properties(native_machine_reuse_${air} PROPERTIES
+            FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 4200 RUN_SERIAL TRUE
+            ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+            LABELS "magnetics;solver;instanced;native;N2;extended-machine")
+    endforeach()
+    add_test(NAME native_machine_partition_shift
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --trace-shift
+          "${g58_prepared_fixture}")
+    set_tests_properties(native_machine_partition_shift PROPERTIES
+        FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;instanced;native;N1;extended-machine")
+    add_test(NAME native_machine_static_offset
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --static-offset
+          "${g58_prepared_fixture}")
+    set_tests_properties(native_machine_static_offset PROPERTIES
+        FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 7200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;J7;extended-machine")
     add_test(NAME native_machine_g5_8_independent_full
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
           "${g58_prepared_fixture}" 0.125 0.0004 --keep-tiled-min-angle
@@ -198,6 +282,20 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
     set_tests_properties(native_machine_g5_8_independent_full PROPERTIES
         FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 7200 RUN_SERIAL TRUE
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;RNFoundry;G5.8;extended-machine")
+    # Separate linear controls. Keep the nonlinear qualification above intact.
+    add_test(NAME native_recovery_independent
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --recover-independent
+          "${g58_prepared_fixture}" 0.125 0.0004 --keep-tiled-min-angle
+          --stator-air-diameter-m "${g58_stator_diameter}")
+    set_tests_properties(native_recovery_independent PROPERTIES FIXTURES_REQUIRED g58_independent_fixture)
+    foreach(drive electrical balanced)
+        add_test(NAME native_recovery_${drive}
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --recover-${drive})
+    endforeach()
+    set_tests_properties(native_recovery_independent native_recovery_electrical native_recovery_balanced
+        PROPERTIES TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;circuit;L6;extended-machine")
     if(XFEMM_ENABLE_G58_AS_AUTHORED_STUDY)
         add_test(NAME native_machine_g5_8_independent_as_authored
             COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --independent-full
@@ -317,6 +415,16 @@ add_test(NAME native_age_relative_angles COMMAND tiled_model_airgap_test --relat
 set_tests_properties(native_age_relative_angles
     PROPERTIES TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;R1")
 
+add_executable(native_retained_system_test native_retained_system_test.cpp)
+target_link_libraries(native_retained_system_test PRIVATE fsolver)
+add_test(NAME native_retained_system COMMAND native_retained_system_test)
+set_tests_properties(native_retained_system PROPERTIES LABELS "magnetics;solver;instanced")
+
+add_executable(native_local_schur_test native_local_schur_test.cpp)
+target_link_libraries(native_local_schur_test PRIVATE fsolver)
+add_test(NAME native_local_schur COMMAND native_local_schur_test)
+set_tests_properties(native_local_schur PROPERTIES LABELS "magnetics;solver;instanced")
+
 add_executable(native_static2d_test native_static2d_test.cpp)
 target_link_libraries(native_static2d_test PRIVATE native_equivalence)
 add_test(NAME native_static2d COMMAND native_static2d_test)
@@ -356,11 +464,171 @@ set_tests_properties(instanced_partition_export PROPERTIES
 add_test(NAME instanced_linear_scatter
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
         --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
-        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/scatter-sector" --verify-local)
+        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/scatter-sector" --verify-schur)
 set_tests_properties(instanced_linear_scatter PROPERTIES
     LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "local_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
+    PASS_REGULAR_EXPRESSION "schur_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
+
+add_test(NAME instanced_linear_retained
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/retained-sector" --verify-retained --tight-precision)
+set_tests_properties(instanced_linear_retained PROPERTIES
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "retained_check nodes=40329 drive=moved current_A=1.25 inner_deg=5.25 partition=tiles")
+
+foreach(policy keep refactor)
+    add_test(NAME instanced_linear_recovery_${policy}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --linear-experiment "${CMAKE_CURRENT_BINARY_DIR}/recovery-${policy}"
+            --verify-recovery ${policy} --tight-precision)
+    set_tests_properties(instanced_linear_recovery_${policy} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "recovery_check nodes=40329 policy=${policy} drive=moved partition=tiles")
+endforeach()
+
+# Paired L6/L7 comparisons share the same mesh and alternate solve order.
+foreach(sweep loads positions)
+    if(sweep STREQUAL "loads")
+        set(plan tiles)
+    else()
+        set(plan triples)
+    endif()
+    add_test(NAME instanced_linear_reuse_${sweep}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --reuse-sweep ${sweep} ${plan})
+    set_tests_properties(instanced_linear_reuse_${sweep} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine;L7" TIMEOUT 480)
+    add_test(NAME instanced_linear_implicit_${sweep}
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --implicit-sweep ${sweep} ${plan})
+    set_tests_properties(instanced_linear_implicit_${sweep} PROPERTIES
+        ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+        LABELS "magnetics;solver;instanced;native;AGE;machine;L8" TIMEOUT 480)
+    if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
+        foreach(partition tiles triples)
+            add_test(NAME native_reuse_ring_${sweep}_${partition}
+                COMMAND instanced_solver_benchmark --method native --template-ordering
+                    --tiled "${radial_machine_tiled_fixture}" --reuse-sweep ${sweep} ${partition})
+            set_tests_properties(native_reuse_ring_${sweep}_${partition} PROPERTIES
+                ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+                LABELS "magnetics;solver;instanced;native;AGE;machine;L7;extended-machine"
+                TIMEOUT 4200 RUN_SERIAL TRUE)
+            add_test(NAME native_implicit_ring_${sweep}_${partition}
+                COMMAND instanced_solver_benchmark --method native --template-ordering
+                    --tiled "${radial_machine_tiled_fixture}" --implicit-sweep ${sweep} ${partition})
+            set_tests_properties(native_implicit_ring_${sweep}_${partition} PROPERTIES
+                ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+                LABELS "magnetics;solver;instanced;native;AGE;machine;L8;extended-machine"
+                TIMEOUT 4200 RUN_SERIAL TRUE)
+        endforeach()
+    endif()
+endforeach()
+
+# Isolated L9 session. Warm points must use a checked full seed. Timing
+# comparisons and comparisons across processes belong in the offline runner.
+add_test(NAME instanced_linear_qualification
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --qualify loads implicit warm "${CMAKE_CURRENT_BINARY_DIR}/qualified-sector.bin")
+set_tests_properties(instanced_linear_qualification PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine;L9" TIMEOUT 240
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "qualification sweep=loads plan=implicit mode=warm .*point=5 .*seed=1 retry=0")
+
+# M1 checks every recovered tangent solve, then compares the converged
+# field and physical outputs with an independent cold nonlinear session.
+add_test(NAME instanced_newton_sector
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --verify-newton tiles loaded)
+set_tests_properties(instanced_newton_sector PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine;M1" TIMEOUT 600
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=0 nodes=40329 retained=1198")
+
+# M2 reverses a winding around one tooth and verifies the steel tangent
+# at the actual iterate before scatter, including the final assembly.
+add_test(NAME instanced_newton_tooth
+    COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+        --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+        --verify-newton tiles tooth)
+set_tests_properties(instanced_newton_tooth PROPERTIES
+    LABELS "magnetics;solver;instanced;native;AGE;machine;M2" TIMEOUT 900
+    ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
+    FAIL_REGULAR_EXPRESSION "benchmark failed"
+    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+
+# M3 changes partition in the same session, keeping the rotor domain
+# unchanged. Check the reverse order to the published measurements.
+if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
+    add_test(NAME instanced_newton_symbolic
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --verify-newton triples symbolic)
+    set_tests_properties(instanced_newton_symbolic PROPERTIES
+        LABELS "magnetics;solver;instanced;native;AGE;machine;M3;extended-machine"
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+
+    # M4 checks both recovered paths against each other and a cold
+    # ordinary solution, including the M2 local saturation fixture.
+    # M5 also checks exact-repeat exits, changed drives and an explicit
+    # retry budget. Both series keep the same cold physical controls.
+    # M6 changes the candidate to full PCG with lagged block factors.
+    foreach(mode hybrid hybrid-tooth warm warm-tooth lagged lagged-tooth)
+        if(mode MATCHES "^lagged")
+            set(milestone M6)
+        elseif(mode MATCHES "^warm")
+            set(milestone M5)
+        else()
+            set(milestone M4)
+        endif()
+        add_test(NAME instanced_newton_${mode}
+            COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+                --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+                --verify-newton tiles ${mode})
+        set_tests_properties(instanced_newton_${mode} PROPERTIES
+            LABELS "magnetics;solver;instanced;native;AGE;machine;${milestone};extended-machine"
+            TIMEOUT 4200 RUN_SERIAL TRUE
+            ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+            FAIL_REGULAR_EXPRESSION "benchmark failed")
+    endforeach()
+    set_tests_properties(instanced_newton_hybrid PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=2 nodes=40329 retained=29606 domains=14")
+    set_tests_properties(instanced_newton_lagged PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=5 nodes=40329 retained=1198")
+    set_tests_properties(instanced_newton_lagged-tooth PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+    set_tests_properties(instanced_newton_warm PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=5 nodes=40329 retained=29606 domains=14")
+    set_tests_properties(instanced_newton_hybrid-tooth instanced_newton_warm-tooth PROPERTIES
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=1 nodes=40329 retained=29606 domains=14")
+
+    # M7 exports logical fields without a second solver in the measured process.
+    add_test(NAME instanced_newton_qualification
+        COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
+            --tiled "${radial_machine_tiled_fixture}" --stiffness-cache on --batch-volume
+            --qualify-newton tooth short-triples warm "${CMAKE_CURRENT_BINARY_DIR}/newton-tooth.bin")
+    set_tests_properties(instanced_newton_qualification PROPERTIES
+        LABELS "magnetics;solver;instanced;native;AGE;machine;M7;extended-machine"
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
+        FAIL_REGULAR_EXPRESSION "benchmark failed"
+        PASS_REGULAR_EXPRESSION "qualification sweep=tooth plan=short-triples mode=warm .*point=1 .*seed=1 retry=0 .*budget=32 .*name3=test_tooth current3=-5")
+endif()
 
 add_test(NAME instanced_linear_capture
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
