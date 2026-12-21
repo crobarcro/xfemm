@@ -25,10 +25,10 @@ def schedule(divisor, sweep):
     return [(5.25, *drive) for drive in drives]
 
 
-def load_export(stem, count, n, *, moving=False):
+def load_export(stem, count, n, *, moving=False, max_seconds=4200):
     """Read one isolated process with shared or per-position coordinates."""
     elapsed, peak = stem.with_suffix(".time").read_text().split()
-    if not (0 < float(elapsed) <= 4200 and 0 < int(peak) < 5 * 1024**2):
+    if not (0 < float(elapsed) <= max_seconds and 0 < int(peak) < 5 * 1024**2):
         raise ValueError(f"{stem} exceeded resource limits")
     points = []
     for line in stem.with_suffix(".log").read_text().splitlines():
