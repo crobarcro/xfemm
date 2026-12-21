@@ -9,7 +9,7 @@ import re
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from motion_cost import read_series, summarize
+from motion_cost import COARSE, DENSE, read_series, summarize
 from native_qualification import compare, write_tables
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -119,8 +119,8 @@ def check_settings(p):
         raise ValueError("unexpected solver, steel range or mesh quality")
 
 
-def read_fixed(root, run, name):
-    points, fields = read_series(root, run, name, angles=ANGLES, moving=True)
+def read_fixed(root, run, name, *, mesh=DENSE):
+    points, fields = read_series(root, run, name, angles=ANGLES, moving=True, mesh=mesh)
     for i, p in enumerate(points):
         check_settings(p)
         if 0 < i < len(ANGLES):
@@ -137,13 +137,13 @@ def compare_fixed(trial, control):
         compare(([p], fields[i]), ([reference[i]], arrays[i]), flux_limits=(1e-9, 1e-5))
 
 
-def report(root, output):
+def report(root, output, *, mesh=DENSE):
     if (root / "stator.json").read_bytes() != recipe():
         raise ValueError("incorrect ring input")
     rows, totals = [], []
     previous = {}
     for run in (1, 2):
-        series = {name: read_fixed(root, run, name) for name in (*CONTROLS, "exact")}
+        series = {name: read_fixed(root, run, name, mesh=mesh) for name in (*CONTROLS, "exact")}
         for name, trial in series.items():
             for control in CONTROLS:
                 compare_fixed(trial, series[control])
@@ -157,13 +157,14 @@ def report(root, output):
                 result[key] = sum(float(p[key]) for p in points)
             totals.append(result)
         previous = series
-    write_tables(output, "fixed-motion", rows, totals)
+    write_tables(output, "coarse-motion" if mesh == COARSE else "fixed-motion", rows, totals)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["prepare", "report"])
     parser.add_argument("root", type=Path)
+    parser.add_argument("--coarse", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.mode == "prepare":
@@ -171,4 +172,4 @@ if __name__ == "__main__":
         print("stator.json SHA-256", hashlib.sha256(data).hexdigest())
         (args.root / "stator.json").write_bytes(data)
     else:
-        report(args.root, args.output or args.root)
+        report(args.root, args.output or args.root, mesh=COARSE if args.coarse else DENSE)

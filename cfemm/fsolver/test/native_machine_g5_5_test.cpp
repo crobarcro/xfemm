@@ -1736,13 +1736,19 @@ void staticRefinement(const tiled::TiledModel &model, const std::string &externa
 
 // Use the checked-in full 12-pole mesh controls and
 // all three windings. A sector cut would impose a false force symmetry.
-auto nonlinearMachine(const std::string &path, tiled::TiledModel &model)
+auto nonlinearMachine(const std::string &path, tiled::TiledModel &model, bool coarse = false)
 {
     std::vector<tiled::TiledDiagnostic> errors;
     check(tiled::loadTiledModelJson(readFile(path),model,errors),"missing tiled machine");
     model.precision = 1.e-12;
     fmesher::TangleMesherBackend mesher;
-    auto meshed = fmesher::meshTiledModel(model,mesher);
+    mesh::MeshingOptions sizing;
+    if (coarse) {
+        model.minAngle = 15.;
+        sizing.defaultElementSize = .001428125;
+        sizing.forceMaximumElementArea = true;
+    }
+    auto meshed = fmesher::meshTiledModel(model,mesher,sizing);
     check(meshed.ok && meshed.instanced.instances.size() == 42,"missing full machine");
     auto &mesh = meshed.instanced;
     const auto &gap = mesh.airGapCouplings.at(0);
@@ -1768,7 +1774,7 @@ void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
 // Run each candidate in its own process. N6 exports one coordinate
 // pair. A stator-fixed offset needs a new pair at every position.
 void motionCost(const std::string &path, const std::string &variant, const std::string &file,
-                bool fixed)
+                bool fixed, bool coarse)
 {
     using Clock = std::chrono::steady_clock;
     using Status = NativeStaticSolveReport::Status;
@@ -1786,7 +1792,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     out.exceptions(std::ios::failbit | std::ios::badbit);
     const auto start = Clock::now();
     tiled::TiledModel model;
-    auto meshed = nonlinearMachine(path,model);
+    auto meshed = nonlinearMachine(path,model,coarse);
     const auto meshTime = seconds(start);
     const auto &mesh = meshed.instanced;
     const auto &gap = mesh.airGapCouplings.at(0);
@@ -1818,7 +1824,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
         : std::vector<double>{5.25,5.5,5.75};
     const auto write = [&](const std::vector<double> &v) {
-        check(v.size() == 240906,"unexpected ring size");
+        check(v.size() == (coarse ? 101784u : 240906u),"unexpected ring size");
         if (fixed) {
             // Compare displaced coordinates and A in logical order, including
             // welded nodes, regardless of global vs template ordering.
@@ -3295,10 +3301,12 @@ int main(int argc, char **argv)
         }
     }
     if (argc == 5 && (std::string(argv[2]) == "--motion-cost" ||
-                      std::string(argv[2]) == "--fixed-cost")) {
+                      std::string(argv[2]) == "--fixed-cost" ||
+                      std::string(argv[2]) == "--coarse-fixed-cost")) {
         try {
             std::cout << std::setprecision(17);
-            motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) == "--fixed-cost");
+            motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) != "--motion-cost",
+                       std::string(argv[2]) == "--coarse-fixed-cost");
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "N6 benchmark failed: " << e.what() << '\n';

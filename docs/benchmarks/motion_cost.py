@@ -14,9 +14,11 @@ from native_qualification import compare, load_export, write_tables
 ANGLES = (5.25, 5.5, 5.75)
 CONTROLS = ("packed", "gamg")
 NODES = 240906
+DENSE = (NODES, 6120)
+COARSE = (101784, 5340)
 
 
-def check_point(p, variant, i, *, angles=ANGLES, moving=False):
+def check_point(p, variant, i, *, angles=ANGLES, moving=False, mesh=DENSE):
     """Enforce the N4 gates, including the one residual-only solve after rejection."""
     d = {k: float(v) for k, v in p.items() if k != "variant"}
     repeat = i == len(angles)
@@ -30,7 +32,7 @@ def check_point(p, variant, i, *, angles=ANGLES, moving=False):
             or d["angle_deg"] != (angles[-1] if repeat else angles[i])
             or (d["A"], d["B"], d["C"]) != (5, -2.5, -2.5)
             or d["seed"] != (repeat if moving else i > 0) or d["retries"]
-            or d["nodes"] != NODES or d["rows"] != (6120 if exact else NODES)
+            or d["nodes"] != mesh[0] or d["rows"] != mesh[int(exact)]
             or d["orders"] != 1 or d["materializations"]
             or d["views"] != 2 + (min(i, len(angles)-1) if moving else 0)
             or d["stored_bytes"] <= 0 or d["peak_T"] <= 0):
@@ -68,13 +70,13 @@ def check_anchor(first):
             raise ValueError(f"first position disagrees with N4 {key}")
 
 
-def read_series(root, run, variant, *, angles=ANGLES, moving=False):
+def read_series(root, run, variant, *, angles=ANGLES, moving=False, mesh=DENSE):
     stem = root / f"{run}-{variant}"
-    points, fields, elapsed, peak = load_export(stem, len(angles)+1, NODES, moving=moving)
+    points, fields, elapsed, peak = load_export(stem, len(angles)+1, mesh[0], moving=moving)
     total = 0.
     for i, p in enumerate(points):
         try:
-            check_point(p, variant, i, angles=angles, moving=moving)
+            check_point(p, variant, i, angles=angles, moving=moving, mesh=mesh)
             if i:
                 a = fields[:, 2] if moving else fields[2:]
                 change = np.max(np.abs(a[i] - a[i-1]))
