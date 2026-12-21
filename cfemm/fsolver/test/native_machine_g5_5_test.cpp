@@ -1776,7 +1776,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     const auto seconds = [](Clock::time_point start) {
         return std::chrono::duration<double>(Clock::now()-start).count();
     };
-    const bool exact = variant == "exact";
+    const bool paired = fixed && variant == "paired";
+    const bool exact = variant == "exact" || paired;
     const bool petsc = default_backend_kind() == BackendKind::Petsc;
     const bool global = fixed && variant == "global";
     check((exact || variant == "packed" || variant == "gamg" || global) &&
@@ -1802,6 +1803,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     session.setNativeInstanced(true);
     session.setNativeWarmStart(true);
     session.setNativeSolver(exact ? "newton" : "ordinary");
+    if (paired)
+        backend->setNativeNewtonTwoWorkers(true);
     session.prepareMesh();
     const auto id = session.model().airGap(gap.boundaryName);
     const std::vector<double> amps{5.,-2.5,-2.5};
@@ -1869,7 +1872,13 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         const auto work = xfemm_test::checkNewtonWork(r,exact ? Path::Exact : Path::Ordinary);
         double local = 0., traceAssembly = 0., traceSolve = 0., traceResidual = 0.;
         std::size_t symbolic = 0, schur = 0, loads = 0;
+        NativePairStatistics workers;
         for (const auto &step : r.newtonSteps) {
+            check(step.workers.pairs == (paired ? 21u : 0u), "unexpected worker count");
+            workers.pairs += step.workers.pairs;
+            workers.callerSeconds += step.workers.callerSeconds;
+            workers.helperSeconds += step.workers.helperSeconds;
+            workers.imbalanceSeconds += step.workers.imbalanceSeconds;
             local += step.localSeconds;
             traceAssembly += step.traceAssemblySeconds;
             traceSolve += step.traceSeconds;
@@ -1929,6 +1938,9 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                       << " min_area_ratio=" << d.quality.minimumAreaRatio
                       << " clearance_m=" << d.quality.minimumClearanceMetres.value()
                       << " volume_s=" << r.volumeAssemblySeconds;
+        if (paired)
+            std::cout << " pairs=" << workers.pairs << " caller_s=" << workers.callerSeconds
+                      << " helper_s=" << workers.helperSeconds << " imbalance_s=" << workers.imbalanceSeconds;
         std::cout << std::endl;
     }
     out.close();

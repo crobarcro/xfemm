@@ -20,7 +20,8 @@ def check_point(p, variant, i, *, angles=ANGLES, moving=False):
     """Enforce the N4 gates, including the one residual-only solve after rejection."""
     d = {k: float(v) for k, v in p.items() if k != "variant"}
     repeat = i == len(angles)
-    exact = variant == "exact"
+    paired = moving and variant == "paired"
+    exact = variant == "exact" or paired
     steps = d["assemblies"] - 1
     blocks = 42 * steps if exact else 0
     builds = 42 if exact and not i else 0
@@ -47,7 +48,7 @@ def check_point(p, variant, i, *, angles=ANGLES, moving=False):
             or (d["reject_check_s"] > 0) != (i == len(angles)-1)
             or (d["mesh_s"] > 0) != (i == 0) or d["mesh_s"] > d["setup_s"]
             or (i and d["setup_s"]) or d["validation_s"] > d["edit_s"]
-            or d["factor_s"] > d["local_s"] or d["expand_s"] > d["post_s"]
+            or d["factor_s"] > (2 if paired else 1) * d["local_s"] or d["expand_s"] > d["post_s"]
             or d["solve_s"] <= 0 or d["post_s"] <= 0
             or d["assembly_s"] + d["linear_s"] > d["solve_s"]
             or d["point_s"] < d["edit_s"] + d["solve_s"] + d["post_s"]):
@@ -111,11 +112,14 @@ def summarize(series, *, controls=CONTROLS, moving=False):
                       repeat_s=points[-1]["point_s"])
         for key in ("assemblies", "iterations", "factors", "symbolic"):
             result[key] = sum(int(p[key]) for p in points[:-1])
-        if name == "exact":
+        if name in ("exact", "paired"):
             for control in controls:
                 result["vs_" + control] = sustained(costs[name], costs[control]) or "none"
             result["vs_best"] = sustained(costs[name], best) or "none"
             result["ratio_to_best"] = costs[name][-1] / best[-1]
+        if name == "paired":
+            result["vs_serial"] = sustained(costs[name], costs["exact"]) or "none"
+            result["ratio_to_serial"] = costs[name][-1] / costs["exact"][-1]
         yield result
 
 

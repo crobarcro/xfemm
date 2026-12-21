@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from fixed_motion import ANGLES, LIMIT, check_coordinates, check_settings, recipe, validate_curve
+from fixed_motion import ANGLES, LIMIT, check_coordinates, check_pairs, check_settings, recipe, validate_curve
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
@@ -106,6 +106,24 @@ class QualificationTests(unittest.TestCase):
                     "clearance_m", "trial_peak_T", "peak_T"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check_settings(dict(p, **{key: LIMIT+.01 if key.endswith("_T") else 0}))
+
+    def test_paired_newton(self):
+        control = dict.fromkeys(("iterations", "residual", "full_R", "trace_R", "private_R",
+                                 "fx", "fy", "torque", "peak_T", "trial_peak_T", "flux0", "flux1",
+                                 "flux2", "angle_deg"), "0")
+        control["assemblies"] = "2"
+        p = dict(control, pairs="21", caller_s=1., helper_s=.8, imbalance_s=.3, local_s=1.2)
+        fields = np.zeros((1, 3, 2))
+        serial = ([control], fields)
+        check_pairs(([p], fields), serial)
+        for key, value in (("pairs", "20"), ("imbalance_s", 0.), ("helper_s", 0.),
+                           ("caller_s", 1.3), ("residual", "1e-16")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_pairs(([dict(p, **{key: value})], fields), serial)
+        changed = fields.copy()
+        changed[0, 2, 0] = -0.
+        with self.assertRaises(ValueError):
+            check_pairs(([p], changed), serial)
 
     def test_motion_cost_excludes_repeat_and_rejection(self):
         def series(prefix):

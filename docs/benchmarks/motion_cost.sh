@@ -11,14 +11,18 @@ forward=(exact gamg packed)
 reverse=(packed gamg exact)
 case ${2:-rotor} in
     rotor) ;;
-    stator)
+    stator|o2)
         input="$root/stator.json"
         python3 -B docs/benchmarks/fixed_motion.py prepare "$root"
         mode=--fixed-cost
         forward=(exact gamg global packed)
         reverse=(packed global gamg exact)
+        if [[ $2 == o2 ]]; then
+            forward=(paired "${forward[@]}")
+            reverse+=(paired)
+        fi
         ;;
-    *) echo "Expected rotor or stator" >&2; exit 2 ;;
+    *) echo "Expected rotor, stator or o2" >&2; exit 2 ;;
 esac
 for run in 1 2; do
     variants=("${forward[@]}")
