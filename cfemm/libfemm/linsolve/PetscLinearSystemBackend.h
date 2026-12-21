@@ -43,6 +43,7 @@ public:
     bool create(int dimension, int bandwidth, int node_count = -1) override;
     bool createWithRowSizes(const std::vector<int> &sizes) override;
     int dimension() const override;
+    MatrixAssemblyStatistics assemblyStatistics() const override;
 
     void wipe() override;
 

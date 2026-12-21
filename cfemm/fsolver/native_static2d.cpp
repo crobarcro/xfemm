@@ -745,6 +745,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     nodeCount, blocks->retainedRows(mapped), recovery, blockCache);
         }
 
+        const auto gapStart = Timer::now();
         // Air-gap element contributions.
         for (std::size_t i = 0; i < ages.size(); ++i) {
             double MG[10][10];
@@ -1019,7 +1020,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
 
         // Volume element contributions.
-        const auto volumeStart = std::chrono::steady_clock::now();
+        const auto volumeStart = Timer::now();
+        report.airGapAssemblySeconds += std::chrono::duration<double>(volumeStart - gapStart).count();
         const auto iterate = L.solution();
         const auto evaluate = [&](std::size_t e, const Batch *batch) -> ElementContribution {
             const std::array<int, 3> &n = elementNodes[e];
@@ -1290,12 +1292,13 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 scatterElement(L, elementNodes[e], local);
             });
         }
-        report.volumeAssemblySeconds += std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - volumeStart).count();
+        const auto prescribedStart = Timer::now();
+        report.volumeAssemblySeconds += std::chrono::duration<double>(prescribedStart - volumeStart).count();
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
 
         const auto prescribe = [&](int row, double value) {
             if (snapshot) snapshot->prescribed.emplace_back(row, value);
+            ++report.prescribedValues;
             L.set_value(row, value);
             if (retained)
                 retained->prescribe(row, value);
@@ -1348,6 +1351,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             }
         }
 
+        const auto periodicStart = Timer::now();
+        report.prescribedSeconds += std::chrono::duration<double>(periodicStart - prescribedStart).count();
+        report.periodicPairs += view.periodicConstraints().size();
         // Ordinary periodic and antiperiodic constraints.
         for (const auto &constraint : view.periodicConstraints()) {
             const bool anti = constraint.periodicity == femm::mesh::SolverMesh::Periodicity::Antiperiodic;
@@ -1356,9 +1362,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 retained->constrain(mapped(constraint.first), mapped(constraint.second), anti);
         }
 
+        const auto assemblyEnd = Timer::now();
+        report.periodicSeconds += std::chrono::duration<double>(assemblyEnd - periodicStart).count();
         ++report.assemblies;
-        planarStatistics.assemblySeconds +=
-            std::chrono::duration<double>(Timer::now() - assemblyStart).count();
+        planarStatistics.assemblySeconds += std::chrono::duration<double>(assemblyEnd - assemblyStart).count();
         ++planarStatistics.assemblies;
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
@@ -1405,7 +1412,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         const bool solveCorrection = verifyResidual && smallUpdate;
         const bool checkingSeed = seeded && iteration == 0;
         if (newton || solveCorrection || lastStepWasCorrection || checkingSeed) {
+            const auto residualStart = Timer::now();
             const double norm = relativeEquationResidual(L, correctionRhs);
+            report.residualSeconds += std::chrono::duration<double>(Timer::now() - residualStart).count();
             if (iteration == 0)
                 report.initialNonlinearResidual = norm;
             if (!std::isfinite(norm)) {

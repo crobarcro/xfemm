@@ -1906,6 +1906,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
             write(nodal.y);
         }
         write(nodal.magneticVectorPotential);
+        const auto matrix = backend->nativeSystem().assemblyStatistics();
         double reject = 0.;
         if (i+1 == angles.size()) {
             const auto before = Clock::now();
@@ -1943,7 +1944,12 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                       << " trial_peak_T=" << r.peakIsotropicB
                       << " min_area_ratio=" << d.quality.minimumAreaRatio
                       << " clearance_m=" << d.quality.minimumClearanceMetres.value()
-                      << " volume_s=" << r.volumeAssemblySeconds;
+                      << " volume_s=" << r.volumeAssemblySeconds
+                      << " age_s=" << r.airGapAssemblySeconds << " prescribed_s=" << r.prescribedSeconds
+                      << " prescribed=" << r.prescribedValues << " periodic_s=" << r.periodicSeconds
+                      << " periodic_pairs=" << r.periodicPairs << " residual_s=" << r.residualSeconds
+                      << " mat_assemblies=" << matrix.count << " mat_begin_s=" << matrix.beginSeconds
+                      << " mat_end_s=" << matrix.endSeconds;
         if (paired)
             std::cout << " pairs=" << workers.pairs << " caller_s=" << workers.callerSeconds
                       << " helper_s=" << workers.helperSeconds << " imbalance_s=" << workers.imbalanceSeconds;

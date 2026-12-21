@@ -19,6 +19,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,6 +121,7 @@ struct PetscImpl
     int n = 0;
     double precision = 1e-8;
     bool reusableMultigrid = false;
+    MatrixAssemblyStatistics assembly;
     bool assembled = false;
     bool auxTouched = false;
 };
@@ -168,8 +170,15 @@ void assemble(PetscImpl &impl)
     for (Mat m : mats)
         if (m)
         {
+            using Clock = std::chrono::steady_clock;
+            const auto start = Clock::now();
             MatAssemblyBegin(m, MAT_FINAL_ASSEMBLY);
+            const auto middle = Clock::now();
             MatAssemblyEnd(m, MAT_FINAL_ASSEMBLY);
+            const auto end = Clock::now();
+            ++impl.assembly.count;
+            impl.assembly.beginSeconds += std::chrono::duration<double>(middle - start).count();
+            impl.assembly.endSeconds += std::chrono::duration<double>(end - middle).count();
         }
     impl.assembled = true;
 }
@@ -222,6 +231,7 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
 {
     PetscImpl &impl = *m_impl;
     impl.n = dimension;
+    impl.assembly = {};
     impl.precision = 1e-8;
     impl.assembled = false;
     impl.auxTouched = false;
@@ -293,6 +303,12 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
     }
 
     return true;
+}
+
+template <typename Scalar>
+MatrixAssemblyStatistics PetscLinearSystemBackend<Scalar>::assemblyStatistics() const
+{
+    return m_impl->assembly;
 }
 
 template <typename Scalar>

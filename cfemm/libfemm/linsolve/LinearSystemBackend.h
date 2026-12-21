@@ -41,6 +41,13 @@ struct SolveOptions {
     bool verbose = false;
 };
 
+/** Cumulative explicit matrix finalisations since create(). The clocks
+ * overlap the operation that forced the flush (constraint, solve or read). */
+struct MatrixAssemblyStatistics {
+    std::size_t count = 0;
+    double beginSeconds = 0., endSeconds = 0.;
+};
+
 /** Outcome of a solve call. */
 struct SolveReport {
     bool converged = false;
@@ -125,6 +132,7 @@ public:
         return create(static_cast<int>(sizes.size()), 0);
     }
     virtual int dimension() const = 0;
+    virtual MatrixAssemblyStatistics assemblyStatistics() const { return {}; }
 
     /** Reset the matrix values and the right-hand side to zero, keeping the
      *  allocated storage and the current solution() intact. */
