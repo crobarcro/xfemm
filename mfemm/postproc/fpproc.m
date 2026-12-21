@@ -563,12 +563,13 @@ classdef fpproc < mfemmpproc
             
         end
         
-        function int = gapintegral(this, boundname, type)
+        function varargout = gapintegral(this, boundname, type)
             % gapintegral calculates integrals in an air gap region
             %
             % Syntax
             %
             % int = fpproc.gapintegral(boundname, type)
+            % [Fx, Fy] = fpproc.gapintegral(boundname, 1)
             %
             % Input
             %
@@ -586,7 +587,7 @@ classdef fpproc < mfemmpproc
             end
             
             % perform the gap integral
-            int = this.callPostProcessor('gapintegral', boundname, type);
+            [varargout{1:max(1,nargout)}] = this.callPostProcessor('gapintegral', boundname, type);
             
         end
         

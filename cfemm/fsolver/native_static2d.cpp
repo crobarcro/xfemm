@@ -386,6 +386,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     if (snapshot && (!partition || newton))
         throw std::invalid_argument("partition trace requires a linear partition");
     if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
+                   (newton->twoWorkers && (newton->hybrid || newton->lagged)) ||
                    (newton->lagged && (newton->symbolic || newton->hybrid)) ||
                    blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
                    newton->warmAssemblyLimit < 1 ||
@@ -1152,6 +1153,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
+                    report.peakIsotropicB = std::max(report.peakIsotropicB, B);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
                     state.mu1 = mu;
@@ -1486,7 +1488,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     step.traceSeedUsed = guess != nullptr;
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
                         L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                        newton->hybrid ? &hybridBlocks : nullptr, guess);
+                        newton->hybrid ? &hybridBlocks : nullptr, guess, newton->twoWorkers);
                 }
             } catch (const std::runtime_error &) {
                 if (!seeded)
@@ -1500,6 +1502,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             step.symbolicHits = recovered.reuse.symbolicHits;
             step.symbolicBytes = recovered.reuse.symbolicBytes;
             step.factorSeconds = recovered.reuse.factorSeconds;
+            step.workers = recovered.reuse.workers;
             step.factorHits = recovered.reuse.factorHits;
             step.schurBuilds = recovered.reuse.schurBuilds;
             step.schurHits = recovered.reuse.schurHits;

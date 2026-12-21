@@ -604,6 +604,29 @@ bool testNumericReuse()
         session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 20.);
     REQUIRE(compare(1, 1));
     REQUIRE(compare(0, 1));
+
+    // The third square has a distinct material. Move its actual nodes by
+    // exactly representable amounts, then strain every square differently.
+    // Unlike a rotated AGE, this exercises cache hits on changed geometry.
+    using Source = NativeReuseStatistics::Source;
+    Displacement2D translation;
+    translation.dx[0] = .125;
+    translation.dy[0] = .25;
+    for (auto *session : {&a, &b})
+        session->setDisplacements({{2, translation}});
+    REQUIRE(compare(0, 1));
+    const auto &hit = cached->nativeSolveReport().first.retained.reuse.decisions.at(2);
+    REQUIRE(hit.factor == Source::SameOwner && hit.schur == Source::SameOwner);
+    Displacements stretch;
+    for (std::size_t i = 0; i < 3; ++i)
+        stretch[i].dx[1] = .125*(i+1);
+    for (auto *session : {&a, &b})
+        session->setDisplacements(stretch);
+    REQUIRE(compare(3, 0));
+    REQUIRE(cached->nativeSolveReport().first.retained.reuse.factorBuilds == 3);
+    for (auto *session : {&a, &b})
+        session->setDisplacements({});
+    REQUIRE(compare(2, 1)); // only the preceding generation is eligible
     for (auto *session : {&a, &b})
         session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 1000.);
     REQUIRE(compare(0, 2));
@@ -1325,7 +1348,7 @@ bool testOccurrenceTangents()
 
 // Keep domain zero unchanged while merging two other subdomains. A stale
 // cache would report a hit on the first step after either partition switch.
-bool testSymbolicNewton()
+bool testSymbolicNewton(bool paired)
 {
     const auto mesh = makeDrivenWedges();
     auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1355,6 +1378,8 @@ bool testSymbolicNewton()
             if (reject)
                 throw std::runtime_error("reject after first factorisation");
         }, true);
+        if (paired)
+            cached->setNativeNewtonTwoWorkers(true);
         for (double drive : {1., 20.}) {
             for (auto *session : {&control, &candidate})
                 session->setCircuitCurrent(session->model().circuit("phase"), drive);
@@ -1377,6 +1402,7 @@ bool testSymbolicNewton()
             for (std::size_t i = 0; i < steps.size(); ++i) {
                 const auto &s = steps[i];
                 const auto &ref = expected[i];
+                REQUIRE(s.workers.pairs == (paired ? domains / 2 : 0));
                 REQUIRE(ref.symbolicBuilds == domains && !ref.symbolicHits && !ref.symbolicBytes);
                 REQUIRE(ref.factorBuilds == domains && s.factorBuilds == domains && s.symbolicBytes);
                 const bool cold = i == 0 && drive == 1.;
@@ -1900,7 +1926,8 @@ int main()
         {"I2-rejected-move", testRejectedMove},
         {"M1-Newton-condensation", testNewtonCondensation},
         {"M2-occurrence-tangents", testOccurrenceTangents},
-        {"M3-symbolic-Newton", testSymbolicNewton},
+        {"M3-symbolic-Newton", [] { return testSymbolicNewton(false); }},
+        {"O2-paired-Newton", [] { return testSymbolicNewton(true); }},
         {"M4-hybrid-Newton", testHybridNewton},
         {"M5-checked-warm-start", testCondensedWarmStart},
         {"warm-start-invalidation", testWarmStartInvalidation},

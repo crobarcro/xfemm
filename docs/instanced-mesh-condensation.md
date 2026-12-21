@@ -562,6 +562,105 @@ a temporary byte per logical node for a geometry edit. No triangle
 history or per-instance coordinate expansion is stored. Leave tracing
 off in production timing runs.
 
+### N2 motion reuse
+
+Install one explicit plan with kept factors **once**, before moving any
+nodes. Keep the plan installed when editing displacements, currents or
+the AGE angle. Reinstalling the plan also resets the operator cache.
+
+```cpp
+backend->setNativeAssemblyPartition(plan, {}, true, femm::NativeRecovery::KeepFactors, true);
+session.solve();
+session.setDisplacements(shift);
+session.solve();
+const auto &reuse = backend->nativeSolveReport().first.retained.reuse;
+const auto &decision = reuse.decisions.at(owner);
+using Source = femm::NativeReuseStatistics::Source;
+bool keptPrivateFactor = decision.factor == Source::SameOwner;
+bool keptSchurBlock = decision.schur == Source::SameOwner;
+```
+
+Read the report before the next edit. Set the last argument to `false`
+on a separate backend for a forced rebuild with identical recovery.
+The [motion comparison](benchmarks/motion-reuse.md) checks this control
+against the cache. Both paths assemble the current local equations and
+global terms, project every load, solve the interface problem again,
+recover all interiors and verify the original equations.
+
+For each cached nonempty interior, `decisions` reports separately where
+the factor and Schur block came from.
+
+- `Built` means a numerical build. A trace-only change can require a
+  new Schur block while keeping the factor.
+- `WithinSolve` means another owner already supplied this operator in
+  the current assembly. As in L7, first look for the complete operator
+  here, then in the previous successful assembly. On a miss, search for
+  just the factor in the same order.
+- `SameOwner` and `OtherOwner` identify a previous-generation hit. When
+  several previous owners shared a handle, report `SameOwner` if the
+  requesting owner held that handle.
+- Implicit application reports `NotRequested` for the Schur block.
+  Global elements, empty interiors and caching disabled produce no
+  decision entries. Aggregate build counts still cover forced builds.
+
+These classifications use one operator handle per owner per generation.
+They add no element history and do not require N1 tracing. The owner
+lookup only explains the result of the exact coefficient comparison.
+A coordinate edit can preserve an operator, and a rigid placement can
+change its last bits. Neither a motion type nor a small relative
+difference authorises reuse. Solution seeds have separate eligibility
+rules. N2 runs with cold field starts throughout.
+
+### N3 combined linear qualification
+
+Use [the N3 comparisons](benchmarks/linear-motion.md) to distinguish
+two questions. Does recovery solve the same constrained equations
+on the displaced triangles? Does the resulting field agree with a
+separately meshed model of the physical offset? The compact CTest
+`eccentric_machine_linear_motion` checks the first across six poses.
+The extended `native_machine_linear_motion_panels` and
+`native_machine_linear_motion_global` tests check both on the full
+ring. They retain the [N2](#n2-motion-reuse) plans, cold field starts
+and exact cache rules through a change in offset.
+
+The explicit comparison selects packed PCG or PETSc CG/GAMG for
+the trace. The implicit comparison uses the L8 matrix-free action
+and its own PCG iteration. Changing the full-system backend does
+not replace this iteration. Compare both against the ordinary
+compressed field before interpreting iteration counts. The timings
+include verification overhead and give no general break-even count.
+
+### N4 combined nonlinear qualification
+
+Use [the N4 sequences](benchmarks/nonlinear-motion.md) for three
+separate decisions. An AGE-only turn and a current edit allow a
+previous field as an initial guess. A change in nodal geometry clears
+it. A rejected movement must leave the original state intact, including
+postprocessing and the converged seed.
+
+Exact Newton updates refactor every owner, even when the ordering and
+symbolic pattern survive. Hybrid elimination keeps nonlinear nodes
+global and reuses local linear factors only inside one solve. Lagged
+PCG uses old blocks as a preconditioner for the current full equations.
+Check the current step residuals and final equilibrium in each case.
+
+The compact `eccentric_machine_nonlinear_motion` CTest uses both exact
+air partitions, hybrid global air and lagged panels. The extended
+`native_machine_nonlinear_motion` test compares ordinary and exact
+tile solves on a 12-pole ring. PETSc trace solves were more expensive
+than ordinary PETSc in that qualification.
+
+### N6 isolated ring comparison
+
+[Measure the N4 oval ring](benchmarks/motion-cost.md) in separate
+processes with equal preparation costs. All three sessions use the
+same displaced coordinates, template ordering and warm-start rules.
+Each change of angle updates the coupling. Only symbolic patterns
+survive in exact elimination. Rebuild all 42 numerical factors per
+Newton step and recover the field before checking full equilibrium.
+The unchanged repeat solves no linear system and contributes nothing
+to the crossover count.
+
 ## Nonlinear and hybrid paths
 
 At iterate $u$, the current native full-field step solves
@@ -803,7 +902,7 @@ Use the [M7 runner and validator](benchmarks/native-newton-qualification.md)
 for cost comparisons. A process owns a single solver. The benchmark
 exports the complete field in logical order and compares it with
 separate ordinary solves after timing. Use winding Lorentz forces on
-the sector. Retain the independent full-ring force checks for N4.
+the sector. See [N4](#n4-combined-nonlinear-qualification) for full-ring loads.
 
 For the lagged diagnostic only, `setNativeLaggedTrialLimit` accepts
 1 through 3,999 iterations after installing the partition. The allowance

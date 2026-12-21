@@ -44,6 +44,13 @@ with FemmSession("motor.json") as session:
 Warm starts reuse converged fields for eligible nonlinear problems without an
 accepted initial state. `setNativeInstanced(False)` selects materialized solving.
 
+For the opt-in solver and motion methods see the
+[native session guide](../docs/native-session-options.md). It shows
+`setNativeSolver`, `setTemplateOrdering` and `setEccentricPosition`,
+including the supported partitions and how to interpret the returned
+work counters. The checked linear methods also support eligible warm
+starts. Restore `setNativeSolver("ordinary")` before leaving native mode.
+
 The compressed solve prepares the in-memory `FPProc` geometry on the first
 post-processing request. Field queries, circuit properties, force and energy
 integrals, and `gapintegral` all use the same session. Calling `result()` for
