@@ -42,6 +42,9 @@ classdef femmsession < fpproc
 %     setFrequency     - set analysis frequency
 %     setTime          - set the evaluation time
 %     setRotationalInstances - mesh one tile and repeat it by rotation
+%     setEccentricPosition - apply an absolute rotor pose and shape
+%     setNativeSolver  - choose a qualified native method and partition
+%     setTemplateOrdering - opt into template ordering
 %     setNativeInstanced - enable compressed planar instanced solving
 %     setNativeWarmStart - reuse the last converged nonlinear native field
 %     instancedInfo    - identities, instance count, materialisation count
@@ -65,7 +68,9 @@ classdef femmsession < fpproc
             %   S = xfemm.femmsession(JSONFILE, CACHEFILE) creates a missing
             %   template cache or loads it without remeshing. Use a new path
             %   after changing the tile geometry or mesh sizing.
-            narginchk(1, 2);
+            %   Supply a third argument TRUE to evaluate rotor magnetisation
+            %   functions about the moving shaft. Use '' for no cache.
+            narginchk(1, 3);
             this@fpproc();
             [~, ~, extension] = fileparts(filename);
             if strcmpi(extension, '.json')
@@ -103,12 +108,14 @@ classdef femmsession < fpproc
             if nargin < 4, value = 0; end
             session_interface_mex('circuit', this.sessionHandle, name, ...
                                    lower(constraint), value);
+            this.isdocopen = false;
         end
 
         function setAGEPosition(this, name, innerAngle, outerAngle)
             %SETAGEPOSITION Set named AGE inner/outer angles, in degrees.
             session_interface_mex('age', this.sessionHandle, name, ...
                                    innerAngle, outerAngle);
+            this.isdocopen = false;
         end
 
         function setFrequency(this, frequency)
@@ -138,6 +145,36 @@ classdef femmsession < fpproc
             %   compressed topology builds. POSTPROCESSORREADY indicates
             %   whether the current trial's post-processing view is open.
             info = session_interface_mex('instanceinfo', this.sessionHandle);
+        end
+
+        function setNativeSolver(this, method, partition, rotorAirMaterial)
+            %SETNATIVESOLVER Select an experimental solver after enabling native mode.
+            %   Methods are ordinary, linear, explicit, implicit, newton,
+            %   hybrid and lagged. The default partition is tiles. Supply
+            %   a rotor air material name for panels or global. See
+            %   docs/native-session-options.md for the supported combinations.
+            if nargin < 3, partition = 'tiles'; end
+            if nargin < 4, rotorAirMaterial = ''; end
+            session_interface_mex('nativesolver', this.sessionHandle, ...
+                                  method, partition, rotorAirMaterial);
+            this.isdocopen = false;
+        end
+
+        function setTemplateOrdering(this, enabled)
+            %SETTEMPLATEORDERING Choose template ordering before the first native solve.
+            session_interface_mex('templateordering', this.sessionHandle, enabled);
+        end
+
+        function setEccentricPosition(this, gap, mechanicalDegrees, motion)
+            %SETECCENTRICPOSITION Replace the rotor pose on a full circular band.
+            %   MOTION is a scalar struct with rotorRadius and fixedRadius.
+            %   Optional staticX/Y are fixed in stator axes and dynamicX/Y
+            %   in rotor axes. radialAmplitude, order (default 2) and
+            %   phaseDegrees define a radial cosine in the rotor frame.
+            %   Lengths are metres. All angles are mechanical degrees.
+            %   Failed updates leave the previous trial available.
+            session_interface_mex('eccentric', this.sessionHandle, gap, mechanicalDegrees, motion);
+            this.isdocopen = false;
         end
 
         function setNativeInstanced(this, enabled)

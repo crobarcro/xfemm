@@ -12,7 +12,22 @@ namespace femm {
 
 enum class NativeRecovery { None, KeepFactors, Refactor, Implicit };
 
+// O2 diagnostics. Per-lane times include private factor and Schur work,
+// not serial insertion. The caller runs the first lane.
+struct NativePairStatistics {
+    std::size_t pairs = 0;
+    double callerSeconds = 0., helperSeconds = 0., imbalanceSeconds = 0.;
+};
+
 struct NativeReuseStatistics {
+    NativePairStatistics workers;
+    // Actual lookup source for each cached, nonempty interior. Owner IDs
+    // explain hits but never participate in numerical equivalence.
+    enum class Source { Built, SameOwner, OtherOwner, WithinSolve, NotRequested };
+    struct Decision {
+        Source factor, schur;
+    };
+    std::map<std::size_t, Decision> decisions;
     std::size_t factorBuilds = 0, factorHits = 0;
     std::size_t symbolicBuilds = 0, symbolicHits = 0, symbolicBytes = 0;
     std::size_t schurBuilds = 0, schurHits = 0, withinSolveHits = 0;
@@ -40,6 +55,9 @@ class NativeBlockCache {
     using Operator = std::shared_ptr<const NativeLocalSchur>;
     using Traces = std::map<Key, Operator>;
     std::map<Key, Traces> groups;
+    // Aliases into this generation only. A shared factor can have several
+    // distinct trace operators and each can serve multiple owners.
+    std::map<std::size_t, Operator> owners;
     Operator acquire(std::size_t domain, const NativeLocalBlock &block,
                      const NativeBlockCache &previous, NativeReuseStatistics &stats,
                      std::vector<double> &load, bool implicit);
@@ -95,7 +113,7 @@ public:
         LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
         const std::vector<std::size_t> &owners, double precision,
         NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr,
-        const std::vector<double> *fullSeed = nullptr);
+        const std::vector<double> *fullSeed = nullptr, bool twoWorkers = false);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr);
@@ -103,7 +121,11 @@ public:
 private:
     friend class NativeLaggedNewton;
     static NativeRetainedSystem extractNewton(LinearSystemBackend<double> &field,
-        const std::vector<std::size_t> &owners, NativeSymbolicCache *symbolic, NativeBlockCache *linear);
+        const std::vector<std::size_t> &owners, NativeSymbolicCache *symbolic, NativeBlockCache *linear,
+        bool twoWorkers = false);
+    void insertBlock(std::size_t domain, const NativeLocalBlock &block,
+                     const std::vector<int> &trace, std::vector<int> privateRows,
+                     std::shared_ptr<NativeLocalSchur> fresh);
     std::vector<int> coalesceUpper();
     struct RecoveryBlock {
         struct Coupling {
