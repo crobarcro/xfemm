@@ -11,6 +11,8 @@
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
 #include "NativeForceTorqueEquivalence.h"
+#include "NonlinearMotionCheck.h"
+#include "linsolve/backend_factory.h"
 #include "LinearMotionCheck.h"
 #include "FullRingTraction.h"
 #include "fpproc.h"
@@ -1732,6 +1734,291 @@ void staticRefinement(const tiled::TiledModel &model, const std::string &externa
     }
 }
 
+// Use the checked-in full 12-pole mesh controls and
+// all three windings. A sector cut would impose a false force symmetry.
+auto nonlinearMachine(const std::string &path, tiled::TiledModel &model, bool coarse = false)
+{
+    std::vector<tiled::TiledDiagnostic> errors;
+    check(tiled::loadTiledModelJson(readFile(path),model,errors),"missing tiled machine");
+    model.precision = 1.e-12;
+    fmesher::TangleMesherBackend mesher;
+    mesh::MeshingOptions sizing;
+    if (coarse) {
+        model.minAngle = 15.;
+        sizing.defaultElementSize = .001428125;
+        sizing.forceMaximumElementArea = true;
+    }
+    auto meshed = fmesher::meshTiledModel(model,mesher,sizing);
+    check(meshed.ok && meshed.instanced.instances.size() == 42,"missing full machine");
+    auto &mesh = meshed.instanced;
+    const auto &gap = mesh.airGapCouplings.at(0);
+    for (auto &label : mesh.templateLabels.at(gap.innerTemplate))
+        if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(0.,0.);
+    return meshed;
+}
+
+// After the initial solve, check the actual prepared DC spline. The
+// handbook knots must survive curve preparation unchanged.
+void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
+{
+    const auto &raw = *model.materialProps.at(2);
+    const CMMaterialProp &steel = solver.blockproplist.at(2);
+    check(raw.BlockName == "Carbon steel forgings, annealed" && raw.BHpoints == 29 &&
+          steel.Bdata == raw.Bdata && steel.Hdata == raw.Hdata &&
+          steel.slope.size() == raw.Bdata.size(), "unexpected or repaired steel data");
+    for (int i = 0; i < raw.BHpoints; ++i)
+        check(std::abs(steel.GetH(raw.Bdata[i])-raw.Hdata[i].re) < 1.e-7 &&
+              steel.slope[i].re > 0., "invalid steel interpolation");
+}
+
+// Run each candidate in its own process. N6 exports one coordinate
+// pair. A stator-fixed offset needs a new pair at every position.
+void motionCost(const std::string &path, const std::string &variant, const std::string &file,
+                bool fixed, bool coarse)
+{
+    using Clock = std::chrono::steady_clock;
+    using Status = NativeStaticSolveReport::Status;
+    using Path = xfemm_test::NewtonPath;
+    const auto seconds = [](Clock::time_point start) {
+        return std::chrono::duration<double>(Clock::now()-start).count();
+    };
+    const bool paired = fixed && variant == "paired";
+    const bool exact = variant == "exact" || paired;
+    const bool petsc = default_backend_kind() == BackendKind::Petsc;
+    const bool global = fixed && variant == "global";
+    check((exact || variant == "packed" || variant == "gamg" || global) &&
+          petsc == (variant == "gamg" || global),
+          "wrong motion cost backend");
+    std::ofstream out(file,std::ios::binary);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    const auto start = Clock::now();
+    tiled::TiledModel model;
+    auto meshed = nonlinearMachine(path,model,coarse);
+    const auto meshTime = seconds(start);
+    const auto &mesh = meshed.instanced;
+    const auto &gap = mesh.airGapCouplings.at(0);
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    backend->setTemplateOrdering(!global);
+    if (fixed) {
+        backend->setNativeStiffnessCache(true);
+        backend->setNativeVolumeBatching(true);
+        backend->setNativeMultigrid(petsc);
+    }
+    AnalysisSession session(ModelDefinition(sessionProblem(model)),backend);
+    session.setInstancedMesh(mesh);
+    session.setNativeInstanced(true);
+    session.setNativeWarmStart(true);
+    session.setNativeSolver(exact ? "newton" : "ordinary");
+    if (paired)
+        backend->setNativeNewtonTwoWorkers(true);
+    session.prepareMesh();
+    const auto id = session.model().airGap(gap.boundaryName);
+    const std::vector<double> amps{5.,-2.5,-2.5};
+    for (std::size_t j = 0; j < amps.size(); ++j)
+        session.setCircuitCurrent(session.model().circuit(std::to_string(j+1)),amps[j]);
+    AnalysisSession::RotorMotion oval{.056501,gap.innerRadiusMetres-1.e-6};
+    if (fixed) oval.staticX = .00005;
+    else oval.dynamicX = .00005;
+    oval.radialAmplitude = .00005;
+    oval.phaseDegrees = 22.5;
+    const double setup = seconds(start);
+
+    const std::vector<double> angles = fixed
+        ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
+        : std::vector<double>{5.25,5.5,5.75};
+    const auto write = [&](const std::vector<double> &v) {
+        check(v.size() == (coarse ? 101784u : 240906u),"unexpected ring size");
+        if (fixed) {
+            // Compare displaced coordinates and A in logical order, including
+            // welded nodes, regardless of global vs template ordering.
+            std::vector<double> logical;
+            logical.reserve(v.size());
+            for (auto row : backend->nativeOrdering()) logical.push_back(v.at(row));
+            out.write(reinterpret_cast<const char *>(logical.data()),logical.size()*sizeof(double));
+        } else {
+            out.write(reinterpret_cast<const char *>(v.data()),v.size()*sizeof(double));
+        }
+    };
+    for (std::size_t i = 0; i <= angles.size(); ++i) {
+        const bool repeat = i == angles.size();
+        const double angle = repeat ? angles.back() : angles[i];
+        const auto begin = Clock::now();
+        if (!repeat) session.setEccentricPosition(id,oval,angle);
+        const auto edit = seconds(begin);
+        const auto solveStart = Clock::now();
+        xfemm_test::NonlinearField field;
+        field.trial = session.solve();
+        const auto solve = seconds(solveStart);
+        const auto postStart = Clock::now();
+        double expansion;
+        std::array<double,3> measured;
+        {
+            FPProc post;
+            check(post.OpenNativeDocument(session.model().problem(),*backend),"cannot open ring");
+            expansion = seconds(postStart);
+            xfemm_test::measureMotion(field,post,gap.boundaryName,amps);
+            for (std::size_t j = 0; j < amps.size(); ++j) {
+                const auto &circuit = post.circproplist.at(j);
+                check(circuit.CircName == std::to_string(j+1),"unexpected phase order");
+                measured[j] = circuit.Amps.re;
+            }
+        }
+        const auto post = seconds(postStart);
+        const auto point = seconds(begin);
+
+        const auto &attempt = backend->nativeSolveReport();
+        const auto &r = attempt.first;
+        const auto &stats = backend->solvedSolver().planarStatistics;
+        const auto d = session.diagnostics();
+        check(r.seedUsed == (fixed ? repeat : i > 0) && r.status == Status::Converged &&
+              attempt.coldRetry.status == Status::NotRun && r.finalNonlinearResidual >= 0. &&
+              r.finalNonlinearResidual <= model.precision && !d.materializations &&
+              backend->nativeOrderingBuildCount() == 1 && backend->nativeSolveCount() == i+1,
+              "unexpected motion solve state");
+        const auto work = xfemm_test::checkNewtonWork(r,exact ? Path::Exact : Path::Ordinary);
+        double local = 0., traceAssembly = 0., traceSolve = 0., traceResidual = 0.;
+        std::size_t symbolic = 0, schur = 0, loads = 0;
+        NativePairStatistics workers;
+        for (const auto &step : r.newtonSteps) {
+            check(step.workers.pairs == (paired ? 21u : 0u), "unexpected worker count");
+            workers.pairs += step.workers.pairs;
+            workers.callerSeconds += step.workers.callerSeconds;
+            workers.helperSeconds += step.workers.helperSeconds;
+            workers.imbalanceSeconds += step.workers.imbalanceSeconds;
+            local += step.localSeconds;
+            traceAssembly += step.traceAssemblySeconds;
+            traceSolve += step.traceSeconds;
+            traceResidual = std::max(traceResidual,step.traceResidual);
+            symbolic += step.symbolicBuilds;
+            schur += step.schurBuilds;
+            loads += step.loadBuilds;
+        }
+        if (fixed) {
+            if (!i) checkSteel(model,backend->solvedSolver());
+            const double limit = model.materialProps.at(2)->Bdata.back();
+            check(field.peak <= limit && r.peakIsotropicB > 0. && r.peakIsotropicB <= limit,
+                  "out-of-range steel at " + std::to_string(angle) + " degrees, final/trial T " +
+                  std::to_string(field.peak) + "/" + std::to_string(r.peakIsotropicB));
+        }
+        const auto &nodal = field.trial.real.value().nodal;
+        if (fixed || !i) {
+            write(nodal.x);
+            write(nodal.y);
+        }
+        write(nodal.magneticVectorPotential);
+        double reject = 0.;
+        if (i+1 == angles.size()) {
+            const auto before = Clock::now();
+            xfemm_test::rejectMotion(session,*backend,gap.boundaryName,oval,field);
+            reject = seconds(before);
+        }
+        std::cout << "qualification variant=" << variant << " point=" << i << " angle_deg=" << angle
+                  << " repeat=" << repeat << " petsc=" << petsc << " seed=" << r.seedUsed
+                  << " retries=" << (attempt.coldRetry.status != Status::NotRun)
+                  << " nodes=" << nodal.x.size() << " rows=" << (exact ? r.retainedDofs : nodal.x.size())
+                  << " views=" << d.views << " orders=" << backend->nativeOrderingBuildCount()
+                  << " materializations=" << d.materializations << " stored_bytes=" << d.storedBytes
+                  << " assemblies=" << r.assemblies << " iterations=" << r.linearIterations
+                  << " factors=" << work.factors << " hits=" << work.hits << " symbolic=" << work.symbolic
+                  << " symbolic_builds=" << symbolic << " schur=" << schur << " loads=" << loads
+                  << " residual=" << r.finalNonlinearResidual << " full_R=" << work.full
+                  << " private_R=" << work.interior << " trace_R=" << traceResidual
+                  << " setup_s=" << (i ? 0. : setup) << " mesh_s=" << (i ? 0. : meshTime)
+                  << " edit_s=" << edit << " validation_s=" << (repeat ? 0. : d.validationSeconds)
+                  << " order_s=" << (i ? 0. : backend->orderingSeconds())
+                  << " solve_s=" << solve << " assembly_s=" << stats.assemblySeconds
+                  << " linear_s=" << stats.linearSeconds << " local_s=" << local
+                  << " factor_s=" << work.factorTime << " trace_assembly_s=" << traceAssembly
+                  << " trace_s=" << traceSolve << " recovery_s=" << work.recovery
+                  << " expand_s=" << expansion << " post_s=" << post << " point_s=" << point
+                  << " reject_check_s=" << reject << " peak_T=" << field.peak
+                  << " fx=" << field.load.fx << " fy=" << field.load.fy << " torque=" << field.load.torque;
+        for (std::size_t j = 0; j < amps.size(); ++j)
+            std::cout << " name" << j << "=" << j+1 << " " << "ABC"[j] << "=" << amps[j]
+                      << " current" << j << "=" << measured[j] << " flux" << j << "=" << field.flux[j]
+                      << " voltage" << j << "=" << field.voltage[j];
+        if (fixed)
+            std::cout << " global=" << global << " reusable_gamg=" << petsc
+                      << " h1_reuses=" << r.stiffnessReuses << " batches=" << r.volumeBatches
+                      << " trial_peak_T=" << r.peakIsotropicB
+                      << " min_area_ratio=" << d.quality.minimumAreaRatio
+                      << " clearance_m=" << d.quality.minimumClearanceMetres.value()
+                      << " volume_s=" << r.volumeAssemblySeconds;
+        if (paired)
+            std::cout << " pairs=" << workers.pairs << " caller_s=" << workers.callerSeconds
+                      << " helper_s=" << workers.helperSeconds << " imbalance_s=" << workers.imbalanceSeconds;
+        std::cout << std::endl;
+    }
+    out.close();
+}
+
+void nonlinearRing(const std::string &path)
+{
+    using Path = xfemm_test::NewtonPath;
+    using Motion = AnalysisSession::RotorMotion;
+    tiled::TiledModel model;
+    auto meshed = nonlinearMachine(path,model);
+    auto &mesh = meshed.instanced;
+    const auto &gap = mesh.airGapCouplings.at(0);
+
+    const auto make = [&](const std::shared_ptr<FSolverAnalysisBackend> &backend) {
+        backend->setTemplateOrdering(true);
+        auto s = std::make_unique<AnalysisSession>(ModelDefinition(sessionProblem(model)),backend);
+        s->setInstancedMesh(mesh);
+        s->setNativeInstanced(true);
+        s->setNativeWarmStart(true);
+        s->prepareMesh();
+        return s;
+    };
+    auto ordinary = std::make_shared<FSolverAnalysisBackend>();
+    auto exact = std::make_shared<FSolverAnalysisBackend>();
+    auto direct = make(ordinary), condensed = make(exact);
+    std::vector<std::size_t> owners;
+    for (std::size_t i = 0; i < mesh.instances.size(); ++i) owners.push_back(i);
+    using Plan = femm::mesh::ElementPartition;
+    auto plan = std::make_shared<Plan>(Plan::byInstance(*condensed->logicalView(),owners));
+    exact->setNativeNewtonPartition(plan,false,{},true);
+    const Motion offset{.056501,gap.innerRadiusMetres-1.e-6,0.,0.,.00005,0.};
+    auto oval = offset;
+    oval.radialAmplitude = .00005;
+    oval.phaseDegrees = 22.5;
+    const std::vector<double> balanced{5.,-2.5,-2.5}, asymmetric{-1.25,.5,.25};
+    const auto step = [&](const char *point, const Motion &motion, const std::vector<double> &amps,
+                          bool seed, bool repeat) {
+        const auto drive = [&](AnalysisSession &s) {
+            s.setEccentricPosition(s.model().airGap(gap.boundaryName),motion,5.25);
+            for (std::size_t i = 0; i < amps.size(); ++i)
+                s.setCircuitCurrent(s.model().circuit(std::to_string(i+1)),amps[i]);
+        };
+        std::cout << "N4 ring " << point << std::endl;
+        xfemm_test::NonlinearField control;
+        {
+            auto backend = std::make_shared<FSolverAnalysisBackend>();
+            auto fresh = make(backend);
+            drive(*fresh);
+            FPProc post;
+            control = xfemm_test::solveMotion(*fresh,*backend,Path::Ordinary,"fresh",point,
+                                              false,gap.boundaryName,amps,nullptr,post);
+        }
+        for (bool recover : {false,true}) {
+            auto &s = recover ? *condensed : *direct;
+            auto &backend = recover ? *exact : *ordinary;
+            if (!repeat) drive(s);
+            FPProc post;
+            const auto value = xfemm_test::solveMotion(s,backend,recover ? Path::Exact : Path::Ordinary,
+                recover ? "exact-warm" : "ordinary-warm",point,seed,gap.boundaryName,amps,&control,post);
+            if (repeat)
+                check(backend.nativeSolveReport().first.assemblies == 1,"lost seed after rejected move");
+            if (std::string(point) == "oval")
+                xfemm_test::rejectMotion(s,backend,gap.boundaryName,motion,value);
+        }
+    };
+    step("offset",offset,balanced,false,false);
+    step("oval",oval,balanced,false,false);
+    step("repeat",oval,balanced,true,true);
+    step("asymmetric",oval,asymmetric,true,false);
+}
+
 // Use the same independent full drawing as J7. Rotate the solid and the
 // inner air boundary in the drawing, keeping the stator at zero degrees.
 void eccentricRing(const std::string &path, const std::string &external)
@@ -3022,6 +3309,29 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "G5.8 force probe FAILED: " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 5 && (std::string(argv[2]) == "--motion-cost" ||
+                      std::string(argv[2]) == "--fixed-cost" ||
+                      std::string(argv[2]) == "--coarse-fixed-cost")) {
+        try {
+            std::cout << std::setprecision(17);
+            motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) != "--motion-cost",
+                       std::string(argv[2]) == "--coarse-fixed-cost");
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "N6 benchmark failed: " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 3 && std::string(argv[2]) == "--nonlinear-ring") {
+        try {
+            std::cout << std::setprecision(12);
+            nonlinearRing(argv[1]);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "N4 ring FAILED: " << e.what() << '\n';
             return 1;
         }
     }

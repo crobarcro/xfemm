@@ -337,6 +337,19 @@ mfemm_setup('ForceMexRecompile', true)  % Forces recompilation of MEX files
 
 ---
 
+## Performance comparisons
+
+Always benchmark like for like. Before interpreting timings, check geometry,
+extent and symmetry, node and element counts, regional mesh density and
+quality, material curves, excitations, positions, tolerances, seed policy,
+outputs, timing boundaries, build and hardware. Prefer identical triangles
+for solver changes. When meshing methods differ, match resolutions, report
+actual counts and check physical outputs independently. Keep coarse and
+dense cases separate. Measure memory per isolated process, separate mesh
+storage from peak RSS, and identify the untiled and previous-stage controls.
+Label unmatched or historical data explicitly and never infer a solver
+speedup from different workloads.
+
 ## Code Quality & Style
 
 - **Language**: C++ with STL (C++14 standard)

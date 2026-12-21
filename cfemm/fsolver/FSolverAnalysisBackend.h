@@ -27,6 +27,16 @@ public:
     FSolverAnalysisBackend();
     ~FSolverAnalysisBackend() override;
     void setGeometryPending(bool pending) override { m_geometryPending = pending; }
+    void configureNativeMethod(NativeMethod method,
+                               std::shared_ptr<const mesh::ElementPartition> plan) override;
+    /** Aggregate the successful attempt only. A negative residual is unmeasured. */
+    struct NativeStatistics {
+        bool coldRetry = false;
+        std::size_t assemblies = 0, iterations = 0, retainedDofs = 0;
+        std::size_t factorBuilds = 0, factorHits = 0, symbolicHits = 0, laggedBuilds = 0;
+        double residual = -1.;
+    };
+    NativeStatistics nativeStatistics() const;
     void invalidateResult() override;
     PreparationWork preparationWork() const override {
         return {m_orderings + m_nativeOrderingBuilds, m_topologyImports,
@@ -133,6 +143,7 @@ public:
         m_solveRetained = solveRetained;
         m_symbolicCache.reset();
         m_condenseNewton = false;
+        m_twoWorkers = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
@@ -211,6 +222,14 @@ public:
         m_laggedTrialLimit = limit;
     }
 
+    /** O2 experiment. Install after the exact Newton plan. A new plan
+     * restores serial execution, including switching to hybrid or lagged. */
+    void setNativeNewtonTwoWorkers(bool enabled) {
+        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+            throw std::invalid_argument("paired local work requires exact Newton");
+        m_twoWorkers = enabled;
+    }
+
     /** Diagnostic budget for a seeded Newton attempt. Lowering it can
      * exercise the cold retry without changing either residual tolerance.
      * Installing a new plan restores the usual warm limit. */
@@ -281,6 +300,7 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
+    bool m_twoWorkers = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;

@@ -25,10 +25,10 @@ def schedule(divisor, sweep):
     return [(5.25, *drive) for drive in drives]
 
 
-def load_export(stem, count, n):
-    """Read one isolated process and its native double arrays (L9 and M7)."""
+def load_export(stem, count, n, *, moving=False, max_seconds=4200):
+    """Read one isolated process with shared or per-position coordinates."""
     elapsed, peak = stem.with_suffix(".time").read_text().split()
-    if not (0 < float(elapsed) <= 4200 and 0 < int(peak) < 5 * 1024**2):
+    if not (0 < float(elapsed) <= max_seconds and 0 < int(peak) < 5 * 1024**2):
         raise ValueError(f"{stem} exceeded resource limits")
     points = []
     for line in stem.with_suffix(".log").read_text().splitlines():
@@ -37,9 +37,10 @@ def load_export(stem, count, n):
         if line.startswith("qualification "):
             points.append(dict(word.split("=", 1) for word in line.split()[1:]))
     binary = stem.with_suffix(".bin")
-    if len(points) != count or binary.stat().st_size != 8 * (2 + len(points)) * n:
+    shape = (count, 3, n) if moving else (2 + count, n)
+    if len(points) != count or binary.stat().st_size != 8 * math.prod(shape):
         raise ValueError(f"{stem} incomplete run")
-    arrays = np.memmap(binary, dtype=np.float64, mode="r", shape=(2 + len(points), n))
+    arrays = np.memmap(binary, dtype=np.float64, mode="r", shape=shape)
     if not np.isfinite(arrays).all():
         raise ValueError(f"{stem} non-finite field or coordinate")
     return points, arrays, elapsed, peak
@@ -80,7 +81,7 @@ def read_series(root, divisor, sweep, run, variant):
     return points, arrays
 
 
-def compare(series, control):
+def compare(series, control, *, flux_limits=(1e-8, 1e-4)):
     points, fields = series
     ordinary, reference = control
     # L9 exports in template order and M7 in logical order. Require identical
@@ -103,7 +104,7 @@ def compare(series, control):
         for j, name in enumerate(names):
             if p[f"name{j}"] != name or abs(float(p[f"current{j}"]) - float(p[("A", "B", "C", "slot0")[j]])) >= 1e-12:
                 raise ValueError(f"point {i} unexpected circuit {j}")
-        for k, absolute, relative in (("current", 1e-12, 0), ("flux", 1e-8, 1e-4), ("voltage", 1e-10, 1e-6)):
+        for k, absolute, relative in (("current", 1e-12, 0), ("flux", *flux_limits), ("voltage", 1e-10, 1e-6)):
             deltas = []
             for j in range(len(names)):
                 v = float(ref[f"{k}{j}"])
