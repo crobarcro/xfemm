@@ -45,6 +45,7 @@ struct SolveOptions {
  * overlap the operation that forced the flush (constraint, solve or read). */
 struct MatrixAssemblyStatistics {
     std::size_t count = 0;
+    std::size_t reallocations = 0; ///< PETSc MatInfo.mallocs on the main matrix.
     double beginSeconds = 0., endSeconds = 0.;
 };
 

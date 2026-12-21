@@ -1949,7 +1949,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                       << " prescribed=" << r.prescribedValues << " periodic_s=" << r.periodicSeconds
                       << " periodic_pairs=" << r.periodicPairs << " residual_s=" << r.residualSeconds
                       << " mat_assemblies=" << matrix.count << " mat_begin_s=" << matrix.beginSeconds
-                      << " mat_end_s=" << matrix.endSeconds;
+                      << " mat_end_s=" << matrix.endSeconds << " mat_mallocs=" << matrix.reallocations;
         if (paired)
             std::cout << " pairs=" << workers.pairs << " caller_s=" << workers.callerSeconds
                       << " helper_s=" << workers.helperSeconds << " imbalance_s=" << workers.imbalanceSeconds;

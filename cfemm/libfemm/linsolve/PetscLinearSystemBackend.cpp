@@ -308,7 +308,11 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
 template <typename Scalar>
 MatrixAssemblyStatistics PetscLinearSystemBackend<Scalar>::assemblyStatistics() const
 {
-    return m_impl->assembly;
+    auto stats = m_impl->assembly;
+    MatInfo info{};
+    if (m_impl->A && !MatGetInfo(m_impl->A, MAT_LOCAL, &info))
+        stats.reallocations = static_cast<std::size_t>(info.mallocs);
+    return stats;
 }
 
 template <typename Scalar>
