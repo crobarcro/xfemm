@@ -41,6 +41,7 @@ public:
     bool enableReusableMultigrid() override;
     ScalarType scalar_type() const override;
     bool create(int dimension, int bandwidth, int node_count = -1) override;
+    bool createWithRowSizes(const std::vector<int> &sizes) override;
     int dimension() const override;
 
     void wipe() override;

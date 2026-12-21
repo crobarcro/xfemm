@@ -10,12 +10,17 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace femm {
+
+namespace mesh { class ElementPartition; }
+
+enum class NativeMethod { Ordinary, Linear, Explicit, Implicit, Newton, Hybrid, Lagged };
 
 struct CircuitId {
     std::size_t value;
@@ -192,10 +197,49 @@ struct TrialSolution {
     std::string backendState;
 };
 
+/** Cumulative backend work. Optional for non-FSolver adapters. */
+struct PreparationWork {
+    std::size_t orderings = 0;
+    std::size_t imports = 0;
+    std::size_t coordinateRefreshes = 0;
+    double orderingSeconds = 0.;
+};
+
+/** Current mesh storage and last completed operations. A synchronization
+ * can reuse all preparation even though the next solve still assembles. */
+struct AnalysisDiagnostics {
+    enum class Path { None, Conventional, Materialized, Native };
+    enum class Placement { None, Unchanged, Committed, Rejected };
+    Placement placement = Placement::None;
+    mesh::DisplacementQuality quality; ///< Last committed displacement, empty for rigid geometry.
+    double validationSeconds = 0.;
+    std::size_t storedBytes = 0;
+    std::size_t expandedBytes = 0;
+    std::size_t views = 0;
+    std::size_t materializations = 0;
+
+    struct Synchronization {
+        Path path = Path::None;
+        Dirty requested = Dirty::None;
+        bool reference = false, layout = false, geometry = false, frames = false;
+        bool interfaceTopology = false, coupling = false, coefficients = false;
+        bool system = false, load = false;
+        PreparationWork work; // deltas for this synchronization only
+        double seconds = 0.;
+    } sync;
+    Path lastSolve = Path::None;
+    double solveSeconds = 0.; // backend call only
+    std::size_t solves = 0;
+};
+
 /** Adapter implemented by a concrete field solver; it never receives mutable model state. */
 class AnalysisSolverBackend {
 public:
     virtual ~AnalysisSolverBackend() = default;
+    virtual PreparationWork preparationWork() const { return {}; }
+    virtual void configureNativeMethod(NativeMethod, std::shared_ptr<const mesh::ElementPartition>) {
+        throw std::logic_error("backend does not support native method selection");
+    }
     // A pending placement temporarily hides a solved result. Failed validation
     // restores access. Committed edits permanently invalidate the old field.
     virtual void setGeometryPending(bool) {}
@@ -236,10 +280,11 @@ public:
     AnalysisSession(ModelDefinition model, std::shared_ptr<AnalysisSolverBackend> backend);
     AnalysisSession(ModelDefinition model, std::shared_ptr<fmesher::MesherBackend> mesher,
                     std::shared_ptr<AnalysisSolverBackend> backend);
-    /** Load a tiled-magnetic JSON file and mesh its templates with Tangle. */
+    /** Load v1 tiled JSON with Tangle. Opt into a moving shaft origin
+     * for rotor magnetisation functions after template-cache lookup. */
     static std::unique_ptr<AnalysisSession> fromTiledModelFile(
         const std::string &filename, std::shared_ptr<AnalysisSolverBackend> backend,
-        const std::string &templateCache = {});
+        const std::string &templateCache = {}, bool rotorFrame = false);
 
     const ModelDefinition &model() const { return m_model; }
     const SolveParameters &solveParameters() const { return m_parameters; }
@@ -275,6 +320,15 @@ public:
      */
     void setNativeInstanced(bool enabled);
     bool nativeInstanced() const { return m_nativeInstanced; }
+    /** Experimental, session-only opt-in after installing a native mesh.
+     * Methods: ordinary, linear, explicit, implicit, newton, hybrid, lagged.
+     * Partitions: tiles, panels or global. The latter two require the
+     * rotor-side air material name. Re-select ordinary before replacing
+     * the mesh or leaving native mode. See docs/native-session-options.md. */
+    void setNativeSolver(const std::string &method, const std::string &partition = "tiles",
+                         const std::string &rotorAirMaterial = {});
+    const std::string &nativeSolver() const { return m_nativeSolver; }
+    const std::string &nativePartition() const { return m_nativePartition; }
     /** Number of times the compressed logical view was rebuilt. */
     std::size_t viewGenerationCount() const { return m_viewGenerations; }
     /** Current compressed view, when native instancing is active. */
@@ -295,6 +349,36 @@ public:
     /** Apply a world-space rotation and translation atomically. Identity
      * restores the captured placements. Finish staged edits before use. */
     void setGroupTransform(const AssemblyGroup &group, const mesh::RigidTransform2D &pose);
+    /** Absolute motion from the captured world coordinates. Rotate
+     * counterclockwise about the fixed centre, then translate in world
+     * axes. Lengths are in metres, independent of model drawing units. */
+    struct GroupPose {
+        double centerXMetres = 0., centerYMetres = 0.;
+        double rotationDegrees = 0.;
+        double translationXMetres = 0., translationYMetres = 0.;
+    };
+    /** Apply a complete pose atomically. An empty pose restores the
+     * capture exactly. The circular air-gap centre must stay fixed. */
+    void setGroupPose(const AssemblyGroup &group, const GroupPose &pose);
+    /** Replace all per-occurrence fields in one validated edit. An empty
+     * map restores the current rigid placements. No increments accumulate. */
+    void setDisplacements(mesh::Displacements fields);
+    /** Stationary and rotating offsets in metres. The rotor is held
+     * rigid through rotorRadius. The air reaches zero displacement at
+     * fixedRadius, at or inside the inner circular trace. */
+    struct RotorMotion {
+        double rotorRadius, fixedRadius;
+        double staticX = 0., staticY = 0.;
+        double dynamicX = 0., dynamicY = 0.;
+        // Radial cosine displacement in the drawn rotor frame (metres).
+        double radialAmplitude = 0., phaseDegrees = 0.;
+        unsigned order = 2;
+        /** Strict named options shared by the language bindings. */
+        static RotorMotion fromFields(const std::map<std::string, double> &values);
+    };
+    /** Specify an absolute mechanical position with a stationary stator.
+     * Replaces the entire displacement map and both AGE angles. */
+    void setEccentricPosition(AirGapId id, const RotorMotion &motion, double mechanicalDegrees);
     /** Stage one placement. Validate all staged welds together at the next
      * mesh preparation or synchronization, so a welded body can move as one. */
     void setInstanceTransform(std::size_t instance, const mesh::RigidTransform2D &transform);
@@ -355,6 +439,9 @@ public:
     /** Apply several changes atomically and coalesce their invalidations. */
     void updateSolveParameters(const std::function<void(SolveParameters &)> &update);
 
+    /** Native expandedBytes is zero unless requested. Counting all unique
+     * edges requires a temporary set proportional to the logical mesh. */
+    AnalysisDiagnostics diagnostics(bool includeExpanded = false) const;
     void synchronize();
     TrialSolution solve();
     std::shared_ptr<const AcceptedState> acceptSolution(const TrialSolution &solution);
@@ -363,6 +450,10 @@ private:
     void requireCircuit(CircuitId id) const;
     void requireAirGap(AirGapId id) const;
     void invalidate(Dirty dirty);
+    std::string m_nativeSolver = "ordinary", m_nativePartition = "tiles";
+    AnalysisDiagnostics m_diagnostics;
+    void synchronizeInputs();
+    std::shared_ptr<const mesh::LogicalMeshView> validatePlacement(const mesh::InstancedMesh &mesh);
     void commitTransforms();
     void meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated = {});
     void prepareIdentities(PreparedAnalysis &, const mesh::MeshIdentities &, Dirty) const;
