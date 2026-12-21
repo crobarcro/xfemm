@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from fixed_motion import (ANGLES, LIMIT, check_coordinates, check_pairs, check_preallocation,
+from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
@@ -164,13 +164,28 @@ class QualificationTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check_settings(dict(p, **{key: LIMIT+.01 if key.endswith("_T") else 0}))
 
-    def test_air_gap_preallocation(self):
+    def profile_point(self):
         p = dict.fromkeys(("iterations", "residual", "fx", "fy", "torque", "peak_T",
                            "trial_peak_T", "h1_reuses", "batches", "current0", "current1",
                            "current2", "flux0", "flux1", "flux2", "voltage0", "voltage1",
                            "voltage2", "periodic_pairs", "mat_mallocs"), "0")
         p.update(variant="gamg", assemblies="1", mat_assemblies="721", prescribed="720",
                  assembly_s=.5, age_s=.1, volume_s=.2, prescribed_s=.1, periodic_s=0., mat_end_s=.02)
+        return p
+
+    def test_segment_elimination(self):
+        p = dict(self.profile_point(), variant="packed", full_R="0", trace_R="0", private_R="0",
+                 segment_s=.001, segment_values="720", bandwidth="212476", mat_assemblies="0", mat_end_s=0.)
+        fields = np.zeros((1, 3, 2))
+        before = ([dict(p, segment_s=.09)], fields)
+        check_boundary(([p], fields), before)
+        for key, value in (("bandwidth", "0"), ("segment_values", "719"), ("prescribed", "719"),
+                           ("segment_s", .2), ("residual", "1e-16"), ("full_R", "1e-16")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_boundary(([dict(p, **{key: value})], fields), before)
+
+    def test_air_gap_preallocation(self):
+        p = self.profile_point()
         fields = np.zeros((1, 3, 2))
         before = ([dict(p, mat_mallocs="1440")], fields)
         check_preallocation(([p], fields), before)
