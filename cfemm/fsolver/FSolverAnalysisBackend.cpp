@@ -163,6 +163,47 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
         }
 }
 
+void FSolverAnalysisBackend::configureNativeMethod(
+    NativeMethod method, std::shared_ptr<const mesh::ElementPartition> plan)
+{
+    const bool linear = method == NativeMethod::Explicit || method == NativeMethod::Implicit;
+    setNativeLinearQualification(linear || method == NativeMethod::Linear);
+    m_nativeSeed.clear();
+    if (linear)
+        setNativeAssemblyPartition(std::move(plan), {}, true,
+            method == NativeMethod::Explicit ? NativeRecovery::KeepFactors : NativeRecovery::Implicit, true);
+    else if (method == NativeMethod::Newton)
+        setNativeNewtonPartition(std::move(plan), false, {}, true);
+    else if (method == NativeMethod::Hybrid)
+        setNativeHybridPartition(std::move(plan));
+    else if (method == NativeMethod::Lagged)
+        setNativeLaggedPartition(std::move(plan));
+    else
+        setNativeAssemblyPartition(nullptr);
+}
+
+FSolverAnalysisBackend::NativeStatistics FSolverAnalysisBackend::nativeStatistics() const
+{
+    NativeStatistics out;
+    if (!hasNativeSessionResult()) return out;
+    const auto &report = nativeSolveReport();
+    out.coldRetry = report.coldRetry.status == NativeStaticSolveReport::Status::Converged;
+    const auto &r = out.coldRetry ? report.coldRetry : report.first;
+    out.assemblies = r.assemblies;
+    out.iterations = r.linearIterations;
+    out.retainedDofs = r.retainedDofs;
+    out.residual = r.linearResidual >= 0. ? r.linearResidual : r.finalNonlinearResidual;
+    out.factorBuilds = r.retained.reuse.factorBuilds;
+    out.factorHits = r.retained.reuse.factorHits;
+    for (const auto &step : r.newtonSteps) {
+        out.factorBuilds += step.factorBuilds;
+        out.factorHits += step.factorHits;
+        out.symbolicHits += step.symbolicHits;
+        out.laggedBuilds += step.laggedBuilds;
+    }
+    return out;
+}
+
 void FSolverAnalysisBackend::setTemplateOrdering(bool enabled)
 {
     if (m_nativeView && enabled != m_templateOrdering)
@@ -195,6 +236,10 @@ void FSolverAnalysisBackend::synchronizeNative(
         m_mesh.reset();
         std::vector<int>().swap(m_materializedOrdering);
     }
+    if (m_symbolicCache && (topologyChanged || !m_nativeMode))
+        m_symbolicCache.emplace();
+    if (topologyChanged || !m_nativeMode)
+        m_previousPartition.reset();
     if (m_blockCache && (topologyChanged || !m_nativeMode))
         m_blockCache.emplace();
     if (topologyChanged || seedGeometryChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
@@ -235,7 +280,10 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
     invalidateResult();
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
+    m_previousPartition.reset();
     m_nativeMode = false;
+    if (m_symbolicCache)
+        m_symbolicCache.emplace();
     if (m_blockCache)
         m_blockCache.emplace();
     m_nativeSeed.clear();
@@ -330,14 +378,17 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         throw std::invalid_argument("partition verification requires native instanced assembly");
     if (m_nativeMode && m_nativeView) {
         const auto kind = default_backend_kind();
-        if (m_condenseNewton && (parameters.nativeWarmStart || parameters.initialState))
-            throw std::invalid_argument("Newton condensation requires a cold session");
+        if (m_condenseNewton && parameters.initialState)
+            throw std::invalid_argument("Newton condensation does not import prescribed initial states");
         const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
         if (!enabled || m_nativeSeedBackend != kind)
             m_nativeSeed.clear();
+        std::unique_ptr<detail::NativePartitionSnapshot> snapshot;
         const auto attempt = [&](NativeStaticSolveReport &report, const std::vector<double> *seed) {
+            if (m_traceChanges)
+                snapshot = std::make_unique<detail::NativePartitionSnapshot>();
             return runNativeAttempt(*m_nativeView, m_nativeLabelBases, m_nativeAirGapPositions,
-                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed);
+                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed, snapshot.get());
         };
         const auto *seed = m_nativeSeed.empty() ? nullptr : &m_nativeSeed;
         auto &first = m_nativeSolveReport.first;
@@ -385,6 +436,13 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
             if (voltage)
                 realVoltage = voltage->re;
             result.real->circuits.push_back({CircuitId{i}, current.re, 0.0, realVoltage});
+        }
+        // Rejected attempts never become the next comparison baseline.
+        if (snapshot) {
+            snapshot->view = m_nativeView;
+            snapshot->angles = m_nativeAirGapPositions;
+            m_changes = snapshot->compare(*m_partition, m_previousPartition.get());
+            m_previousPartition = std::move(snapshot);
         }
         m_hasNativeSessionResult = true;
         return result;
@@ -444,6 +502,8 @@ void FSolverAnalysisBackend::writeSolution(const std::string &ansPath)
     for (const auto &label : m_solver->labellist)
         if (label.tensor.active)
             throw std::logic_error("legacy .ans cannot represent per-instance permeability tensors");
+        else if (label.magnetisationOriginMetres)
+            throw std::logic_error("legacy .ans cannot represent a moving magnetisation origin");
     if (ansPath.size() < 4 || ansPath.substr(ansPath.size() - 4) != ".ans")
         throw std::invalid_argument("solution export path must end in .ans");
     m_solver->PathName = ansPath.substr(0, ansPath.size() - 4);
@@ -482,7 +542,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     const mesh::LogicalMeshView &view, const std::vector<std::size_t> &instanceLabelBase,
     const std::map<std::string, std::pair<double, double>> &airGapPositions,
     const std::vector<std::size_t> &ordering, int bandwidth, BackendKind kind,
-    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed)
+    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed,
+    detail::NativePartitionSnapshot *snapshot)
 {
     m_lastSystem.reset();
     report.status = NativeStaticSolveReport::Status::SetupFailure;
@@ -497,6 +558,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto system = create_backend<double>(kind);
     if (!system)
         return false;
+    if (m_nativeMultigrid && m_laggedNewton && !m_verifyNewtonSteps)
+        throw std::invalid_argument("lagged PCG supports GAMG only for full reference checks");
     if (m_nativeMultigrid && m_recovery == NativeRecovery::Implicit)
         throw std::invalid_argument("implicit trace PCG does not support multigrid");
     if (m_nativeMultigrid && !system->enableReusableMultigrid())
@@ -517,7 +580,16 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     };
     std::unique_ptr<LinearSystemBackend<double>> retained;
     NativeNewtonCondensation newton;
+    // Copy only shared handles to immutable patterns. Do not publish a
+    // replacement from a rejected iteration or unsuccessful attempt.
+    auto symbolic = m_symbolicCache;
     if (m_condenseNewton) {
+        newton.symbolic = symbolic ? &*symbolic : nullptr;
+        newton.hybrid = m_hybridNewton;
+        newton.twoWorkers = m_twoWorkers;
+        newton.lagged = m_laggedNewton;
+        newton.trialLimit = m_laggedTrialLimit;
+        newton.warmAssemblyLimit = m_newtonWarmLimit;
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;
         newton.observeTangent = m_observeTangent;
@@ -527,8 +599,10 @@ bool FSolverAnalysisBackend::runNativeAttempt(
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
                                  m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery,
                                  m_blockCache ? &*m_blockCache : nullptr, m_linearQualification,
-                                 m_condenseNewton ? &newton : nullptr) != 1)
+                                 m_condenseNewton ? &newton : nullptr, snapshot) != 1)
         return false;
+    if (symbolic)
+        m_symbolicCache = std::move(symbolic);
     m_lastSystem = std::move(system);
     return true;
 }

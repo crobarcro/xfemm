@@ -91,6 +91,54 @@ void sparseFill()
         close(x[i], i + 1.);
 }
 
+void symbolicReuse()
+{
+    // Four-cycle with fill, a trace, and a disconnected private row.
+    NativeLocalBlock b{5, {1, 2, 3, 4, 5, 0}, {
+        {1., {{0, 4.}, {1, -1.}, {3, -.5}, {5, -1.}}},
+        {2., {{1, 3.}, {2, -1.}}},
+        {3., {{2, 5.}, {3, -1.}}},
+        {4., {{3, 4.}, {5, -1.}}},
+        {5., {{4, 2.}}}, {6., {{5, 5.}}}
+    }};
+    femm::NativeSymbolicCache cache;
+    const auto compare = [&](bool hit) {
+        NativeLocalSchur fresh(9, b), replay(9, b, 32, false, &cache);
+        check(replay.symbolicHit() == hit && replay.symbolicBytes(), "wrong symbolic reuse");
+        check(fresh.factorEntries() == replay.factorEntries(), "different symbolic fill");
+        close(fresh.coefficient(0, 0), replay.coefficient(0, 0));
+        close(fresh.load()[0], replay.load()[0]);
+        const auto a = fresh.solveInterior({1., 2., 3., 4., 5.});
+        const auto x = replay.solveInterior({1., 2., 3., 4., 5.});
+        for (std::size_t i = 0; i < x.size(); ++i)
+            close(a[i], x[i]);
+    };
+    compare(false);
+    b.rows[0].upper[0].second = 8.;
+    b.rows[0].upper[1].second = .75;
+    b.rows[0].upper[3].second = 0.; // Kib does not define Kii fill
+    b.rows[2].rhs = -1.;
+    std::reverse(b.rows[0].upper.begin(), b.rows[0].upper.end());
+    compare(true);
+    b.rows[4].upper[0].second = 0.;
+    bool rejected = false;
+    try {
+        NativeLocalSchur bad(9, b, 32, false, &cache);
+    } catch (const std::runtime_error &e) {
+        rejected = std::string(e.what()).find("non-SPD") != std::string::npos;
+    }
+    check(rejected, "symbolic hit skipped numerical pivot check");
+    b.rows[4].upper[0].second = 1.;
+    compare(true);
+    b.rows[1].upper[1].first = 3; // same size and edge count, new graph
+    compare(false);
+    b.rows[1].upper[1].second = 0.;
+    compare(false);
+    compare(true);
+    b.nodes[4] = 6; // same graph in different full rows
+    compare(false);
+}
+
 void edgeCases()
 {
     auto block = tile(0, 2.);
@@ -138,6 +186,7 @@ int main()
         twoDomains(true);
         panels();
         sparseFill();
+        symbolicReuse();
         edgeCases();
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

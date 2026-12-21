@@ -10,10 +10,34 @@ DRIVES = [(5.25, 0, 0, 0), (5.25, 1.25, -.625, -.625), (5.25, 5, -2.5, -2.5),
           (5.25, -1.25, .5, .25), (8, 1.25, -.625, -.625)]
 
 
-def read_series(root, backend, plan, tooth=False):
+def valid_step(d, iteration, residual="trace"):
+    return (d["iteration"] == iteration and d["correction"] in (0, 1)
+            and 0 < d["relaxation"] <= 1
+            and 0 <= d[residual] <= 1e-5 and 0 <= d["full"] <= 1e-5
+            and 0 <= d["interior"] <= 1e-8 and 0 <= d["equation_error"] <= 1e-7
+            and 0 <= d["update_error"] <= 1e-7)
+
+
+def check_tooth(base, d, i, updates):
+    if (d["current"] != (5, -5)[i] or d["steel"] != 33501
+            or d["evaluations"] != d["steel"] * updates
+            or any(not 0 <= d[k] <= 1e-8 for k in ("matrix_error", "load_error", "mu_error"))
+            or any(d[f"count{k}"] != 375 for k in range(3))):
+        raise ValueError(f"{base} invalid tangent coverage at point {i}")
+    if i == 0:
+        contrast = d["B1"] < 1 and d["mu_inc1"] > 1000
+    else:
+        contrast = (d["B1"] > 1.9 and d["mu_inc1"] < 10
+                    and all(d[f"B{k}"] < 1 and d[f"mu_inc{k}"] > 500
+                            and d["K00_1"] > 10 * d[f"K00_{k}"] for k in (0, 2)))
+    if not contrast:
+        raise ValueError(f"{base} missing tooth contrast at point {i}")
+
+
+def read_series(root, backend, plan, tooth=False, *, combined=None):
     workload = "tooth" if tooth else "series"
     drives = [(5.25, 0, 0, 0)] * 2 if tooth else DRIVES
-    base = root / f"{backend}-{plan}-{workload}"
+    base = combined or root / f"{backend}-{plan}-{workload}"
     survey = {}
     seconds, peak = base.with_suffix(".time").read_text().split()
     if not (0 < float(seconds) <= 4200 and 0 < int(peak) < 5 * 1024**2):
@@ -27,36 +51,24 @@ def read_series(root, backend, plan, tooth=False):
             continue
         tag, *fields = line.split()
         row = dict(field.split("=", 1) for field in fields)
+        if combined and row["plan"] != plan:
+            continue  # M3 checks two complete partitions in one process
         d = {k: float(v) for k, v in row.items() if k != "plan"}
         i = len(rows)
         if (row["plan"] != plan or i >= len(drives)
                 or not all(map(math.isfinite, d.values()))):
             raise ValueError(f"{base} invalid record at point {i}")
         if tag == "tooth_check":
-            if (not tooth or survey or d["current"] != (5, -5)[i] or d["steel"] != 33501
-                    or d["evaluations"] != d["steel"] * len(current)
-                    or any(not 0 <= d[k] <= 1e-8 for k in ("matrix_error", "load_error", "mu_error"))
-                    or any(d[f"count{k}"] != 375 for k in range(3))):
-                raise ValueError(f"{base} invalid tangent coverage at point {i}")
-            if i == 0:
-                contrast = d["B1"] < 1 and d["mu_inc1"] > 1000
-            else:
-                contrast = (d["B1"] > 1.9 and d["mu_inc1"] < 10
-                            and all(d[f"B{k}"] < 1 and d[f"mu_inc{k}"] > 500
-                                    and d["K00_1"] > 10 * d[f"K00_{k}"] for k in (0, 2)))
-            if not contrast:
-                raise ValueError(f"{base} missing tooth contrast at point {i}")
+            if not tooth or survey:
+                raise ValueError(f"{base} unexpected survey at point {i}")
+            check_tooth(base, d, i, len(current))
             del row["plan"]
             survey = row
             continue
         if d["point"] != i or (survey and tag != "newton_check"):
             raise ValueError(f"{base} out of order at point {i}")
         if tag == "newton_step":
-            if (d["iteration"] != len(current) or d["builds"] != domains
-                    or d["correction"] not in (0, 1) or not 0 < d["relaxation"] <= 1
-                    or not 0 <= d["trace"] <= 1e-5 or not 0 <= d["full"] <= 1e-5
-                    or not 0 <= d["interior"] <= 1e-8 or not 0 <= d["equation_error"] <= 1e-7
-                    or not 0 <= d["update_error"] <= 1e-7):
+            if d["builds"] != domains or not valid_step(d, len(current)):
                 raise ValueError(f"{base} invalid step at point {i}")
             current.append(d)
             steps.append(dict(backend=backend, **row))
