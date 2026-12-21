@@ -143,6 +143,7 @@ public:
         m_solveRetained = solveRetained;
         m_symbolicCache.reset();
         m_condenseNewton = false;
+        m_twoWorkers = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
@@ -221,6 +222,14 @@ public:
         m_laggedTrialLimit = limit;
     }
 
+    /** O2 experiment. Install after the exact Newton plan. A new plan
+     * restores serial execution, including switching to hybrid or lagged. */
+    void setNativeNewtonTwoWorkers(bool enabled) {
+        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+            throw std::invalid_argument("paired local work requires exact Newton");
+        m_twoWorkers = enabled;
+    }
+
     /** Diagnostic budget for a seeded Newton attempt. Lowering it can
      * exercise the cold retry without changing either residual tolerance.
      * Installing a new plan restores the usual warm limit. */
@@ -291,6 +300,7 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
+    bool m_twoWorkers = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;

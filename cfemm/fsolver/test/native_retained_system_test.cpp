@@ -157,6 +157,7 @@ void poorLaggedFactors()
 // After imposing d the exact root is (1,1,-1,1.25).
 void analyticalNewton()
 {
+    NativeSymbolicCache cache;
     const auto global = mesh::ElementPartition::Global;
     std::unique_ptr<NativeLaggedNewton> lagged;
     std::vector<double> u{.5, -.25, .25, 0.};
@@ -205,6 +206,18 @@ void analyticalNewton()
             check(result.recovered && result.reuse.factorBuilds == 2 &&
                   !result.reuse.factorHits && result.residual < 1.e-11);
             std::vector<double> recovered(x.begin(), x.end());
+            auto paired = create_backend<double>(default_backend_kind());
+            const auto parallel = NativeRetainedSystem::solveNewtonStep(
+                *field, *paired, {7, global, 9, global}, 1.e-13, &cache, nullptr, nullptr, true);
+            check(parallel.recovered && parallel.reuse.workers.pairs == 1 &&
+                  parallel.reuse.symbolicHits == (step || correction ? 2u : 0u) &&
+                  parallel.reuse.factorBuilds == 2 && parallel.values == result.values &&
+                  std::equal(recovered.begin(), recovered.end(), x.begin()));
+            for (int i = 0; i < 2; ++i) {
+                check(trace->rhs()[i] == paired->rhs()[i]);
+                for (int j = i; j < 2; ++j)
+                    check(trace->get(i, j) == paired->get(i, j));
+            }
             check(field->solve({}).converged);
             for (int j = 0; j < 4; ++j) {
                 close(recovered[j], x[j]);
@@ -230,6 +243,44 @@ void analyticalNewton()
     field->put(-1., 0, 1);
     reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, 2, global}, 1.e-12); });
     reject([&] { NativeRetainedSystem::solveNewtonStep(*field, *trace, {1, global}, 1.e-12); });
+}
+
+// O2. Odd owner count, non-contiguous labels and either lane failing.
+// A failed build must leave the caller's pattern cache untouched.
+void pairedNewton()
+{
+    const auto global = mesh::ElementPartition::Global;
+    const std::vector<std::size_t> owners{7, 12, 19, global};
+    NativeSymbolicCache cache;
+    const auto run = [&](int bad) {
+        auto field = create_backend<double>(default_backend_kind());
+        auto trace = create_backend<double>(default_backend_kind());
+        check(field && trace && field->create(4, 0));
+        for (int i = 0; i < 3; ++i) {
+            field->put(i == bad ? -2. : 2., i, i);
+            field->put(-1., i, 3);
+            field->rhs()[i] = 1.;
+        }
+        field->put(4., 3, 3);
+        field->rhs()[3] = 1.;
+        auto r = NativeRetainedSystem::solveNewtonStep(
+            *field, *trace, owners, 1.e-13, &cache, nullptr, nullptr, true);
+        check(r.reuse.workers.pairs == 1 && r.reuse.factorBuilds == 3);
+        for (int i = 0; i < 4; ++i)
+            close(field->solution()[i], 1.);
+        return r.reuse.symbolicHits;
+    };
+    for (int bad : {0, 1, 2}) {
+        try {
+            run(bad);
+            check(false);
+        } catch (const std::runtime_error &e) {
+            check(std::string(e.what()).find("domain " + std::to_string(owners[bad]) + ":") !=
+                  std::string::npos);
+        }
+    }
+    check(run(-1) == 0);
+    check(run(-1) == 3);
 }
 
 // M4. F = (2x-t-1, 4t-x-y-4, 3y+y^3-t+5). Only y changes
@@ -423,6 +474,7 @@ int main()
     try {
         reuseOperators();
         analyticalNewton();
+        pairedNewton();
         poorLaggedFactors();
         analyticalHybrid();
         implicitActions();

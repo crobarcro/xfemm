@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <numeric>
 #include <set>
@@ -168,19 +169,26 @@ void NativeRetainedSystem::commitReuse()
 void NativeRetainedSystem::addBlock(std::size_t domain, const NativeLocalBlock &block,
                                     const std::vector<int> &trace, std::vector<int> privateRows)
 {
+    insertBlock(domain, block, trace, std::move(privateRows), nullptr);
+}
+
+void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBlock &block,
+                                       const std::vector<int> &trace, std::vector<int> privateRows,
+                                       std::shared_ptr<NativeLocalSchur> fresh)
+{
     const auto start = RetainedClock::now();
     if (block.interior > block.rows.size() || trace.size() != block.rows.size() - block.interior)
         throw std::invalid_argument("incomplete Schur trace");
     if (recovering() && privateRows.size() != block.interior)
         throw std::invalid_argument("incomplete private row map");
     std::shared_ptr<const NativeLocalSchur> schur;
-    std::shared_ptr<NativeLocalSchur> fresh;
     std::vector<double> projected;
     const bool implicit = policy == NativeRecovery::Implicit;
     if (previous && block.interior) {
         schur = next.acquire(domain, block, *previous, reuse, projected, implicit);
     } else {
-        fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit, symbolicCache);
+        if (!fresh)
+            fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit, symbolicCache);
         schur = fresh;
         if (block.interior) {
             ++reuse.factorBuilds;
@@ -293,9 +301,9 @@ void NativeRetainedSystem::reserveSignedEdges()
 // that acquired a new neighbour during signed averaging.
 NativeRetainedSystem NativeRetainedSystem::extractNewton(
     LinearSystemBackend<double> &field, const std::vector<std::size_t> &owners,
-    NativeSymbolicCache *symbolic, NativeBlockCache *linear)
+    NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers)
 {
-    if (symbolic && linear)
+    if ((symbolic || twoWorkers) && linear)
         throw std::invalid_argument("conflicting Newton reuse policies");
     if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
         throw std::invalid_argument("incomplete Newton row ownership");
@@ -348,8 +356,7 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
     });
     if (crossesDomains)
         throw std::invalid_argument("Newton edge joins two private domains");
-    for (auto &item : domains) {
-        auto &d = item.second;
+    const auto prepare = [](Domain &d) {
         auto &b = d.block;
         std::sort(d.boundary.begin(), d.boundary.end());
         d.boundary.erase(std::unique(d.boundary.begin(), d.boundary.end()), d.boundary.end());
@@ -360,8 +367,54 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
         for (const auto &entry : d.coupling)
             b.rows[std::get<0>(entry)].upper.emplace_back(
                 b.index(std::get<1>(entry), true), std::get<2>(entry));
-        system.addBlock(item.first, b, d.boundary, std::move(d.rows));
+    };
+
+    // Each lane owns its map of immutable pattern handles. Only the caller
+    // touches the trace, statistics and recovery list, in original owner
+    // order. At most two dense local corrections are live at once.
+    NativeSymbolicCache helper;
+    if (twoWorkers && symbolic)
+        helper = *symbolic;
+    using Owner = decltype(domains)::iterator;
+    const auto build = [](Owner entry, NativeSymbolicCache *cache, double &seconds) {
+        const auto start = RetainedClock::now();
+        auto result = std::make_shared<NativeLocalSchur>(entry->first, entry->second.block,
+                                                         32, false, cache);
+        seconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
+        return result;
+    };
+    const auto insert = [&](Owner entry, std::shared_ptr<NativeLocalSchur> ready) {
+        auto &d = entry->second;
+        system.insertBlock(entry->first, d.block, d.boundary, std::move(d.rows), std::move(ready));
         d = {};
+    };
+    for (auto it = domains.begin(); it != domains.end();) {
+        auto first = it++;
+        prepare(first->second);
+        if (!twoWorkers || it == domains.end()) {
+            insert(first, nullptr);
+            continue;
+        }
+        auto second = it++;
+        prepare(second->second);
+        const auto start = RetainedClock::now();
+        double callerTime = 0., helperTime = 0.;
+        // launch::async prohibits deferred execution. If the caller throws,
+        // the future joins before the input blocks or timers go out of scope.
+        auto pending = std::async(std::launch::async, build, second,
+                                  symbolic ? &helper : nullptr, std::ref(helperTime));
+        auto left = build(first, symbolic, callerTime);
+        auto right = pending.get();
+        if (symbolic)
+            symbolic->domains[second->first] = helper.domains.at(second->first);
+        system.schurSeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
+        auto &workers = system.reuse.workers;
+        ++workers.pairs;
+        workers.callerSeconds += callerTime;
+        workers.helperSeconds += helperTime;
+        workers.imbalanceSeconds += std::abs(callerTime - helperTime);
+        insert(first, std::move(left));
+        insert(second, std::move(right));
     }
     return system;
 }
@@ -369,13 +422,20 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
 NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
     const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
-    NativeBlockCache *linear, const std::vector<double> *fullSeed)
+    NativeBlockCache *linear, const std::vector<double> *fullSeed, bool twoWorkers)
 {
-    auto system = extractNewton(field, owners, symbolic, linear);
+    // Do not publish half a pair if either factorisation or recovery fails.
+    NativeSymbolicCache staged;
+    if (twoWorkers && symbolic)
+        staged = *symbolic;
+    auto system = extractNewton(field, owners, twoWorkers && symbolic ? &staged : symbolic,
+                                linear, twoWorkers);
     auto result = system.solve(trace, precision, &field, fullSeed);
     // Only the next step of this attempt can see the operators. A failed
     // full residual check aborts the attempt and discards the cache.
     system.commitReuse();
+    if (twoWorkers && symbolic)
+        *symbolic = std::move(staged);
     return result;
 }
 
