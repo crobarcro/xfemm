@@ -34,6 +34,11 @@ def test_motion_sequence(tmp_path):
         with pytest.raises(RuntimeError, match="enable native"):
             s.setNativeSolver("newton")
         drive(s)
+        # Compare on the very same triangles even if refinement differs
+        # between toolchains. Switching methods must clear the ordinary seed.
+        assert s.solve()["nativeSolver"] == "ordinary"
+        ordinary = loads(s)
+        reference = s.result()["A"]
         s.setNativeSolver("newton", "panels", "air")
         first = s.solve()
         assert first["nativeSolver"] == "newton" and first["nativePartition"] == "panels"
@@ -47,7 +52,17 @@ def test_motion_sequence(tmp_path):
         initial = s.result()
         np.testing.assert_allclose(initial["current"], [60, 36, 31], atol=1e-10)
         expected = loads(s)
-        np.testing.assert_allclose(expected, [.92310161, 2.74257021, -7.17401174], atol=1e-5)
+        print("motion nodes", first["nodeCount"], "ordinary", ordinary, "recovered", expected)
+        np.testing.assert_allclose(initial["A"], reference, atol=1e-7)
+        np.testing.assert_allclose(expected, ordinary, atol=1e-6)
+        # Archived ordinary solves on the N5 and Ubuntu 26.04 meshes.
+        # Keep the original absolute limit on each known discretisation.
+        anchors = {
+            17216: [.92310161, 2.74257021, -7.17401174],
+            17188: [.92256466, 2.74268089, -7.17389847],
+        }
+        assert first["nodeCount"] in anchors, "check ordinary loads on new motion discretisation"
+        np.testing.assert_allclose(expected, anchors[first["nodeCount"]], atol=1e-5)
         for options in [("explicit",), ("hybrid", "panels", "air"), ("newton", "tiles", "air"),
                         ("lagged", "global", "air"), ("newton", "global", "steel"),
                         ("newton", "global"), ("newton", "guess"), ("missing",)]:
