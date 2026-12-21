@@ -119,6 +119,8 @@ struct NativeStaticSolveReport {
     std::size_t volumeBatches = 0;
     double volumeAssemblySeconds = 0.;
     double airGapAssemblySeconds = 0., prescribedSeconds = 0., periodicSeconds = 0.;
+    double segmentEliminationSeconds = 0.; // Included in prescribedSeconds.
+    std::size_t segmentValues = 0;
     double residualSeconds = 0.;
     std::size_t prescribedValues = 0, periodicPairs = 0;
     // Maximum |B| passed to the isotropic planar B-H law, including trial iterates.

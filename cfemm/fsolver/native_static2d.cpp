@@ -721,6 +721,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     bool smallUpdate = false;
     bool lastStepWasCorrection = false;
     std::vector<double> correctionRhs;
+    std::vector<std::pair<int, double>> segmentValues;
 
     using Timer = std::chrono::steady_clock;
     const auto nonlinearStart = Timer::now();
@@ -1296,10 +1297,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         report.volumeAssemblySeconds += std::chrono::duration<double>(prescribedStart - volumeStart).count();
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
 
-        const auto prescribe = [&](int row, double value) {
+        const auto recordPrescription = [&](int row, double value) {
             if (snapshot) snapshot->prescribed.emplace_back(row, value);
             ++report.prescribedValues;
-            L.set_value(row, value);
             if (retained)
                 retained->prescribe(row, value);
         };
@@ -1315,11 +1315,16 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             L.rhs()[mapped(i)] += current;
             if (retained)
                 retained->addLoad(mapped(i), current);
-            if (nodeproplist[marker].J.re == 0 && nodeproplist[marker].J.im == 0)
-                prescribe(mapped(i), nodeproplist[marker].A.re / c);
+            if (nodeproplist[marker].J.re == 0 && nodeproplist[marker].J.im == 0) {
+                const double value = nodeproplist[marker].A.re / c;
+                L.set_value(mapped(i), value);
+                recordPrescription(mapped(i), value);
+            }
         }
 
-        // Fixed boundary conditions along segments.
+        // Only segment values are consecutive. Keep the point operations
+        // above interleaved with point currents in their original order.
+        segmentValues.clear();
         for (std::size_t e = 0; e < elementCount; ++e) {
             const std::array<int, 3> &nodes = elementNodes[e];
             for (int j = 0; j < 3; ++j) {
@@ -1346,12 +1351,17 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                                 theta * lineproplist[side].A2;
                     }
                     value *= std::cos(lineproplist[side].phi * DEG);
-                    prescribe(node, value / c);
+                    segmentValues.emplace_back(node, value / c);
+                    recordPrescription(node, value / c);
                 }
             }
         }
 
+        report.segmentValues += segmentValues.size();
+        const auto eliminationStart = Timer::now();
+        L.set_values(segmentValues);
         const auto periodicStart = Timer::now();
+        report.segmentEliminationSeconds += std::chrono::duration<double>(periodicStart - eliminationStart).count();
         report.prescribedSeconds += std::chrono::duration<double>(periodicStart - prescribedStart).count();
         report.periodicPairs += view.periodicConstraints().size();
         // Ordinary periodic and antiperiodic constraints.

@@ -1946,6 +1946,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                       << " clearance_m=" << d.quality.minimumClearanceMetres.value()
                       << " volume_s=" << r.volumeAssemblySeconds
                       << " age_s=" << r.airGapAssemblySeconds << " prescribed_s=" << r.prescribedSeconds
+                      << " segment_s=" << r.segmentEliminationSeconds << " segment_values=" << r.segmentValues
+                      << " bandwidth=" << backend->nativeBandwidth()
                       << " prescribed=" << r.prescribedValues << " periodic_s=" << r.periodicSeconds
                       << " periodic_pairs=" << r.periodicPairs << " residual_s=" << r.residualSeconds
                       << " mat_assemblies=" << matrix.count << " mat_begin_s=" << matrix.beginSeconds
