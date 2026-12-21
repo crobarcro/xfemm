@@ -241,6 +241,12 @@ void slidingCollar(bool native)
     // below 360 even when both traces weld into closed rings.
     m.airGapCouplings.at(0).totalArcLengthDegrees = std::nextafter(360.,0.);
     session.setInstancedMesh(m);
+    if (native) {
+        session.prepareMesh();
+        auto plan = ElementPartition::byInstance(*session.logicalView(), {0,0,0,0,0,0,1,1,1,1});
+        backend->setNativeAssemblyPartition(std::make_shared<ElementPartition>(std::move(plan)));
+        backend->setNativePartitionTracing(true);
+    }
     const auto initial = session.solve();
     const auto keys = session.prepared().identities;
     Displacement2D f;
@@ -261,6 +267,14 @@ void slidingCollar(bool native)
     rejects<std::runtime_error>([&] { session.setDisplacements(shifts); });
     rejects<std::runtime_error>([&] { session.setDisplacements({{0, f}}); });
     assert(session.acceptSolution(moved));
+    if (native) {
+        session.setAirGapAngle(session.model().airGap("sliding-gap"), 7.5, 0.);
+        session.solve();
+        const auto &changes = backend->nativePartitionChanges();
+        assert(!changes.cold && changes.interfaceChanged && !changes.movedNodes);
+        for (const auto &d : changes.domains)
+            assert(!d.second.schurInvalid() && !d.second.loadInvalid());
+    }
 }
 
 void testGroup(bool native)

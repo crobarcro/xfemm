@@ -29,6 +29,7 @@
 #include "femmcomplex.h"
 #include "fsolver.h"
 #include "NativeDofPartition.h"
+#include "NativePartitionChanges.h"
 #include "NativeLocalBlock.h"
 #include "linsolve/LinearSystemBackend.h"
 #include "lua.h"
@@ -87,12 +88,12 @@ public:
     LocalAssembly(const femm::mesh::LogicalMeshView &view, const Plan &plan,
                   const std::vector<femm::CMPointProp> &points,
                   const std::vector<femm::CMBoundaryProp> &lines,
-                  femm::NativeStaticSolveReport &report)
-        : view(view), plan(plan), dofs(view, plan, points, lines), report(report)
+                  femm::NativeStaticSolveReport &report, bool traceGlobal)
+        : view(view), plan(plan), dofs(view, plan, points, lines), report(report), traceGlobal(traceGlobal)
     {
         report.retainedDofs = dofs.retainedCount();
         for (const auto &range : plan.ranges()) {
-            if (range.owner == Plan::Global)
+            if (range.owner == Plan::Global && !traceGlobal)
                 continue;
             auto &nodes = blocks[range.owner].nodes;
             for (auto e = range.first; e < range.end; ++e) {
@@ -100,7 +101,7 @@ public:
                 nodes.insert(nodes.end(), corners.begin(), corners.end());
             }
         }
-        report.domains = blocks.size();
+        report.domains = blocks.size() - blocks.count(Plan::Global);
         std::size_t privateRows = 0;
         for (auto &item : blocks) {
             auto &block = item.second;
@@ -111,7 +112,7 @@ public:
                 const auto owner = dofs.owner(n);
                 if (owner != Plan::Global && owner != item.first)
                     throw std::logic_error("cross-domain interior edge");
-                return owner == item.first;
+                return owner != Plan::Global && owner == item.first;
             });
             block.interior = split - nodes.begin();
             privateRows += block.interior;
@@ -127,7 +128,10 @@ public:
         const auto owner = plan.owner(e);
         if (owner == Plan::Global) {
             ++report.globalElements;
-            return false;
+            if (!traceGlobal)
+                return false;
+        } else {
+            ++report.localElements;
         }
         auto &block = blocks.at(owner);
         auto nodes = view.elementNodes(e);
@@ -141,8 +145,7 @@ public:
                 block.rows[pair.first].add(pair.second, local.upper[index++]);
             }
         }
-        ++report.localElements;
-        return true;
+        return owner != Plan::Global;
     }
 
     template<typename Mapping>
@@ -163,6 +166,9 @@ public:
         if (report.localElements + report.globalElements != view.elementCount())
             throw std::logic_error("incomplete local assembly");
         for (const auto &item : blocks) {
+            // Global elements already went directly to the ordinary and
+            // retained systems. Their optional mirror is diagnostic only.
+            if (item.first == Plan::Global) continue;
             const auto &block = item.second;
             if (observe)
                 observe(item.first, block);
@@ -194,11 +200,17 @@ public:
         }
     }
 
+    void release(femm::detail::NativePartitionSnapshot &snapshot)
+    {
+        snapshot.blocks = std::move(blocks);
+    }
+
 private:
     const femm::mesh::LogicalMeshView &view;
     const Plan &plan;
     femm::NativeDofPartition dofs;
     femm::NativeStaticSolveReport &report;
+    bool traceGlobal;
     std::map<std::size_t, Block> blocks;
 };
 
@@ -368,9 +380,13 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const femm::NativeBlockObserver &observe,
                             femm::LinearSystemBackend<double> *retainedBackend,
                             femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache,
-                            bool qualifyLinear, const femm::NativeNewtonCondensation *newton)
+                            bool qualifyLinear, const femm::NativeNewtonCondensation *newton,
+                            femm::detail::NativePartitionSnapshot *snapshot)
 {
+    if (snapshot && (!partition || newton))
+        throw std::invalid_argument("partition trace requires a linear partition");
     if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
+                   (newton->twoWorkers && (newton->hybrid || newton->lagged)) ||
                    (newton->lagged && (newton->symbolic || newton->hybrid)) ||
                    blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
                    newton->warmAssemblyLimit < 1 ||
@@ -722,7 +738,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         std::unique_ptr<LocalAssembly> blocks;
         std::unique_ptr<femm::NativeRetainedSystem> retained;
         if (partition && !newton) {
-            blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist, report);
+            blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist,
+                                                     report, snapshot != nullptr);
             if (retainedBackend)
                 retained = std::make_unique<femm::NativeRetainedSystem>(
                     nodeCount, blocks->retainedRows(mapped), recovery, blockCache);
@@ -1136,6 +1153,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                         B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
+                    report.peakIsotropicB = std::max(report.peakIsotropicB, B);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
                     state.mu1 = mu;
@@ -1265,6 +1283,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     scatterElement(L, elementNodes[e], local, retained.get());
             });
             blocks->scatter(L, mapped, observe, retained.get());
+            if (snapshot) blocks->release(*snapshot);
             blocks.reset();
         } else {
             distribute([&](std::size_t e, const ElementContribution &local) {
@@ -1276,6 +1295,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
 
         const auto prescribe = [&](int row, double value) {
+            if (snapshot) snapshot->prescribed.emplace_back(row, value);
             L.set_value(row, value);
             if (retained)
                 retained->prescribe(row, value);
@@ -1288,6 +1308,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (marker < 0 || marker >= NumPointProps)
                 continue;
             const double current = 0.01 * nodeproplist[marker].J.re;
+            if (snapshot && current != 0.) snapshot->pointLoads.emplace_back(mapped(i), current);
             L.rhs()[mapped(i)] += current;
             if (retained)
                 retained->addLoad(mapped(i), current);
@@ -1467,7 +1488,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     step.traceSeedUsed = guess != nullptr;
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
                         L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                        newton->hybrid ? &hybridBlocks : nullptr, guess);
+                        newton->hybrid ? &hybridBlocks : nullptr, guess, newton->twoWorkers);
                 }
             } catch (const std::runtime_error &) {
                 if (!seeded)
@@ -1481,6 +1502,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             step.symbolicHits = recovered.reuse.symbolicHits;
             step.symbolicBytes = recovered.reuse.symbolicBytes;
             step.factorSeconds = recovered.reuse.factorSeconds;
+            step.workers = recovered.reuse.workers;
             step.factorHits = recovered.reuse.factorHits;
             step.schurBuilds = recovered.reuse.schurBuilds;
             step.schurHits = recovered.reuse.schurHits;

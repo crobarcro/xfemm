@@ -5,13 +5,15 @@ add_library(fsolver STATIC
     harmonic2d.cpp
     harmonicaxi.cpp
     NativeLocalSchur.cpp
+    NativePartitionChanges.cpp
     NativeRetainedSystem.cpp
     native_static2d.cpp
     static2d.cpp
     staticaxi.cpp
     )
 target_include_directories(fsolver PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}> $<INSTALL_INTERFACE:include>)
-target_link_libraries(fsolver PUBLIC femm fmesher)
+find_package(Threads REQUIRED)
+target_link_libraries(fsolver PUBLIC femm fmesher Threads::Threads)
 
 add_executable(fsolver-bin
     main.cpp

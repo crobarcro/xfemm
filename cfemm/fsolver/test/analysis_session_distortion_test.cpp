@@ -204,6 +204,126 @@ InstancedMesh ring()
     return m;
 }
 
+// Split every quadrant into a winding, an air collar and a yoke. This
+// exercises non-contiguous ranges and two shared circular boundaries.
+void partitionShift()
+{
+    const auto model = [] {
+        auto p = problem();
+        p->Precision = 1.e-12;
+        p->LengthUnits = LengthMeters;
+        p->Depth = .1;
+        for (const std::string name : {"air","yoke"}) {
+            auto mat = std::make_unique<CMMaterialProp>();
+            mat->BlockName = name;
+            mat->mu_x = mat->mu_y = name == "air" ? 1. : 10.;
+            p->blockproplist.push_back(std::move(mat));
+            auto label = std::make_unique<CMBlockLabel>();
+            label->BlockType = p->labellist.size();
+            label->BlockTypeName = name;
+            label->InCircuit = -1;
+            p->labellist.push_back(std::move(label));
+        }
+        return p;
+    };
+    auto m = ring();
+    auto &mesh = m.templates[0].localMesh;
+    // The geometry-only fixture lists just its two seams. Complete
+    // the graph for the materialised solver's bandwidth calculation.
+    for (MeshIndex i = 0; i < 20; ++i) {
+        mesh.edges.push_back({i,i+5});
+        if (i%5 == 4) continue;
+        mesh.edges.push_back({i,i+6});
+        if (i >= 5) mesh.edges.push_back({i,i+1});
+    }
+    for (std::size_t i = 4; i < mesh.nodes.size(); i += 5)
+        mesh.nodes[i].boundaryMarker = 2;
+    for (std::size_t i = 0; i < mesh.elements.size(); ++i)
+        mesh.elements[i].regionAttribute = i%8 < 2 ? 1 : i%8 < 6 ? 2 : 3;
+    auto solver = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession s(ModelDefinition(model()),solver);
+    s.setNativeInstanced(true);
+    s.setInstancedMesh(m);
+    s.prepareMesh();
+    bool fail = false;
+    const auto install = [&](std::size_t air) {
+        std::vector<ElementPartition::Range> ranges;
+        for (MeshIndex i = 0; i < s.logicalView()->elementCount(); ++i) {
+            const auto region = s.logicalView()->elementRegionAttribute(i);
+            ranges.push_back({i,i+1,region == 1 ? 7u : region == 2 ? air : 19u});
+        }
+        auto plan = std::make_shared<ElementPartition>(*s.logicalView(),ranges);
+        solver->setNativeAssemblyPartition(plan,[&](std::size_t id, const NativeLocalBlock &) {
+            assert(id != ElementPartition::Global);
+            if (fail) throw std::runtime_error("discard trial");
+        });
+        solver->setNativePartitionTracing(true);
+    };
+    Displacement2D f;
+    f.collar = Displacement2D::Collar{2.+1.e-10,3.-1.e-10,.125,-.0625};
+    for (auto air : {std::size_t(11),ElementPartition::Global}) {
+        s.setDisplacements({});
+        install(air);
+        reject([&] { solver->nativePartitionChanges(); }, "no current");
+        s.solve();
+        assert(solver->nativePartitionChanges().cold);
+        s.setDisplacements(all(f));
+        reject([&] { solver->nativePartitionChanges(); }, "no current");
+        fail = true;
+        reject([&] { s.solve(); }, "discard trial");
+        fail = false;
+        // A new materialised session must reproduce the shifted field,
+        // full equations and circuit integrals after the failed attempt.
+        auto flat = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession control(ModelDefinition(model()),flat);
+        control.setInstancedMesh(m);
+        control.setDisplacements(all(f));
+        const auto comparison = xfemm_test::compareCircuitEnergySessions(control,*flat,s,*solver);
+        if (!comparison.passed) throw std::runtime_error(comparison.message);
+        const auto &changes = solver->nativePartitionChanges();
+        assert(!changes.cold && !changes.interfaceChanged && !changes.prescribedChanged &&
+               !changes.pointLoadsChanged && changes.movedNodes == 48 && changes.domains.size() == 3);
+        const auto &rotor = changes.domains.at(7), &gap = changes.domains.at(air);
+        const auto &yoke = changes.domains.at(19);
+        assert(rotor.movedNodes == 32 && rotor.touchedElements == 32);
+        assert(gap.movedNodes == 32 && gap.touchedElements == 64 && gap.bb &&
+               !gap.layout && !gap.interiorPattern && !gap.interiorLoad && !gap.traceLoad);
+        assert(gap.ii == (air != ElementPartition::Global) && gap.ib == gap.ii);
+        assert(!yoke.movedNodes && !yoke.touchedElements && !yoke.schurInvalid() && !yoke.loadInvalid());
+        assert(solver->nativeSolveReport().first.globalElements == (air == ElementPartition::Global ? 64u : 0u));
+        auto invalid = f;
+        invalid.collar->innerX = 1.1;
+        reject([&] { s.setDisplacements(all(invalid)); }, "clearance");
+        assert(solver->nativePartitionChanges().movedNodes == 48);
+        s.solve();
+        assert(!solver->nativePartitionChanges().movedNodes);
+        for (const auto &entry : solver->nativePartitionChanges().domains)
+            assert(!entry.second.schurInvalid() && !entry.second.loadInvalid());
+    }
+    s.setCircuitCurrent(s.model().circuit("phase"),-3.);
+    s.solve();
+    const auto &load = solver->nativePartitionChanges();
+    assert(!load.movedNodes);
+    for (const auto &entry : load.domains) {
+        assert(!entry.second.schurInvalid());
+        assert(entry.second.loadInvalid() == (entry.first == 7));
+    }
+    s.setMaterialProperty(s.model().material("yoke"),MaterialProperty::RelativePermeabilityX,20.);
+    s.setMaterialProperty(s.model().material("yoke"),MaterialProperty::RelativePermeabilityY,20.);
+    s.solve();
+    const auto &changed = solver->nativePartitionChanges();
+    // The entire yoke lies on retained rings. Kbb alone changes.
+    assert(!changed.movedNodes && changed.domains.at(19).bb);
+    for (const auto &entry : changed.domains) {
+        assert(!entry.second.factorInvalid() && !entry.second.loadInvalid());
+        assert(entry.second.schurInvalid() == (entry.first == 19));
+    }
+    assert(solver->nativeOrderingBuildCount() == 1);
+    solver->setNativeAssemblyPartition(nullptr);
+    reject([&] { solver->setNativePartitionTracing(true); }, "linear plan");
+    reject([&] { solver->nativePartitionChanges(); }, "no current");
+}
+
 void airLayer()
 {
     AnalysisSession session(ModelDefinition(problem()), std::make_shared<FSolverAnalysisBackend>());
@@ -480,6 +600,7 @@ int main()
     try {
         cartesian();
         shapeModes();
+        partitionShift();
         airLayer();
         invalidGeometry();
         physics();

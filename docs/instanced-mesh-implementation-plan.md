@@ -7,8 +7,9 @@ For the next work, start with the [extension roadmap](#extension-roadmap) and
 [task checklist](instanced-mesh-task-breakdown.md#next-work). Stationary
 distortion is implemented through [J7](benchmarks/static-offset.md).
 [Eccentric motion](benchmarks/eccentric-machine.md) uses ordinary planar
-solves with one fixed circular band. Combining motion and condensation
-remains work for Stage 10.
+solves with one fixed circular band. [Stage 10](#stage-10-combined-acceptance)
+qualifies selected combinations of motion and condensation. See the
+[N6 measured costs and limits](benchmarks/motion-cost.md).
 Solver defaults are unchanged.
 
 ## Purpose
@@ -640,8 +641,9 @@ uses lagged factors only to precondition full PCG. The tooth reversal
 required bounded reuse and fresh factors on restart.
 [M7](benchmarks/native-newton-qualification.md) includes those costs
 in isolated cold and warm measurements. Ordinary solves won both
-sector schedules. Keep the research paths opt-in and revisit the
-nonlinear comparison on the combined N4 workload.
+sector schedules. Keep the research paths opt-in. The
+[N4 ring](benchmarks/nonlinear-motion.md) motivated the isolated
+[N6 comparison](benchmarks/motion-cost.md) with both warm controls.
 
 Keep the current path from `InstancedMesh` through `LogicalMeshView` to
 `Static2DNative`. Extend the snapshot shared by the logical view and
@@ -712,6 +714,51 @@ FPProc. Gate numerical reuse on operator equivalence and measure a hybrid
 that leaves saturating steel and moving air uncondensed.
 
 ### Stage 10 combined acceptance
+
+[N1](benchmarks/partition-shift.md) traces motion and actual assembled
+block changes to each volume owner, including air that remains global.
+The J7 shift preserves the stator operators and changes the air bridge.
+Even the translated rotor differs under L7's exact key.
+[N2](benchmarks/motion-reuse.md) verifies actual per-owner factor and
+Schur reuse against forced rebuilding. Both full-ring partitions keep
+36 stators through the shift. An AGE-only turn keeps all 12 sliding
+machine operators, a collar edit keeps eight and a distributed rotor
+distortion keeps four. Continue to compare exact coefficients. Keep
+warm-start eligibility independent of operator reuse.
+
+[N3](benchmarks/linear-motion.md) qualifies both linear air partitions
+against materialised fields and ordinary native solves. It checks the
+two recovered fields independently against remeshed J7 full rings at
+(+0.10, 0) and (0, −0.20) mm. These are cold linear field starts.
+Keep explicit and implicit recovery opt-in.
+
+[N4](benchmarks/nonlinear-motion.md) checks saturated nonlinear
+motion with asymmetric loading, ovality and a rejected move. Compare
+every field to a fresh session, including the unchanged repeat. Both
+compact air partitions passed. The independent compact redraw checks
+force, torque, linkage and coenergy. The 12-pole nonlinear case uses
+one owner per tile and exceeds the steel table, so it checks numerical
+consistency only. Preserve these limits in the N5 support matrix.
+
+[N5](native-session-options.md) exposes an opt-in method and partition
+selector plus absolute eccentric positions through the C++ session,
+Python and the MATLAB/Octave MEX gateway. The named rotor air material
+selects sliding-collar ownership. No new file options or defaults are
+introduced. The compact MATLAB test passed on R2024b.
+
+[N6](benchmarks/motion-cost.md) separates compact PR checks from a
+bounded full-ring job. It compares exact packed tiles to ordinary
+packed PCG and PETSc GAMG at three distinct positions, then tests
+rejection and an unchanged warm repeat outside the cost comparison.
+The rotor-fixed displacement preserves drawn coordinates across
+positions. Retain the ordinary default.
+
+The [stator-fixed sweep](benchmarks/fixed-motion.md) changes drawn
+coordinates over one pole pitch. The ordering and symbolic patterns
+survive while each move clears the warm field. The lower-strength
+bonded magnets keep the annealed steel inside its published DC range.
+Treat this as a separate numerical workload for the O2 decision.
+Physical qualification of the original nonlinear ring remains open.
 
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare

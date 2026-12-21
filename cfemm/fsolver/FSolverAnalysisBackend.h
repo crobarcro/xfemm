@@ -2,6 +2,7 @@
 #define XFEMM_FSOLVERANALYSISBACKEND_H
 
 #include "AnalysisSession.h"
+#include "NativePartitionChanges.h"
 #include "fsolver.h"
 
 #include <cstddef>
@@ -26,6 +27,16 @@ public:
     FSolverAnalysisBackend();
     ~FSolverAnalysisBackend() override;
     void setGeometryPending(bool pending) override { m_geometryPending = pending; }
+    void configureNativeMethod(NativeMethod method,
+                               std::shared_ptr<const mesh::ElementPartition> plan) override;
+    /** Aggregate the successful attempt only. A negative residual is unmeasured. */
+    struct NativeStatistics {
+        bool coldRetry = false;
+        std::size_t assemblies = 0, iterations = 0, retainedDofs = 0;
+        std::size_t factorBuilds = 0, factorHits = 0, symbolicHits = 0, laggedBuilds = 0;
+        double residual = -1.;
+    };
+    NativeStatistics nativeStatistics() const;
     void invalidateResult() override;
     PreparationWork preparationWork() const override {
         return {m_orderings + m_nativeOrderingBuilds, m_topologyImports,
@@ -132,12 +143,32 @@ public:
         m_solveRetained = solveRetained;
         m_symbolicCache.reset();
         m_condenseNewton = false;
+        m_twoWorkers = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
         m_observeTangent = {};
+        setNativePartitionTracing(false);
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
+    }
+
+    /** After installing a linear plan, optionally retain one successful
+     * sparse assembly for exact comparison. Installing a plan or toggling
+     * tracing discards the previous comparison baseline. */
+    void setNativePartitionTracing(bool enabled) {
+        if (enabled && (!m_partition || m_condenseNewton))
+            throw std::invalid_argument("partition tracing requires a linear plan");
+        m_traceChanges = enabled;
+        m_previousPartition.reset();
+        m_changes = {};
+    }
+
+    /** Read only after a successful traced native session solve. */
+    const NativePartitionChanges &nativePartitionChanges() const {
+        if (!hasNativeSessionResult() || !m_previousPartition)
+            throw std::logic_error("no current native partition trace");
+        return m_changes;
     }
 
     /** Checked nonlinear diagnostic. Optionally compare each
@@ -191,6 +222,14 @@ public:
         m_laggedTrialLimit = limit;
     }
 
+    /** O2 experiment. Install after the exact Newton plan. A new plan
+     * restores serial execution, including switching to hybrid or lagged. */
+    void setNativeNewtonTwoWorkers(bool enabled) {
+        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+            throw std::invalid_argument("paired local work requires exact Newton");
+        m_twoWorkers = enabled;
+    }
+
     /** Diagnostic budget for a seeded Newton attempt. Lowering it can
      * exercise the cold retry without changing either residual tolerance.
      * Installing a new plan restores the usual warm limit. */
@@ -237,7 +276,8 @@ private:
                           const std::map<std::string, std::pair<double, double>> &,
                           const std::vector<std::size_t> &, int, BackendKind,
                           NativeStaticSolveReport &, bool checkNonlinearResidual = false,
-                          const std::vector<double> *seed = nullptr);
+                          const std::vector<double> *seed = nullptr,
+                          detail::NativePartitionSnapshot *snapshot = nullptr);
     NativeSolveReport m_nativeSolveReport;
     // The seed is in internal solver units and the cached native DOF ordering.
     std::vector<double> m_nativeSeed;
@@ -250,6 +290,9 @@ private:
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
     std::shared_ptr<const mesh::ElementPartition> m_partition;
+    bool m_traceChanges = false;
+    std::unique_ptr<detail::NativePartitionSnapshot> m_previousPartition;
+    NativePartitionChanges m_changes;
     NativeBlockObserver m_observeBlock;
     std::optional<NativeBlockCache> m_blockCache;
     std::optional<NativeSymbolicCache> m_symbolicCache;
@@ -257,6 +300,7 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
+    bool m_twoWorkers = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;

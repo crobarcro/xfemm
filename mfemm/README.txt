@@ -88,3 +88,12 @@ v1 model. Run tiled_ring_example for a complete 36-slot example. Encode
 the returned structure with jsonencode, save it as a .json file and pass
 the filename to xfemm.femmsession. The radial machine fixture generator
 shows how to add rotor/stator air-gap coupling and winding overrides.
+
+Native instanced sessions
+
+After updating the native source, rebuild with
+mfemm_setup('SessionOnly', true, 'ForceMexRecompile', true, 'Clean', true).
+See ../docs/native-session-options.md for the solver combinations,
+motion units, reference frames and diagnostics. Run
+examples/native_motion_example.m for a full annulus with ovality
+and an independent slot current.

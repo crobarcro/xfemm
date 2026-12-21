@@ -1,5 +1,9 @@
 # High-level magnetic analysis sessions
 
+See [native session options](../../docs/native-session-options.md) for
+the public C++ motion and partition API, the support matrix and the
+corresponding Python and MEX calls.
+
 `AnalysisSession` is the authority for a user-visible magnetic analysis. It
 separates three kinds of data which legacy solver structures combine:
 
