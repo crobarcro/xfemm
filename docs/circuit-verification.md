@@ -84,9 +84,13 @@ With extended tests enabled, `eccentric_machine_loads` checks drives,
 stress and coenergy derivatives on two independently generated meshes.
 `native_machine_eccentric_ring` checks a balanced 12-pole machine against
 the G5.8 drawing with the rotor moved and the gap filled before meshing.
-These are ordinary full-field solves. Qualification of
-[recovered subdomain fields](instanced-mesh-condensation.md) on this
-geometry remains for [N3–N6](instanced-mesh-task-breakdown.md#next-work).
+These are ordinary full-field solves. For recovered fields see the
+[N3 linear full-ring redraw](benchmarks/linear-motion.md) and
+[N4 nonlinear compact redraw](benchmarks/nonlinear-motion.md).
+[N6](benchmarks/motion-cost.md) compares all three circuits, both
+forces, signed torque and nodal fields against both warm controls
+on identical triangles. The nonlinear 12-pole steel extrapolates
+beyond its table, so its timings establish no extra physical range.
 
 | Check | Reference | Compare |
 | --- | --- | --- |

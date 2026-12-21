@@ -12,7 +12,15 @@ namespace femm {
 
 enum class NativeRecovery { None, KeepFactors, Refactor, Implicit };
 
+// O2 diagnostics. Per-lane times include private factor and Schur work,
+// not serial insertion. The caller runs the first lane.
+struct NativePairStatistics {
+    std::size_t pairs = 0;
+    double callerSeconds = 0., helperSeconds = 0., imbalanceSeconds = 0.;
+};
+
 struct NativeReuseStatistics {
+    NativePairStatistics workers;
     // Actual lookup source for each cached, nonempty interior. Owner IDs
     // explain hits but never participate in numerical equivalence.
     enum class Source { Built, SameOwner, OtherOwner, WithinSolve, NotRequested };
@@ -105,7 +113,7 @@ public:
         LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
         const std::vector<std::size_t> &owners, double precision,
         NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr,
-        const std::vector<double> *fullSeed = nullptr);
+        const std::vector<double> *fullSeed = nullptr, bool twoWorkers = false);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr);
@@ -113,7 +121,11 @@ public:
 private:
     friend class NativeLaggedNewton;
     static NativeRetainedSystem extractNewton(LinearSystemBackend<double> &field,
-        const std::vector<std::size_t> &owners, NativeSymbolicCache *symbolic, NativeBlockCache *linear);
+        const std::vector<std::size_t> &owners, NativeSymbolicCache *symbolic, NativeBlockCache *linear,
+        bool twoWorkers = false);
+    void insertBlock(std::size_t domain, const NativeLocalBlock &block,
+                     const std::vector<int> &trace, std::vector<int> privateRows,
+                     std::shared_ptr<NativeLocalSchur> fresh);
     std::vector<int> coalesceUpper();
     struct RecoveryBlock {
         struct Coupling {

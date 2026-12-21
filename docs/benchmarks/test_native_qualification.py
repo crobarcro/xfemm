@@ -1,11 +1,16 @@
 """Run with python3 -B docs/benchmarks/test_native_qualification.py."""
+import json
 import unittest
 
 import numpy as np
 
+from fixed_motion import ANGLES, LIMIT, check_coordinates, check_pairs, check_settings, recipe, validate_curve
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
+from matched import COUNTS, COLD_ORDERS, check_size, cold_cases, series_cases
+from matched_report import compare_mesh, check_work as check_matched_work
+from motion_cost import COARSE, check_point, summarize, check_anchor
 
 
 class QualificationTests(unittest.TestCase):
@@ -35,6 +40,158 @@ class QualificationTests(unittest.TestCase):
             wrong[i, 0] += .001
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
+
+    def test_matched_mesh(self):
+        ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1., air=5, steel_elements=3, coils=4, magnets=1)
+        for j in range(3):
+            ref.update({f"name{j}": str(j + 1), f"current{j}": j + 1,
+                        f"flux{j}": 1., f"voltage{j}": 2.})
+        field = np.array([[0., 1.], [0., 0.], [1., 2.]])
+        trial = field[:, ::-1].copy()
+        trial[0, 0] += 1e-14
+        compare_mesh(([dict(ref)], trial), ([ref], field))
+        for axis in (0, 2):
+            bad = trial.copy()
+            bad[axis, 1] += 1e-4
+            with self.assertRaises(ValueError):
+                compare_mesh(([dict(ref)], bad), ([ref], field))
+        with self.assertRaises(ValueError):
+            compare_mesh(([dict(ref, air=4)], trial), ([ref], field))
+
+    def test_matched_hybrid_lifetime(self):
+        work = dict(domains=14, assemblies=6, corrections=1, builds=14, hits=56,
+                    symbolic_hits=0, inner_residual=1e-12, private_residual=1e-12, full_residual=1e-12)
+        for i in (0, 1):
+            check_matched_work(work, "nonlinear", 6, "hybrid", "warm", i)
+        with self.assertRaises(ValueError):
+            check_matched_work(dict(work, builds=0, hits=70), "nonlinear", 6, "hybrid", "warm", 1)
+
+    def test_order_balance(self):
+        for div in (1, 6):
+            orders = ["".join(m[0].upper() for m, v, load, _ in cold_cases(div, run)
+                              if v == "legacy" and load == "loaded")
+                      for run in range(1, len(COLD_ORDERS) + 1)]
+            self.assertEqual(tuple(orders), COLD_ORDERS)
+            self.assertEqual(len(set(orders)), 6)
+            self.assertTrue(all(sorted(order) == list("CMN") for order in orders))
+
+    def test_pairs(self):
+        for (density, div), (drawing, tiled) in COUNTS.items():
+            self.assertLess(abs(tiled[0] / drawing[0] - 1), .0005)
+            self.assertLess(abs(tiled[1] / drawing[1] - 1), .006)
+            row = dict(nodes=tiled[0], triangles=tiled[1])
+            check_size(row, density, div, "native")
+            with self.assertRaises(ValueError):
+                check_size(row, density, div, "conventional")
+            for steel in ("linear", "nonlinear"):
+                seen = set()
+                for name, parent, *_ in series_cases(steel, div):
+                    if name != "untiled":
+                        self.assertIn(parent, seen)
+                    self.assertNotIn(name, seen)
+                    seen.add(name)
+
+    def test_motion_flux_limit(self):
+        ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1.)
+        for j in range(3):
+            ref.update({f"name{j}": str(j + 1), f"current{j}": j + 1,
+                        f"flux{j}": 0., f"voltage{j}": 2.})
+        field = np.array([[0., 1.], [0., 0.], [1., 2.]])
+        trial = ([dict(ref, flux2=5e-9)], field)
+        compare(trial, ([ref], field))
+        with self.assertRaises(ValueError):
+            compare(trial, ([ref], field), flux_limits=(1e-9, 1e-5))
+
+    def test_motion_check(self):
+        row = dict(variant="exact", petsc=0, point=1, repeat=0, angle_deg=5.5,
+                   A=5., B=-2.5, C=-2.5, seed=1, retries=0, nodes=240906, rows=6120,
+                   orders=1, views=2, materializations=0, stored_bytes=2000, peak_T=2.88,
+                   assemblies=6, iterations=1000, factors=210, hits=0, symbolic=210,
+                   symbolic_builds=0, schur=210, loads=210, residual=1e-14, full_R=1e-10,
+                   private_R=1e-10, trace_R=1e-10, reject_check_s=0, mesh_s=0, setup_s=0,
+                   validation_s=0, edit_s=.1, factor_s=.5, local_s=1, expand_s=.1,
+                   post_s=.2, solve_s=3, assembly_s=1, linear_s=1.5, point_s=3.4)
+        check_point(row, "exact", 1)
+        for key, wrong in (("seed", 0), ("retries", 1), ("angle_deg", 5.25), ("hits", 1),
+                           ("symbolic", 168), ("private_R", 1e-7), ("post_s", .5),
+                           ("peak_T", float("nan")), ("orders", 2), ("repeat", 1)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_point(dict(row, **{key: wrong}), "exact", 1)
+        with self.assertRaises(ValueError):
+            check_anchor(dict(fx=-46.39524813))
+
+        moved = dict(row, angle_deg=3.75, views=3, seed=0)
+        check_point(moved, "exact", 1, angles=ANGLES, moving=True)
+        coarse = dict(moved, nodes=101784, rows=5340)
+        check_point(coarse, "exact", 1, angles=ANGLES, moving=True, mesh=COARSE)
+        with self.assertRaises(ValueError):
+            check_point(coarse, "exact", 1, angles=ANGLES, moving=True)
+        for bad in (dict(seed=1), dict(views=2)):
+            with self.assertRaises(ValueError):
+                check_point(dict(moved, **bad), "exact", 1, angles=ANGLES, moving=True)
+
+    def test_fixed_coordinates(self):
+        origin = np.array([[.04, .0567, .1], [0., 0., 0.]])
+        shift = 50e-6 * np.array([np.cos(np.pi/6)-1., -.5])
+        moved = origin + np.outer(shift, [1., .7, 0.])
+        check_coordinates(origin, moved, 30.)
+        for i in range(3):
+            wrong = moved.copy()
+            wrong[0, i] += 1e-6
+            with self.assertRaises(ValueError):
+                check_coordinates(origin, wrong, 30.)
+        with self.assertRaises(ValueError):
+            check_coordinates(origin, origin, 30.)
+
+    def test_steel(self):
+        bh = json.loads(recipe())["materials"][2]["bh"]
+        self.assertGreater(validate_curve(bh), 600.)
+        bh[2][1] = bh[1][1] + .01  # increasing knots, non-monotone interpolant
+        with self.assertRaisesRegex(ValueError, "non-monotone"):
+            validate_curve(bh)
+        with self.assertRaises(ValueError):
+            validate_curve(bh[:-1])
+
+    def test_fixed_controls(self):
+        p = dict(variant="global", petsc=1, reusable_gamg=1, h1_reuses=50, batches=3,
+                 volume_s=.1, assembly_s=.5, trial_peak_T=2.3, peak_T=2.1,
+                 min_area_ratio=.85, clearance_m=.0005)
+        p["global"] = 1
+        check_settings(p)
+        for key in ("global", "reusable_gamg", "h1_reuses", "batches", "min_area_ratio",
+                    "clearance_m", "trial_peak_T", "peak_T"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_settings(dict(p, **{key: LIMIT+.01 if key.endswith("_T") else 0}))
+
+    def test_paired_newton(self):
+        control = dict.fromkeys(("iterations", "residual", "full_R", "trace_R", "private_R",
+                                 "fx", "fy", "torque", "peak_T", "trial_peak_T", "flux0", "flux1",
+                                 "flux2", "angle_deg"), "0")
+        control["assemblies"] = "2"
+        p = dict(control, pairs="21", caller_s=1., helper_s=.8, imbalance_s=.3, local_s=1.2)
+        fields = np.zeros((1, 3, 2))
+        serial = ([control], fields)
+        check_pairs(([p], fields), serial)
+        for key, value in (("pairs", "20"), ("imbalance_s", 0.), ("helper_s", 0.),
+                           ("caller_s", 1.3), ("residual", "1e-16")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_pairs(([dict(p, **{key: value})], fields), serial)
+        changed = fields.copy()
+        changed[0, 2, 0] = -0.
+        with self.assertRaises(ValueError):
+            check_pairs(([p], changed), serial)
+
+    def test_motion_cost_excludes_repeat_and_rejection(self):
+        def series(prefix):
+            return ([dict(run=1, setup_s=1, point_s=1, process_s=200, peak_KiB=100,
+                          assemblies=1, iterations=0, factors=0, symbolic=0,
+                          cumulative_s=value, reject_check_s=99) for value in prefix], None)
+        totals = list(summarize(dict(packed=series([4, 6, 10, 10]), gamg=series([5, 8, 9, 9]),
+                                     exact=series([3, 6, 8, 100]))))
+        self.assertEqual(totals[-1]["total_s"], 8)
+        self.assertEqual(totals[-1]["assemblies"], 3)
+        self.assertEqual(totals[-1]["vs_best"], 3)
+        self.assertEqual(totals[-1]["vs_gamg"], 1)
 
     def test_sector_tooth_force_and_circuit(self):
         ref = dict(A=0., B=0., C=0., slot0=-5., fx=18., fy=6., torque=.5, sweep="tooth")

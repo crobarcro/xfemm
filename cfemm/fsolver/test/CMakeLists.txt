@@ -103,6 +103,14 @@ set_tests_properties(native_equivalence_harness PROPERTIES
 # invoked explicitly with --full, using the same test executable.
 add_executable(eccentric_machine_test eccentric_machine_test.cpp)
 target_link_libraries(eccentric_machine_test PRIVATE native_equivalence)
+add_test(NAME eccentric_machine_nonlinear_motion COMMAND eccentric_machine_test --nonlinear-motion)
+set_tests_properties(eccentric_machine_nonlinear_motion PROPERTIES TIMEOUT 600
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N4"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
+add_test(NAME eccentric_machine_linear_motion COMMAND eccentric_machine_test --linear-motion)
+set_tests_properties(eccentric_machine_linear_motion PROPERTIES TIMEOUT 300
+    LABELS "magnetics;solver;postprocessor;instanced;AGE;N3"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME eccentric_machine_reuse COMMAND eccentric_machine_test --motion-reuse)
 set_tests_properties(eccentric_machine_reuse PROPERTIES TIMEOUT 300
     LABELS "magnetics;solver;postprocessor;instanced;AGE;N2"
@@ -128,6 +136,14 @@ set_tests_properties(native_machine_g5_5 PROPERTIES
 
 set(radial_machine_fixture_root "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine")
 set(radial_machine_tiled_fixture "${radial_machine_fixture_root}/data/radial_machine_tiled.json")
+add_executable(analysis_session_options_test analysis_session_options_test.cpp)
+target_link_libraries(analysis_session_options_test PRIVATE native_equivalence)
+add_test(NAME analysis_session_options COMMAND analysis_session_options_test
+    "${radial_machine_fixture_root}/../tiled_motion.json"
+    "${radial_machine_fixture_root}/../tiled_ring.json" "${radial_machine_tiled_fixture}")
+set_tests_properties(analysis_session_options PROPERTIES TIMEOUT 600
+    LABELS "magnetics;solver;instanced;AGE;N5"
+    ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed")
 add_test(NAME analysis_session_rotor_group
     COMMAND analysis_session_machine_test "${radial_machine_tiled_fixture}")
 set_tests_properties(analysis_session_rotor_group PROPERTIES
@@ -215,6 +231,12 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         FIXTURES_SETUP g58_independent_fixture
         LABELS "magnetics;RNFoundry;G5.8;extended-machine")
     add_test(NAME eccentric_machine_loads COMMAND eccentric_machine_test --loads)
+    add_test(NAME native_machine_nonlinear_motion
+        COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --nonlinear-ring)
+    set_tests_properties(native_machine_nonlinear_motion PROPERTIES
+        TIMEOUT 4200 RUN_SERIAL TRUE
+        ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+        LABELS "magnetics;solver;postprocessor;instanced;native;AGE;N4;extended-machine")
     add_test(NAME native_machine_eccentric_ring
         COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --eccentric-ring
           "${g58_prepared_fixture}")
@@ -224,6 +246,13 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
         LABELS "magnetics;solver;postprocessor;instanced;native;AGE;K6;extended-machine")
     foreach(air panels global)
+        add_test(NAME native_machine_linear_motion_${air}
+            COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --linear-${air}
+              "${g58_prepared_fixture}")
+        set_tests_properties(native_machine_linear_motion_${air} PROPERTIES
+            FIXTURES_REQUIRED g58_independent_fixture TIMEOUT 4200 RUN_SERIAL TRUE
+            ENVIRONMENT "PETSC_OPTIONS=-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000;XFEMM_LEGACY_PCG_STORAGE=packed"
+            LABELS "magnetics;solver;postprocessor;instanced;native;N3;extended-machine")
         add_test(NAME native_machine_reuse_${air}
             COMMAND native_machine_g5_5_test "${radial_machine_tiled_fixture}" --reuse-${air}
               "${g58_prepared_fixture}")

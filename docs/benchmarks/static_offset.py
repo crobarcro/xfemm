@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 
-def read(backend, path):
+def read(backend, path, *, expected=None, methods=("native", "materialized")):
     positions = []
     errors = []
     rejected = False
@@ -35,13 +35,14 @@ def read(backend, path):
     def move(r):
         return float(r["dx_m"]), float(r["dy_m"])
 
-    expected = [(0, 0), (.0001, 0), (-.0001, 0), (0, .0002), (0, -.0002)]
+    if expected is None:
+        expected = [(0, 0), (.0001, 0), (-.0001, 0), (0, .0002), (0, -.0002)]
     if not rejected or [move(r) for r in positions] != expected:
         raise ValueError(f"{path} lacks a complete sweep and rejection")
     for r in positions:
         if not all(k in r for k in ("residual", "native_T", "redraw_T", "materialized_T")):
             raise ValueError(f"{path} lacks a completed solve at {move(r)}")
-        for method in ("native", "materialized"):
+        for method in methods:
             group = [e for e in errors if move(e) == move(r) and e["path"] == method]
             if len(group) != 10 or len({e["observable"] for e in group}) != 10 or any(
                     not 0 <= float(e["max_delta"]) <= float(e["initial_limit"]) for e in group):
