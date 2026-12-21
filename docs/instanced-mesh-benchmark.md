@@ -1,5 +1,7 @@
 # Instanced solver performance benchmark
 
+[Performance guide from meshing to nonlinear motion](benchmarks/performance-guide.md) compares the recorded techniques, timings and memory costs.
+
 `cfemm/fsolver/test/instanced_solver_benchmark.cpp` (target
 `instanced_solver_benchmark`) measures the cost of the three magnetostatic mesh
 paths on the checked-in RNFoundry radial-machine fixtures:
