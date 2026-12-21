@@ -8,7 +8,9 @@ from fixed_motion import ANGLES, LIMIT, check_coordinates, check_pairs, check_se
 from native_qualification import compare, schedule
 from native_newton_qualification import check_work
 from linear_sweep import sustained
-from motion_cost import check_point, summarize, check_anchor
+from matched import COUNTS, check_size, series_cases
+from matched_report import compare_mesh
+from motion_cost import COARSE, check_point, summarize, check_anchor
 
 
 class QualificationTests(unittest.TestCase):
@@ -38,6 +40,39 @@ class QualificationTests(unittest.TestCase):
             wrong[i, 0] += .001
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
+
+    def test_matched_mesh(self):
+        ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1., air=5, steel_elements=3, coils=4, magnets=1)
+        for j in range(3):
+            ref.update({f"name{j}": str(j + 1), f"current{j}": j + 1,
+                        f"flux{j}": 1., f"voltage{j}": 2.})
+        field = np.array([[0., 1.], [0., 0.], [1., 2.]])
+        trial = field[:, ::-1].copy()
+        trial[0, 0] += 1e-14
+        compare_mesh(([dict(ref)], trial), ([ref], field))
+        for axis in (0, 2):
+            bad = trial.copy()
+            bad[axis, 1] += 1e-4
+            with self.assertRaises(ValueError):
+                compare_mesh(([dict(ref)], bad), ([ref], field))
+        with self.assertRaises(ValueError):
+            compare_mesh(([dict(ref, air=4)], trial), ([ref], field))
+
+    def test_pairs(self):
+        for (density, div), (drawing, tiled) in COUNTS.items():
+            self.assertLess(abs(tiled[0] / drawing[0] - 1), .0005)
+            self.assertLess(abs(tiled[1] / drawing[1] - 1), .006)
+            row = dict(nodes=tiled[0], triangles=tiled[1])
+            check_size(row, density, div, "native")
+            with self.assertRaises(ValueError):
+                check_size(row, density, div, "conventional")
+            for steel in ("linear", "nonlinear"):
+                seen = set()
+                for name, parent, *_ in series_cases(steel, div):
+                    if name != "untiled":
+                        self.assertIn(parent, seen)
+                    self.assertNotIn(name, seen)
+                    seen.add(name)
 
     def test_motion_flux_limit(self):
         ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1.)
@@ -70,6 +105,10 @@ class QualificationTests(unittest.TestCase):
 
         moved = dict(row, angle_deg=3.75, views=3, seed=0)
         check_point(moved, "exact", 1, angles=ANGLES, moving=True)
+        coarse = dict(moved, nodes=101784, rows=5340)
+        check_point(coarse, "exact", 1, angles=ANGLES, moving=True, mesh=COARSE)
+        with self.assertRaises(ValueError):
+            check_point(coarse, "exact", 1, angles=ANGLES, moving=True)
         for bad in (dict(seed=1), dict(views=2)):
             with self.assertRaises(ValueError):
                 check_point(dict(moved, **bad), "exact", 1, angles=ANGLES, moving=True)
