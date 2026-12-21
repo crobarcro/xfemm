@@ -172,6 +172,58 @@ For each 1.25 A cold solve the first comparison uses **untiled packed PCG**. The
 | H2 | 2.67 · 47.2 · -31.3% · +3.3% | 7.00 · 75.2 · -8.5% · +9.7% | Template GAMG |
 | H1 + H2 | 2.85 · 48.2 · -26.7% · +6.8% | 5.85 · 77.3 · -23.5% · -16.5% | H2 |
 
+## Eccentric ring over nine positions
+
+The [coarse runs](coarse-motion-summary.csv) backfill the [dense
+stator-fixed study](fixed-motion.md). Both use annealed carbon steel
+forgings, a bonded NdFeB magnet, 5 A balanced drive, 50 µm world-fixed
+offset and 50 µm ovality, from 0° through 30° in 3.75° steps. These are
+different materials from the concentric studies. All variants use the
+same moving coordinates within a resolution, H1 and H2. GAMG reuses
+interpolation. The untiled drawing has no measured equivalent for this
+motion. The control is ordinary native packed PCG on all welded rows.
+
+Each pair is run 1 / reverse order. Total includes preparation, edits,
+validation, solution and FPProc. Diagnostics for a rejected move and
+unchanged repeat follow the nine positions. Only the unchanged repeat
+uses the previous field. RSS covers the entire process.
+
+| Mesh and path | Solve s | Total s | RSS MiB | Total vs packed |
+|---|---:|---:|---:|---:|
+| Coarse · packed | 270.55 / 252.22 | 283.48 / 264.93 | 203.8 / 203.8 | — |
+| Coarse · global GAMG | 180.74 / 208.70 | 194.22 / 223.16 | 320.4 / 320.4 | −31% / −16% |
+| Coarse · template GAMG | 158.54 / 227.15 | 170.33 / 244.53 | 318.1 / 318.3 | −40% / −8% |
+| Coarse · exact tiles | 164.57 / 153.66 | 179.39 / 166.57 | 266.6 / 266.7 | −37% / −37% |
+| Dense · packed | 692.02 / 715.89 | 723.15 / 747.42 | 459.1 / 459.2 | — |
+| Dense · global GAMG | 390.87 / 392.89 | 420.19 / 422.22 | 754.1 / 754.1 | −42% / −44% |
+| Dense · template GAMG | 410.23 / 384.13 | 442.05 / 413.75 | 707.2 / 707.3 | −39% / −45% |
+| Dense · exact tiles | 312.10 / 327.61 | 342.13 / 358.51 | 612.1 / 611.6 | −53% / −52% |
+
+**The best ordinary solver matters.** On the coarse ring, exact tiles
+took 5.3% longer than the best GAMG order in run 1 and 25.4% less in
+run 2. Against the fastest ordinary cumulative time at each prefix,
+there was no sustained lead in run 1 and a lead from the first point in
+run 2. On the dense ring the savings were 18.6% and 13.4%, with a lead
+from the first point both times. Keep the two densities separate. The
+trace only shrank from 6,120 to 5,340 rows when going from 240,906 to
+101,784 field nodes. The dense controls were recorded earlier, so the
+time ratios above compare variants within the same resolution and run.
+
+[All coarse points](coarse-motion.csv) passed the same field, load,
+circuit, motion, rejected-edit and curve checks as the dense points.
+The largest same-mesh potential difference was below 5.57e−14 and the
+largest trial flux density below 1.985 T. Between resolutions, comparing
+the nine exact fields through their observables gave maximum differences
+of 0.0858 N m in torque, 0.0535 N in a force component and 0.000931 Wb
+turns in linkage. The largest absolute dense torque was only 0.3814 N m.
+Check convergence of the required output before selecting the coarse mesh.
+
+```bash
+bash docs/benchmarks/motion_cost.sh /tmp/coarse coarse
+python3 -B docs/benchmarks/fixed_motion.py report /tmp/coarse --coarse --output /tmp/coarse
+# For the original dense controls use stator and omit --coarse.
+```
+
 ## What changed
 
 The development has branches. The middle column names the simpler implementation
