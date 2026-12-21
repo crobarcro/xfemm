@@ -24,6 +24,11 @@ The times below cover the complete native session solve, including ordering, ass
 
 For a separate check across orderings, invert the permutation before comparing the final potential in logical node order. The relative L2 differences from CM were 1.80e-11 for sector RCM, 6.02e-11 for sector template and 5.83e-11 for ring template. The sector comparison used an extra packed run per ordering whose hash matched the timed runs.
 
+The [5 A replay](performance-guide.md#did-the-earlier-speedup-reproduce)
+matched the iteration histories on a different host. Its four measured
+ratios ranged from 1.86× to 2.42×. The two original ring ratios above
+come from a single pair per ordering.
+
 ## Conventional models
 
 The three command-line solvers use their standard Cuthill–McKee ordering. The following medians cover the sum of all real PCG calls per process, including conversion and destruction of packed rows. Process startup, file I/O, meshing and assembly are outside these timers. Wins count pairs in which the packed time was lower.
@@ -52,7 +57,7 @@ The three command-line solvers use their standard Cuthill–McKee ordering. The 
 - xfemm `f0f97d7` from #124, Triangle Release, GCC 14, legacy real PCG with SSOR, AMD EPYC 9V74 virtual machine. One solver process at a time on vCPU 2, controller on vCPU 0, one thread, no concurrent builds or other benchmarks. The physical host was shared.
 - Select `XFEMM_LEGACY_PCG_STORAGE=linked` or `packed` before launching each process. Keep the input and executable identical in each pair. Alternate which mode runs first between pairs. Rotate the three sector orderings by one position each round. The single CM ring pair ran linked first.
 - Use a temporary steady-clock timer around the complete body of `CBigLinProb::PCGSolve`. Log the dimension, bandwidth argument, iterations, elapsed seconds and success flag for each call. Record process peak RSS using GNU time. The CSV's process wall and CPU counters have only 0.01 s resolution and include instrumentation. Use the more precise PCG and native timers for comparisons.
-- For the machine, use the G5.7 harness with `radial_machine_tiled.json --excited --single`, selecting the 5 A stress point and timing just `fixture.native.solve()`. Add `--full` for the ring or `--template-ordering` for template numbering. For RCM, replace each CM index i with n − 1 − i before computing the bandwidth and inverse map. Use a linear tolerance of 1e-12 and a 4,000-iteration limit. Keep the nonlinear tolerance at fixture precision.
+- For the machine, use the G5.7 harness with `radial_machine_tiled.json --excited --single`. [Change the single point](history/storage.py) from 1.25 A to the 5 A stress point and time just `fixture.native.solve()`. Add `--full` for the ring or `--template-ordering` for template numbering. For RCM, replace each CM index i with n − 1 − i before computing the bandwidth and inverse map. Use a linear tolerance of 1e-12 and a 4,000-iteration limit. Keep the nonlinear tolerance at fixture precision.
 - For the conventional cases, remesh with fmesher before each solve and run fsolver, esolver or hsolver as appropriate. Keep fixture precision. Provide the Temp0.anh result in the working directory for Temp1.feh. An initial launch without that prerequisite crashed before PCG and is excluded. Take 16 pairs when the initial linked PCG time is under 10 ms, eight under 250 ms, four under 3 s and two otherwise.
 - Use the repository fixtures in `python/tests/data`, `cfemm/esolver/test`, `cfemm/hsolver/test`, `cfemm/fsolver/test`, `cfemm/fpproc/test/fixtures` and `test/TorqueBenchmark.fem`. For the series circuit, set all three label mesh diameters to the value in the CSV filename in metres. The original uses 0.2 m. The `series_` variants use zero current. Set TotalAmps_re to 1 for the loaded variants and leave it at zero for the controls.
 - Compute SHA-256 over raw doubles in the final native nodal magnetic vector potential, or the concatenated PCG solution vectors for conventional runs. Compare within each model and ordering. The bandwidth column records the solver argument, which can include a conservative bound.

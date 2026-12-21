@@ -1,6 +1,12 @@
 # Machine performance at comparable mesh sizes
 
-**On the full ring, native tiling cut median solve time by 26% on
+**Since before instancing, the six-point nonlinear full-ring workflow
+has sped up 12.4× coarse and 14.6× dense** against a corrected historical
+build. Today's untiled solver alone was 3.2× and 3.4× faster.
+See the [historical comparison](#from-pre-instancing-xfemm-to-the-current-solver)
+for the intermediate stages, memory and accuracy.
+
+**On today's full ring, native tiling cut median solve time by 26% on
 the coarse mesh and 16% on the dense mesh.** Peak process memory fell
 54% and 51%. These are loaded cold solves with packed PCG. Each pair
 has nearly the same number of unknowns.
@@ -20,12 +26,13 @@ mainly saved memory. The native solve was 1.5% faster than expanded
 coarse and 7.5% slower dense. Timings overlap on this shared host.
 Native beat untiled in six of six coarse and five of six dense runs.
 
-**For repeated solves**, cached explicit tiles paid back by point two
+**In the earlier single-pass study**, cached explicit tiles paid back by point two
 on both linear rings. Warm exact tiles beat the best ordinary nonlinear
 ring method by 19% coarse and 16% dense. Warm GAMG won both nonlinear
 sectors. The eccentric ring results below show why resolution and the
 choice of control matter.
 
+[5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
 [Solver changes](#solver-and-assembly-changes) ·
 [Accuracy](#what-equal-node-counts-leave-out) ·
@@ -40,9 +47,135 @@ with 240,906 tiled nodes mixed mesh refinement with solver changes.
 The new pairs differ by less than 0.05% in node count. Equal counts
 alone do not guarantee equal accuracy, particularly for torque.
 
+## From pre-instancing xfemm to the current solver
+
+**On the dense nonlinear ring, six operating points went from 70.3
+minutes to 4.8 minutes.** On identical untiled triangles, current xfemm took
+20.7 minutes. Warm native GAMG took 6.6
+minutes on the comparable tiled mesh. Warm exact tiles brought that to
+4.8 minutes. This last step saved 28% and used 135 MiB less peak memory
+than warm GAMG. The complete gain includes meshing, changes to the
+linear solver, the distribution of elements, ordering, reuse and the
+choice of nonlinear algorithm.
+
+The historical control is the parent of the first instancing merge,
+`1325153`, with selected air-gap, winding and PCG corrections. It uses
+linked PCG. Current untiled uses packed PCG on **exactly the same mesh**.
+Both use the same client, pinned Tangle, compiler and settings. Warm and
+condensed use the same welded mesh as each other. Each comparison runs
+[the same six points](#reading-the-six-point-tables) at 10⁻¹² precision,
+including saturation and a reversed asymmetric load for nonlinear steel.
+
+Each cell gives **mean total seconds / highest peak MiB** across two
+isolated runs, one in each order. Total includes meshing, setup, all
+solves and post-processing. Gains divide mean historical time by each
+new mean time. The last column measures the extra cost or saving of the
+condensed configuration against the warm ordinary one, on identical
+tiled triangles. These are comparisons of complete configurations.
+On linear rings the cached tiles start each field cold. On nonlinear
+machines the change also switches from GAMG to a retained Newton system.
+
+### Full ring over six points
+
+| Steel · mesh | Historical | Current untiled | Warm native | Condensed | Untiled gain | Warm gain | Condensed gain | Condensed time vs warm |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| linear · coarse | 137.18 / 207 | 58.64 / 207 | 31.71 / 198 | 24.23 / 298 | 2.34× | 4.33× | 5.66× | -23.6% |
+| linear · dense | 429.70 / 432 | 170.02 / 432 | 100.47 / 461 | 56.77 / 625 | 2.53× | 4.28× | 7.57× | -43.5% |
+| nonlinear · coarse | 1338.77 / 252 | 424.81 / 251 | 149.00 / 317 | 107.60 / 264 | 3.15× | 8.99× | 12.44× | -27.8% |
+| nonlinear · dense | 4217.50 / 529 | 1244.75 / 653 | 397.90 / 745 | 287.90 / 610 | 3.39× | 10.60× | 14.65× | -27.6% |
+
+In the two execution orders, nonlinear ring speedups against historical
+xfemm were 11.57–13.39× coarse and 13.08–16.28× dense. The historical dense run
+took 3,838 and 4,597 seconds in the two orders. Warm exact tiles took
+293 and 282 seconds. The shared host varied considerably. Two runs
+give the direction and scale, with limited precision.
+
+Linear rings used warm packed PCG or cached explicit tiles. The extra
+storage for cached factors and Schur blocks raised the dense peak from
+461 to 625 MiB. On the nonlinear rings warm exact tiles used less memory
+than warm GAMG, though the dense peak still exceeded the historical
+untiled peak by 81 MiB. The memory reduction reported for a single
+cold native solve does not extend to every repeated workflow.
+
+### Sector over six points
+
+| Steel · mesh | Historical | Current untiled | Warm native | Condensed | Untiled gain | Warm gain | Condensed gain | Condensed time vs warm |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| linear · coarse | 8.81 / 48 | 5.30 / 47 | 3.36 / 50 | 2.61 / 63 | 1.66× | 2.62× | 3.38× | -22.4% |
+| linear · dense | 21.19 / 82 | 12.23 / 83 | 8.98 / 91 | 7.25 / 120 | 1.73× | 2.36× | 2.92× | -19.2% |
+| nonlinear · coarse | 88.81 / 56 | 41.39 / 57 | 16.33 / 74 | 21.05 / 68 | 2.15× | 5.44× | 4.22× | +28.9% |
+| nonlinear · dense | 193.20 / 117 | 90.43 / 118 | 34.14 / 131 | 42.66 / 122 | 2.14× | 5.66× | 4.53× | +25.0% |
+
+Warm implicit tiles led these linear sector comparisons. For nonlinear
+sectors warm GAMG was fastest at both sizes. The exact Newton tiles saved
+some peak memory but took 25–29% longer. These choices were specified
+using the earlier matched study before running the historical comparison.
+
+### How the correctness fixes affect the comparison
+
+* The original in-memory post-processor exposed **34 circuits in the
+  sector and 144 in the ring** for three physical windings. The historical
+  control restores winding membership and solved drive data. The raw
+  build was excluded from the timing comparison because it could not
+  provide equivalent winding outputs.
+* The air-gap element (AGE) fix wraps the stored ring at its actual
+  period and handles positions near the seam. Across the 24 raw linear
+  diagnostics the ordinary meshes had unchanged stencil indices and
+  weights. Fractional shifts differed by at most 5.69 × 10⁻¹⁴ of a step.
+  Torque changed by at most 7.70 × 10⁻¹¹ N m across all backports.
+  This result applies to the tested ordinary drawings and angles. Compact
+  tiled sectors also need their own closure and sign handling.
+* All 96 pairs of corrected historical and current untiled fields agreed
+  byte for byte, including coordinates. Triangle connectivity and AGE
+  exports also matched. Torque, ring forces, phase linkages and voltages
+  agreed exactly. Against the expanded control on the same tiled mesh,
+  native runs differed by at most 1.28 × 10⁻¹⁰ in nodal potential and
+  6.97 × 10⁻¹⁰ N m in torque.
+* **Comparable node counts still leave a discretisation error.** Between
+  the two independent nonlinear ring drawings the maximum torque
+  difference was 0.198 N m coarse and 0.029 N m dense. The force
+  discrepancy did not consistently decrease. Use the [regional breakdown
+  and physical errors](#what-equal-node-counts-leave-out) when deciding
+  whether either resolution is sufficient. None of these ratios measures
+  an eccentric machine.
+
+[Source revisions, backports and commands](history/README.md) ·
+[64 series](history/history-summary.csv) · [384 points](history/history.csv) ·
+[24 raw diagnostics](history/diagnostics.csv)
+
+### Did the earlier speedup reproduce?
+
+**Packing helped in all four pairs. Its measured benefit here was
+1.86–2.42×.** The [original result](packed-pcg.md) was one linked
+and one packed native solve per ordering at 5 A and 5° on an AMD EPYC
+9V74. We [replayed the same revision and numerical work](history/README.md#isolating-pcg-storage)
+on the shared Xeon with both execution orders. The clock covers one
+native session solve on the 240,906-node full ring. It excludes meshing
+and post-processing. The linear tolerance was 10⁻¹², with the original
+10⁻⁸ nonlinear precision.
+
+| Ordering | Original ratio | Linked mean s | Packed mean s | Ratio of means | Linked first | Packed first |
+|---|---:|---:|---:|---:|---:|---:|
+| Global CM | 6.98× | 335.61 | 149.33 | 2.25× | 2.42× | 2.10× |
+| Template | 8.78× | 215.46 | 112.95 | 1.91× | 1.96× | 1.86× |
+
+All [eight runs](history/storage.csv) reproduced the published iteration
+counts at each of nine steps. Within each ordering the four final fields
+were byte-identical. The CM hash also matched the archived field hash.
+Packing added about 21 MiB. The linked solves were faster here than on
+the original host and the packed solves were slower. This experiment
+cannot separate the effects of hardware, scheduling and shared load.
+
+Use the original ratios as host-specific observations. The 12–15×
+nonlinear ring gains above answer a different question. They compare
+whole six-point workflows starting from the corrected untiled solver,
+including warm starts and condensation. Multiplying those gains by the
+packing speedup would count some of the same work twice.
+
 ## How the comparison works
 
-**Two independent drawings, three solver paths.** The coarse target is the
+**Two independent drawings, three solver paths.** The following
+tables use current code for all paths. The coarse target is the
 original full or sector FEMM drawing. The dense target is the published
 two-template machine. For each target the other drawing was sized using
 node counts alone. No test uses six copies of a sector solve as a timing
