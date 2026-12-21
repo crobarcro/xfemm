@@ -53,6 +53,7 @@
 namespace femm {
 class FSolverAnalysisBackend;
 namespace mesh { class ElementPartition; }
+namespace detail { struct NativePartitionSnapshot; }
 struct NativeLocalBlock;
 using NativeBlockObserver = std::function<void(std::size_t, const NativeLocalBlock &)>;
 class LuaInstance;
@@ -72,20 +73,31 @@ struct NativeTangentSample {
 };
 using NativeTangentObserver = std::function<void(const NativeTangentSample &)>;
 
-// Diagnostic only. Each current tangent gets a new retained solver with
-// the same backend selection as the ordinary full system.
+// Diagnostic only. Exact condensation uses a fresh retained solver per
+// tangent. M6 uses native PCG on the full tangent with a fixed block inverse.
 struct NativeNewtonCondensation {
     std::function<std::unique_ptr<LinearSystemBackend<double>>()> createTrace;
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
     NativeSymbolicCache *symbolic = nullptr;
-    bool hybrid = false;
+    bool hybrid = false, lagged = false, twoWorkers = false;
+    int trialLimit = NativeLaggedNewton::TrialLimit;
     static constexpr int DefaultWarmLimit = 25;
     int warmAssemblyLimit = DefaultWarmLimit;
 };
 
 struct NativeNewtonStep {
     bool correction = false, traceSeedUsed = false;
+    // M6 counts preconditioner work separately from exact elimination.
+    bool fieldSeedUsed = false;
+    std::size_t laggedBuilds = 0, laggedBytes = 0, applications = 0, products = 0;
+    int restartedIterations = 0; // included in iterations
+    double pcgResidual = -1.;
+    // Local wall time includes insertion. With two workers factorSeconds
+    // is the sum of both lanes and can exceed this wall time.
+    NativePairStatistics workers;
+    double localSeconds = 0., traceAssemblySeconds = 0., traceSeconds = 0., recoverySeconds = 0.;
+    double preconditionerSetupSeconds = 0., discardedSeconds = 0., snapshotSeconds = 0.;
     // Full Newton refactors on symbolic hits. Hybrid may reuse exact
     // linear operators. Both recompute loads at every step.
     std::size_t factorBuilds = 0, factorHits = 0, schurBuilds = 0, schurHits = 0;
@@ -106,6 +118,8 @@ struct NativeStaticSolveReport {
     std::size_t stiffnessReuses = 0;
     std::size_t volumeBatches = 0;
     double volumeAssemblySeconds = 0.;
+    // Maximum |B| passed to the isotropic planar B-H law, including trial iterates.
+    double peakIsotropicB = 0.;
     // Partition diagnostics. Structural upper counts are linear only.
     std::size_t domains = 0, retainedDofs = 0;
     std::size_t localElements = 0, globalElements = 0;
@@ -208,7 +222,8 @@ public:
                        femm::NativeRecovery recovery = femm::NativeRecovery::None,
                        femm::NativeBlockCache *blockCache = nullptr,
                        bool qualifyLinear = false,
-                       const femm::NativeNewtonCondensation *newton = nullptr);
+                       const femm::NativeNewtonCondensation *newton = nullptr,
+                       femm::detail::NativePartitionSnapshot *snapshot = nullptr);
     /**
      * @brief WriteStatic2D
      * @param L

@@ -604,6 +604,29 @@ bool testNumericReuse()
         session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 20.);
     REQUIRE(compare(1, 1));
     REQUIRE(compare(0, 1));
+
+    // The third square has a distinct material. Move its actual nodes by
+    // exactly representable amounts, then strain every square differently.
+    // Unlike a rotated AGE, this exercises cache hits on changed geometry.
+    using Source = NativeReuseStatistics::Source;
+    Displacement2D translation;
+    translation.dx[0] = .125;
+    translation.dy[0] = .25;
+    for (auto *session : {&a, &b})
+        session->setDisplacements({{2, translation}});
+    REQUIRE(compare(0, 1));
+    const auto &hit = cached->nativeSolveReport().first.retained.reuse.decisions.at(2);
+    REQUIRE(hit.factor == Source::SameOwner && hit.schur == Source::SameOwner);
+    Displacements stretch;
+    for (std::size_t i = 0; i < 3; ++i)
+        stretch[i].dx[1] = .125*(i+1);
+    for (auto *session : {&a, &b})
+        session->setDisplacements(stretch);
+    REQUIRE(compare(3, 0));
+    REQUIRE(cached->nativeSolveReport().first.retained.reuse.factorBuilds == 3);
+    for (auto *session : {&a, &b})
+        session->setDisplacements({});
+    REQUIRE(compare(2, 1)); // only the preceding generation is eligible
     for (auto *session : {&a, &b})
         session->setMaterialProperty(MaterialId{1}, MaterialProperty::RelativePermeabilityX, 1000.);
     REQUIRE(compare(0, 2));
@@ -645,10 +668,19 @@ bool testWeldedReuse()
         *b.logicalView(), {0, 0, 0, 0, 1, 1, 1, 1}));
     direct->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors);
     cached->setNativeAssemblyPartition(plan, {}, true, NativeRecovery::KeepFactors, true);
+    cached->setNativePartitionTracing(true);
     const auto compare = [&](std::size_t misses) {
         const auto x = a.solve(), y = b.solve();
         REQUIRE(xfemm_test::compareNodalSolutions(x, y).passed);
         const auto &r = cached->nativeSolveReport().first.retained.reuse;
+        const auto &changes = cached->nativePartitionChanges();
+        std::size_t factors = 0, schurs = 0;
+        for (const auto &d : changes.domains) {
+            factors += d.second.factorInvalid();
+            schurs += d.second.schurInvalid();
+            REQUIRE(changes.cold || !d.second.interiorPattern);
+        }
+        REQUIRE(factors == r.factorBuilds && schurs == r.schurBuilds);
         REQUIRE(r.schurBuilds == misses && r.schurHits == 2 - misses);
         REQUIRE(r.factorBuilds == misses && r.factorHits == 2 - misses);
         return true;
@@ -665,6 +697,8 @@ bool testWeldedReuse()
         session->setInstanceTransform(7, frame);
     REQUIRE(compare(1));
     b.logicalView()->allNodeCoordinates(movedX, movedY);
+    const auto &tensor = cached->nativePartitionChanges();
+    REQUIRE(!tensor.movedNodes && !tensor.domains.at(0).ii && tensor.domains.at(1).ii);
     REQUIRE(x == movedX && y == movedY);
     REQUIRE(compare(0));
 
@@ -676,6 +710,8 @@ bool testWeldedReuse()
         session->setInstanceTransform(1, shifted);
     REQUIRE(compare(1));
     b.logicalView()->allNodeCoordinates(movedX, movedY);
+    const auto &geometry = cached->nativePartitionChanges();
+    REQUIRE(geometry.movedNodes && geometry.domains.at(0).ii && !geometry.domains.at(1).ii);
     REQUIRE(y != movedY);
     REQUIRE(compare(0));
     REQUIRE(cached->nativeOrderingBuildCount() == 1);
@@ -1312,7 +1348,7 @@ bool testOccurrenceTangents()
 
 // Keep domain zero unchanged while merging two other subdomains. A stale
 // cache would report a hit on the first step after either partition switch.
-bool testSymbolicNewton()
+bool testSymbolicNewton(bool paired)
 {
     const auto mesh = makeDrivenWedges();
     auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1342,6 +1378,8 @@ bool testSymbolicNewton()
             if (reject)
                 throw std::runtime_error("reject after first factorisation");
         }, true);
+        if (paired)
+            cached->setNativeNewtonTwoWorkers(true);
         for (double drive : {1., 20.}) {
             for (auto *session : {&control, &candidate})
                 session->setCircuitCurrent(session->model().circuit("phase"), drive);
@@ -1364,6 +1402,7 @@ bool testSymbolicNewton()
             for (std::size_t i = 0; i < steps.size(); ++i) {
                 const auto &s = steps[i];
                 const auto &ref = expected[i];
+                REQUIRE(s.workers.pairs == (paired ? domains / 2 : 0));
                 REQUIRE(ref.symbolicBuilds == domains && !ref.symbolicHits && !ref.symbolicBytes);
                 REQUIRE(ref.factorBuilds == domains && s.factorBuilds == domains && s.symbolicBytes);
                 const bool cold = i == 0 && drive == 1.;
@@ -1470,7 +1509,9 @@ bool testHybridNewton()
 bool testCondensedWarmStart()
 {
     using Status = NativeStaticSolveReport::Status;
-    for (bool hybrid : {false, true}) {
+    enum class Mode { Full, Hybrid, Lagged };
+    for (const auto mode : {Mode::Full, Mode::Hybrid, Mode::Lagged}) {
+        const bool lagged = mode == Mode::Lagged;
         auto backend = std::make_shared<FSolverAnalysisBackend>();
         auto fresh = std::make_shared<FSolverAnalysisBackend>();
         AnalysisSession session(ModelDefinition(mixedProblem()), backend);
@@ -1497,13 +1538,23 @@ bool testCondensedWarmStart()
             }
         };
         const auto install = [&](FSolverAnalysisBackend &solver, NativeTangentObserver observer) {
-            if (hybrid)
+            if (lagged)
+                solver.setNativeLaggedPartition(plan, true, observer);
+            else if (mode == Mode::Hybrid)
                 solver.setNativeHybridPartition(plan, true, observer);
             else
                 solver.setNativeNewtonPartition(plan, true, observer, true);
         };
         install(*backend, observe);
         install(*fresh, {});
+        for (int limit : {0, 1, 4000}) {
+            if (lagged && limit == 1)
+                continue;
+            try {
+                backend->setNativeLaggedTrialLimit(limit);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+        }
         const auto drive = [&](double current) {
             for (auto *path : {&session, &control})
                 path->setCircuitCurrent(path->model().circuit("phase"), current);
@@ -1517,6 +1568,14 @@ bool testCondensedWarmStart()
         drive(750.);
         const auto first = session.solve();
         REQUIRE(!report.first.seedUsed && !session.solveParameters().initialState);
+        // M7 exports in logical node order even with different orderings.
+        const auto &order = backend->nativeOrdering();
+        REQUIRE(order.size() == session.logicalView()->nodeCount());
+        for (std::size_t node = 0; node < order.size(); ++node) {
+            double x, y;
+            session.logicalView()->nodeCoordinates(node, x, y);
+            REQUIRE(first.real->nodal.x.at(order[node]) == x && first.real->nodal.y.at(order[node]) == y);
+        }
         remember();
         auto repeat = session.solve();
         REQUIRE(seedVisits == 12 && report.first.seedUsed && report.first.assemblies == 1);
@@ -1530,8 +1589,18 @@ bool testCondensedWarmStart()
         REQUIRE(report.coldRetry.status == Status::NotRun && !report.first.newtonSteps.empty());
         REQUIRE(report.first.initialNonlinearResidual > session.model().problem().Precision);
         REQUIRE(report.first.newtonSteps.back().correction);
-        for (std::size_t i = 0; i < report.first.newtonSteps.size(); ++i)
-            REQUIRE(report.first.newtonSteps[i].traceSeedUsed == (i == 0));
+        for (std::size_t i = 0; i < report.first.newtonSteps.size(); ++i) {
+            const auto &step = report.first.newtonSteps[i];
+            REQUIRE(step.traceSeedUsed == (!lagged && i == 0));
+            REQUIRE(step.fieldSeedUsed == (lagged && i == 0));
+            if (lagged) {
+                REQUIRE(step.laggedBuilds == (i == 0 ? 3 : 0));
+                REQUIRE(step.laggedBytes && !step.factorHits && !step.factorBuilds);
+                REQUIRE(step.applications == std::size_t(step.iterations));
+                REQUIRE(step.products == step.applications + 1 + (i == 0));
+                REQUIRE(step.pcgResidual >= 0. && step.pcgResidual <= 1.e-8);
+            }
+        }
         REQUIRE(xfemm_test::compareNodalSolutions(control.solve(), warm).passed);
 
         backend->setNativeNewtonWarmAssemblyLimit(1);
@@ -1539,7 +1608,9 @@ bool testCondensedWarmStart()
         drive(-500.);
         const auto retried = session.solve();
         REQUIRE(seedVisits == 12 && report.first.seedUsed && report.first.status == Status::IterationLimit);
-        REQUIRE(report.first.newtonSteps.size() == 1 && report.first.newtonSteps.front().traceSeedUsed);
+        REQUIRE(report.first.newtonSteps.size() == 1);
+        REQUIRE(report.first.newtonSteps.front().traceSeedUsed == !lagged);
+        REQUIRE(report.first.newtonSteps.front().fieldSeedUsed == lagged);
         REQUIRE(!report.coldRetry.seedUsed && report.coldRetry.status == Status::Converged);
         REQUIRE(xfemm_test::compareNodalSolutions(control.solve(), retried).passed);
         const auto &cold = fresh->nativeSolveReport().first;
@@ -1547,6 +1618,11 @@ bool testCondensedWarmStart()
         REQUIRE(report.coldRetry.assemblies == cold.assemblies);
         REQUIRE(report.coldRetry.newtonSteps.front().factorHits == 0);
         REQUIRE(!report.coldRetry.newtonSteps.front().traceSeedUsed);
+        REQUIRE(!report.coldRetry.newtonSteps.front().fieldSeedUsed);
+        if (lagged) {
+            REQUIRE(report.first.newtonSteps.front().laggedBuilds == 3);
+            REQUIRE(report.coldRetry.newtonSteps.front().laggedBuilds == 3);
+        }
         REQUIRE(!session.solveParameters().initialState);
         try {
             session.acceptSolution(warm);
@@ -1575,6 +1651,17 @@ bool testCondensedWarmStart()
         session.solve();
         REQUIRE(!report.first.seedUsed && report.coldRetry.status == Status::NotRun);
         REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
+        if (lagged) {
+            backend->setNativeLaggedTrialLimit(1);
+            session.setNativeWarmStart(false);
+            const auto limited = session.solve();
+            REQUIRE(xfemm_test::compareNodalSolutions(retried, limited).passed);
+            REQUIRE(report.first.newtonSteps.at(1).restartedIterations == 1);
+            REQUIRE(report.first.newtonSteps.at(1).laggedBuilds == 3);
+            install(*backend, observe);
+            session.solve();
+            REQUIRE(report.first.newtonSteps.at(1).restartedIterations == 0);
+        }
     }
     return true;
 }
@@ -1839,7 +1926,8 @@ int main()
         {"I2-rejected-move", testRejectedMove},
         {"M1-Newton-condensation", testNewtonCondensation},
         {"M2-occurrence-tangents", testOccurrenceTangents},
-        {"M3-symbolic-Newton", testSymbolicNewton},
+        {"M3-symbolic-Newton", [] { return testSymbolicNewton(false); }},
+        {"O2-paired-Newton", [] { return testSymbolicNewton(true); }},
         {"M4-hybrid-Newton", testHybridNewton},
         {"M5-checked-warm-start", testCondensedWarmStart},
         {"warm-start-invalidation", testWarmStartInvalidation},

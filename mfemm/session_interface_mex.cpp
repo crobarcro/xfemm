@@ -23,6 +23,7 @@ std::string stringValue(const mxArray *value, const char *name)
 {
     if (!mxIsChar(value))
         throw std::invalid_argument(std::string(name) + " must be a character vector");
+    if (mxIsEmpty(value)) return {};
     char *text = mxArrayToString(value);
     if (!text) throw std::runtime_error("could not convert character vector");
     std::string result(text);
@@ -88,13 +89,16 @@ public:
      * shared property set (no tile geometry); each tile is meshed once through
      * Tangle and assembled into the session's instanced mesh.
      */
-    static std::unique_ptr<SessionGateway> createTiled(const std::string &filename, const std::string &cache)
+    static std::unique_ptr<SessionGateway> createTiled(const std::string &filename, const std::string &cache,
+                                                       bool rotorFrame)
     {
         std::unique_ptr<SessionGateway> result(new SessionGateway);
         result->m_solver = std::make_shared<femm::FSolverAnalysisBackend>();
-        result->m_session = femm::AnalysisSession::fromTiledModelFile(filename, result->m_solver, cache);
+        result->m_session = femm::AnalysisSession::fromTiledModelFile(filename, result->m_solver, cache, rotorFrame);
         return result;
     }
+
+    void setTemplateOrdering(bool enabled) { m_solver->setTemplateOrdering(enabled); }
 
     void instanceRotational(double centerX, double centerY, double instanceCount,
                             double totalAngle)
@@ -111,8 +115,9 @@ public:
         const char *fields[] = {"templateTopologyIdentity", "instanceLayoutIdentity",
                                 "meshTopologyIdentity", "materializationCount",
                                 "instanceCount", "viewGenerationCount", "nativeOrderingBuildCount",
-                                "postProcessorReady"};
-        mxArray *out = mxCreateStructMatrix(1, 1, 8, fields);
+                                "postProcessorReady", "minimumClearanceMetres", "minimumAreaRatio",
+                                "minimumAngleDegrees", "movementRejected"};
+        mxArray *out = mxCreateStructMatrix(1, 1, sizeof(fields)/sizeof(fields[0]), fields);
         mxSetField(out, 0, "templateTopologyIdentity",
                    mxCreateDoubleScalar(static_cast<double>(m_session->templateTopologyIdentity())));
         mxSetField(out, 0, "instanceLayoutIdentity",
@@ -128,6 +133,13 @@ public:
         mxSetField(out, 0, "viewGenerationCount", mxCreateDoubleScalar(m_session->viewGenerationCount()));
         mxSetField(out, 0, "nativeOrderingBuildCount",
                    mxCreateDoubleScalar(m_solver->nativeOrderingBuildCount()));
+        const auto state = m_session->diagnostics();
+        mxSetField(out, 0, "minimumClearanceMetres",
+                   mxCreateDoubleScalar(state.quality.minimumClearanceMetres.value_or(mxGetNaN())));
+        mxSetField(out, 0, "minimumAreaRatio", mxCreateDoubleScalar(state.quality.minimumAreaRatio));
+        mxSetField(out, 0, "minimumAngleDegrees", mxCreateDoubleScalar(state.quality.minimumAngleDegrees));
+        mxSetField(out, 0, "movementRejected",
+                   mxCreateLogicalScalar(state.placement == femm::AnalysisDiagnostics::Placement::Rejected));
         mxSetField(out, 0, "postProcessorReady",
                    mxCreateLogicalScalar(m_trial && !m_nativePostPending && !m_externalPost));
         return out;
@@ -185,6 +197,7 @@ public:
         m_postProcessor.opendocument(nlhs, plhs, nrhs, prhs);
     }
     FPProc_interface &postProcessor() {
+        if (!m_externalPost) trial();
         if (m_nativePostPending && !m_externalPost) {
             openNativePost(m_postProcessor.processor());
             m_nativePostPending = false;
@@ -307,8 +320,11 @@ mxArray *solveStatusStruct(const SessionGateway &gateway)
     const auto &solver = gateway.solver();
     const char *fields[] = {"success", "id", "time", "nodeCount", "elementCount",
                             "meshGenerationCount", "solveCount", "operatorAssemblyCount",
-                            "rightHandSideAssemblyCount", "nativeInstanced", "warmStartUsed"};
-    mxArray *out = mxCreateStructMatrix(1, 1, 11, fields);
+                            "rightHandSideAssemblyCount", "nativeInstanced", "warmStartUsed",
+                            "nativeSolver", "nativePartition", "coldRetry",
+                            "assemblies", "iterations", "retainedDofs", "factorBuilds",
+                            "factorHits", "symbolicHits", "laggedBuilds", "residual"};
+    mxArray *out = mxCreateStructMatrix(1, 1, sizeof(fields)/sizeof(fields[0]), fields);
     mxSetField(out, 0, "success", mxCreateLogicalScalar(true));
     mxSetField(out, 0, "id", mxCreateDoubleScalar(static_cast<double>(trial.id)));
     mxSetField(out, 0, "time", mxCreateDoubleScalar(trial.time));
@@ -321,6 +337,18 @@ mxArray *solveStatusStruct(const SessionGateway &gateway)
     mxSetField(out, 0, "rightHandSideAssemblyCount",
                mxCreateDoubleScalar(solver.rightHandSideAssemblyCount()));
     mxSetField(out, 0, "nativeInstanced", mxCreateLogicalScalar(solver.hasNativeSessionResult()));
+    const auto stats = solver.nativeStatistics();
+    mxSetField(out, 0, "nativeSolver", mxCreateString(session.nativeSolver().c_str()));
+    mxSetField(out, 0, "nativePartition", mxCreateString(session.nativePartition().c_str()));
+    mxSetField(out, 0, "coldRetry", mxCreateLogicalScalar(stats.coldRetry));
+    mxSetField(out, 0, "assemblies", mxCreateDoubleScalar(stats.assemblies));
+    mxSetField(out, 0, "iterations", mxCreateDoubleScalar(stats.iterations));
+    mxSetField(out, 0, "retainedDofs", mxCreateDoubleScalar(stats.retainedDofs));
+    mxSetField(out, 0, "factorBuilds", mxCreateDoubleScalar(stats.factorBuilds));
+    mxSetField(out, 0, "factorHits", mxCreateDoubleScalar(stats.factorHits));
+    mxSetField(out, 0, "symbolicHits", mxCreateDoubleScalar(stats.symbolicHits));
+    mxSetField(out, 0, "laggedBuilds", mxCreateDoubleScalar(stats.laggedBuilds));
+    mxSetField(out, 0, "residual", mxCreateDoubleScalar(stats.residual));
     const auto &first = solver.nativeSolveReport().first;
     mxSetField(out, 0, "warmStartUsed",
                mxCreateLogicalScalar(first.seedUsed &&
@@ -340,10 +368,11 @@ try {
         return;
     }
     if (command == "newtiled") {
-        if ((nrhs != 2 && nrhs != 3) || nlhs != 1)
-            throw std::invalid_argument("newtiled requires a filename, optional cache path and one output");
-        const auto cache = nrhs == 3 ? stringValue(prhs[2], "cache filename") : std::string();
-        plhs[0] = convertPtr2Mat(SessionGateway::createTiled(stringValue(prhs[1], "filename"), cache).release());
+        if (nrhs < 2 || nrhs > 4 || nlhs != 1)
+            throw std::invalid_argument("newtiled requires a filename, optional cache path, rotor frame flag and one output");
+        const auto cache = nrhs >= 3 ? stringValue(prhs[2], "cache filename") : std::string();
+        plhs[0] = convertPtr2Mat(SessionGateway::createTiled(
+            stringValue(prhs[1], "filename"), cache, nrhs == 4 && booleanValue(prhs[3])).release());
         return;
     }
     if (nrhs < 2) throw std::invalid_argument("second input must be a session handle");
@@ -354,11 +383,38 @@ try {
     else if (command == "mesh") {
         const auto count = session.prepareMesh();
         if (nlhs) plhs[0] = mxCreateDoubleScalar(count);
+    } else if (command == "nativesolver") {
+        if (nrhs != 5 || nlhs) throw std::invalid_argument("expected method, partition and air material");
+        session.setNativeSolver(stringValue(prhs[2], "method"), stringValue(prhs[3], "partition"),
+                                stringValue(prhs[4], "rotor air material"));
+        gateway->reject();
+    } else if (command == "templateordering") {
+        if (nrhs != 3 || nlhs) throw std::invalid_argument("expected one ordering flag");
+        gateway->setTemplateOrdering(booleanValue(prhs[2]));
+    } else if (command == "eccentric") {
+        if (nrhs != 5 || nlhs || !mxIsStruct(prhs[4]) || mxGetNumberOfElements(prhs[4]) != 1 ||
+            mxIsComplex(prhs[3]))
+            throw std::invalid_argument("expected gap name, real angle and scalar motion struct");
+        std::map<std::string, double> values;
+        for (int i = 0; i < mxGetNumberOfFields(prhs[4]); ++i) {
+            const auto *field = mxGetFieldByNumber(prhs[4], 0, i);
+            const auto *name = mxGetFieldNameByNumber(prhs[4], i);
+            if (!field || mxIsComplex(field))
+                throw std::invalid_argument("motion requires real scalar fields");
+            values.emplace(name, scalarValue(field, name));
+        }
+        const auto motion = femm::AnalysisSession::RotorMotion::fromFields(values);
+        session.setEccentricPosition(session.model().airGap(stringValue(prhs[2], "gap name")),
+                                      motion, scalarValue(prhs[3], "mechanical angle"));
+        gateway->reject();
     } else if (command == "nativeinstanced" || command == "nativewarmstart") {
         if (nrhs != 3) throw std::invalid_argument(command + " requires one boolean");
         const bool enabled = booleanValue(prhs[2]);
-        if (command == "nativeinstanced") session.setNativeInstanced(enabled);
-        else session.setNativeWarmStart(enabled);
+        if (command == "nativeinstanced") {
+            const bool changed = enabled != session.nativeInstanced();
+            session.setNativeInstanced(enabled);
+            if (changed) gateway->reject();
+        } else session.setNativeWarmStart(enabled);
     }
     else if (command == "frequency") session.setFrequency(scalarValue(prhs[2], "frequency"));
     else if (command == "time") session.setTime(scalarValue(prhs[2], "time"));
@@ -370,7 +426,12 @@ try {
         else if (kind == "open") session.setCircuitOpen(id);
         else if (kind == "coupled") session.setCircuitCoupled(id);
         else throw std::invalid_argument("constraint must be current, voltage, open, or coupled");
-    } else if (command == "age") session.setAirGapAngle(session.model().airGap(stringValue(prhs[2], "AGE name")), scalarValue(prhs[3], "inner angle"), scalarValue(prhs[4], "outer angle"));
+        gateway->reject();
+    } else if (command == "age") {
+        session.setAirGapAngle(session.model().airGap(stringValue(prhs[2], "AGE name")),
+                               scalarValue(prhs[3], "inner angle"), scalarValue(prhs[4], "outer angle"));
+        gateway->reject();
+    }
     else if (command == "instance") gateway->instanceRotational(
         scalarValue(prhs[2], "centerX"), scalarValue(prhs[3], "centerY"),
         scalarValue(prhs[4], "instanceCount"), scalarValue(prhs[5], "totalAngle"));

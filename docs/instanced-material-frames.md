@@ -57,3 +57,34 @@ and solves on a mirrored eight-tile magnet and circuit ring. It also checks
 the materialized solution and mirror symmetry of the original potentials.
 Relative mirror errors were below 4e-15 with legacy and PETSc. The
 `logical_mesh_view` test covers side markers and rejects reflected local AGE.
+
+## J6 displaced frames and winding area
+
+The default frame still follows the instance's rigid placement. For a
+uniform Cartesian affine map set `Displacement2D::followAffineRotation`
+to rotate material axes and constant magnetisation by the proper polar
+factor of $F=I+\nabla u$. Its angle is
+$\operatorname{atan2}(F_{21}-F_{12},F_{11}+F_{22})$. A template-frame
+rotation changes sign across a reflection. The opt-in rejects folded or
+spatially varying functions. A single label cannot carry several different
+local rotations. A stretch changes geometry while retaining the specified
+principal material properties.
+
+A Lua magnet direction normally uses the actual world centroid. For a
+radial magnet following a displaced centre set `magnetisationOriginMetres`
+on its `CMBlockLabel` prototype to the centre in template metres and
+use `MagDirFctn = "theta"`. Preparation maps the centre into world
+metres. Both planar static solvers and in-memory FPProc subtract it
+from the centroid before computing the expression variables. The
+coordinate axes remain parallel to world axes and the expression still
+returns world degrees. The local centre is an in-memory option. The
+session rejects legacy answer export when it would lose this information.
+
+The [distortion regression](../cfemm/fsolver/test/analysis_session_distortion_test.cpp)
+checks millimetre drawing coordinates, translated magnet angles against
+constant per-triangle directions, and an affine anisotropic tile against
+a stretched and rigidly rotated control. It checks the existing area
+normalisation with two opposite 10-turn coils carrying 2 A. One area
+changes from 1 to 1.5 to 0.75 square metres. The integral of current
+density remains +20 and −20 A-turns. Independent explicit templates
+and the H1/H2 native path agree on fields, linkage and energy.
