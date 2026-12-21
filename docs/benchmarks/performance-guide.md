@@ -6,6 +6,11 @@ build. Today's untiled solver alone was 3.2× and 3.4× faster.
 See the [historical comparison](#from-pre-instancing-xfemm-to-the-current-solver)
 for the intermediate stages, memory and accuracy.
 
+**On the 60° sector**, the best six-point nonlinear times came from warm
+GAMG, with gains of 5.44× coarse and 5.66× dense over historical xfemm.
+[Sector mesh counts and timings](#sector-over-six-points) include the
+linear cases where implicit condensation won.
+
 **On today's full ring, native tiling cut median solve time by 26% on
 the coarse mesh and 16% on the dense mesh.** Peak process memory fell
 54% and 51%. These are loaded cold solves with packed PCG. Each pair
@@ -99,6 +104,21 @@ cold native solve does not extend to every repeated workflow.
 
 ### Sector over six points
 
+The periodic 60° model contains one rotor tile and six stator tiles.
+These are direct sector timings. The same six drives are applied to the
+untiled sector and to the tiled one, so the unbalanced phase excitation
+also repeats every 60°. A local fault that breaks periodicity needs the
+full ring.
+
+| Mesh | Untiled nodes | Tiled nodes | Difference | Untiled triangles | Tiled triangles |
+|---|---:|---:|---:|---:|---:|
+| Coarse | 19,052 | 19,061 | +9 (+0.047%) | 37,333 | 37,320 |
+| Dense | 40,313 | 40,329 | +16 (+0.040%) | 79,776 | 79,750 |
+
+The 32 [sector series](history/history-summary.csv) from the historical
+comparison were rechecked using the saved fields and AGE data. Each
+entry below is mean seconds for all six points / maximum peak MiB.
+
 | Steel · mesh | Historical | Current untiled | Warm native | Condensed | Untiled gain | Warm gain | Condensed gain | Condensed time vs warm |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | linear · coarse | 8.81 / 48 | 5.30 / 47 | 3.36 / 50 | 2.61 / 63 | 1.66× | 2.62× | 3.38× | -22.4% |
@@ -106,10 +126,65 @@ cold native solve does not extend to every repeated workflow.
 | nonlinear · coarse | 88.81 / 56 | 41.39 / 57 | 16.33 / 74 | 21.05 / 68 | 2.15× | 5.44× | 4.22× | +28.9% |
 | nonlinear · dense | 193.20 / 117 | 90.43 / 118 | 34.14 / 131 | 42.66 / 122 | 2.14× | 5.66× | 4.53× | +25.0% |
 
-Warm implicit tiles led these linear sector comparisons. For nonlinear
-sectors warm GAMG was fastest at both sizes. The exact Newton tiles saved
-some peak memory but took 25–29% longer. These choices were specified
-using the earlier matched study before running the historical comparison.
+**Linear steel.** Warm implicit tiles saved 22% coarse and 19% dense
+against warm packed PCG, costing an extra 13 and 29 MiB of peak memory.
+To find when the setup paid for itself, compare each cumulative time
+including setup with the warm ordinary total at the same point. The
+first sustained lead came at points 2 and 3 in the two coarse runs,
+and 4 and 3 in the dense runs. Those counts depend on the sequence.
+
+**Nonlinear steel.** Warm GAMG was fastest at both sizes. The dense
+sector went from 193.2 to 90.4 s on unchanged untiled triangles, then to
+34.1 s using warm native GAMG. Exact Newton tiles took 42.7 s. They
+saved 6 MiB coarse and 9 MiB dense against GAMG but took 25–29% longer.
+They never established a sustained lead in either order. The two
+historical-to-GAMG ratios were 5.38–5.50× coarse and 5.23–6.08× dense.
+
+**Accuracy.** All 48 pairs of historical and current untiled sector
+fields matched byte for byte. In the 96 native solves the largest torque
+difference against the expanded tiled mesh was below 7 × 10⁻¹⁰ N m.
+Between independently meshed nonlinear sectors it was 0.159 N m coarse
+and 0.039 N m dense. The [regional counts](#what-equal-node-counts-leave-out)
+show why the matched node totals alone cannot establish accuracy.
+Resultant AGE force is only compared on the full ring.
+
+### Sector storage at 5 A
+
+**Packed PCG won all 12 pairs** on the sector. The ratio of mean solve
+times ranged from 1.79× to 1.94× coarse and 1.59× to 2.16× dense.
+This measures a single native solve on the packed-PCG revision,
+at 5° with currents (+5, −2.5, −2.5) A. Each pair has identical
+triangles. Both modes use a 10⁻¹² linear tolerance, a 4,000-iteration
+cap and 10⁻⁸ nonlinear precision. Setup and FPProc are outside this
+clock. The harness also holds an expanded reference mesh, so peak RSS
+should only be compared within this experiment.
+
+CM is Cuthill–McKee and RCM reverses its permutation. For each ordering,
+the ratio column divides mean linked time by mean packed time. The two
+paired ratios show the effect of running linked first and packed first.
+Peak MiB is the highest observed process RSS for each mode.
+
+| Mesh · order | Iterations | Linked mean s | Packed mean s | Ratio | Linked first / packed first | Linked / packed peak MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| coarse · CM | 4230 | 7.28 | 3.76 | 1.94× | 1.80× / 2.08× | 35.5 / 36.9 |
+| coarse · RCM | 4232 | 6.25 | 3.49 | 1.79× | 1.82× / 1.77× | 35.5 / 36.9 |
+| coarse · template | 4193 | 6.26 | 3.29 | 1.90× | 1.82× / 1.99× | 35.6 / 36.9 |
+| dense · CM | 5117 | 19.10 | 9.24 | 2.07× | 2.01× / 2.13× | 70.1 / 73.1 |
+| dense · RCM | 5113 | 18.13 | 8.39 | 2.16× | 2.02× / 2.29× | 70.1 / 73.3 |
+| dense · template | 5016 | 15.15 | 9.55 | 1.59× | 1.87× / 1.38× | 68.2 / 71.5 |
+
+All 12 dense solves reproduced the [archived](packed-pcg.csv) per-step
+iteration counts and field hashes. The earlier dense speedups were
+1.90× CM, 2.08× RCM and 1.95× template. On the shared Xeon the dense
+template ratio varied from 1.38× to 1.87×, so two pairs give little
+basis for ranking the orderings by time. The coarse replay is new.
+Within each ordering the four fields were byte-identical at each
+resolution. After matching coordinates across orderings, the largest
+relative L2 difference from CM was below 6.1 × 10⁻¹¹.
+
+[Coarse runs](history/storage-sector-coarse.csv) ·
+[Dense runs](history/storage-sector-dense.csv) ·
+[Reproduction](history/README.md#sector-storage-replay-at-5-a)
 
 ### How the correctness fixes affect the comparison
 

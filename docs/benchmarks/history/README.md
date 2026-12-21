@@ -131,6 +131,26 @@ changing builds. The six-point native processes retain the matched
 process and enforce the same 5 GiB RSS check for all rows. The benchmark
 uses no MATLAB, Octave or RNFoundry installation.
 
+### Recheck the sector alone
+
+The [60° sector results](../performance-guide.md#sector-over-six-points)
+reuse the original six-point exports. To repeat just this subset, follow
+the build commands above and add `--sector` to the replay and report
+commands. In the reference generation loop select `div == 6`. If the
+complete replay and reference banks already exist, only the report step
+is needed. Keep the subset in a separate output directory.
+
+```bash
+python3 -B "$h/replay.py" "$r" --sector
+mkdir -p "$r/sector-report"
+python3 -B "$h/report.py" "$r" ../matched/results "$r/sector-report" --sector
+```
+
+For each execution order, compare `cumulative_s` in history.csv for
+`implicit-seed` versus `seed` (linear) and `tiles-seed` versus
+`gamg-seed` (nonlinear). Use the [sustained lead](../linear_sweep.py)
+rule, counting from one and including setup at the first point.
+
 ## Isolating PCG storage
 
 [PR #124](https://github.com/crobarcro/xfemm/pull/124) describes a temporary
@@ -155,6 +175,31 @@ cmake -G Ninja -S "$r/storage/cfemm" -B "$r/build-storage" \
 cmake --build "$r/build-storage" --target native_machine_g5_5_test
 python3 -B "$h/storage.py" "$r/storage" --run "$r"
 ```
+
+### Sector storage replay at 5 A
+
+Build a fresh instrumented checkout with the steps above through
+`cmake --build`. Use these commands for the 60° runs. They use the
+same two resolutions as the six-point comparisons. The dense input
+is the original fixture. The coarse one uses the matched 15° minimum
+angle and 0.001265625 m size override. The mesh must have periodic
+constraints and pass both the node and triangle count checks.
+
+```bash
+for mesh in dense coarse; do
+    python3 -B "$h/storage.py" "$r/storage" --run "$r/sector-$mesh" --sector "$mesh"
+done
+```
+
+Each resolution uses CM, reversed CM and template order. Reverse the
+global CM permutation before constructing the inverse and computing
+bandwidth. Each group runs linked, packed, packed, linked. Require
+identical iteration sequences and byte-identical fields within a group.
+Across orderings, match coordinates bijectively to CM within 10⁻¹² m
+and check relative L2 potential error against 10⁻⁷. Dense rows also
+record whether iterations and the field hash reproduce the
+[earlier sector archive](../packed-pcg.csv). Coarse rows leave both
+archive checks empty because there was no corresponding measurement.
 
 ## Regression checks
 

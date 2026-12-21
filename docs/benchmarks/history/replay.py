@@ -45,8 +45,14 @@ def conventional(root, data, div, label):
     marker.write_text(spec)
 
 
-def run(root):
-    for density, div, steel in matched.groups():
+def groups(sector):
+    for group in matched.groups():
+        if not sector or group[1] == 6:
+            yield group
+
+
+def run(root, sector=False):
+    for density, div, steel in groups(sector):
         cases = {c[0]: c for c in matched.series_cases(steel, div)}
         variants = controls(div, steel)
         for order in ("forward", "reverse"):
@@ -69,4 +75,5 @@ def run(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    run(parser.parse_args().root)
+    parser.add_argument("--sector", action="store_true", help="limit the replay to 60 degrees")
+    run(**vars(parser.parse_args()))
