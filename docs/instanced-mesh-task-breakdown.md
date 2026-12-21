@@ -811,7 +811,10 @@ a named workload, comparator and stop condition before implementation.
   supports a two-worker experiment. Local elimination and insertion
   took 35% of total time. Compare with serial exact and both reusable
   GAMG orderings plus packed PCG. Stop if the proposed 10% saving,
-  memory or correctness checks fail. No parallel result yet.
+  memory or correctness checks fail.
+  [Bounded O2 results](benchmarks/paired-motion.md) show bitwise field
+  agreement and low RSS. End-to-end savings of 8.69% and −1.67%
+  missed the target in both orders. Stop without promotion.
 - [ ] **O3** Try hierarchical condensation for large interfaces. Measure
   additional fill and recovery cost against one level.
 - [ ] **O4** Differentiate condensed operators with respect to shape.
