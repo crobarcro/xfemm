@@ -1,6 +1,6 @@
 # O2 | Two workers on the moving ring
 
-**Keep serial exact Newton as the supported option.** Paired elimination
+**Keep serial exact Newton as the supported option.** On the dense ring, paired elimination
 saved 8.69% in one order and cost 1.67% in reverse. Both missed the
 [predeclared 10% target](fixed-motion.md#decision-and-stop-conditions). The
 prototype remains an opt-in backend experiment. No new solver selector,
@@ -85,4 +85,36 @@ The manual extended workflow also offers `o2-motion-cost`.
 ```bash
 bash docs/benchmarks/motion_cost.sh /tmp/paired o2
 python3 -B docs/benchmarks/fixed_motion.py o2 /tmp/paired --output /tmp/paired
+```
+
+## Coarse ring
+
+[All coarse points](coarse-paired-motion.csv) · [Totals](coarse-paired-motion-summary.csv)
+
+Repeat on the 101,784-node, 200,616-triangle control from the
+[matched guide](performance-guide.md). Only the mesh settings change.
+The same checks passed on all 100 solves including repeats. There are
+5,340 trace rows and 1,491 pairs per run.
+
+| Method | Solve s 1 / 2 | Total s 1 / 2 | Peak MiB 1 / 2 |
+|---|---:|---:|---:|
+| Paired exact | 146.87 / 150.16 | 161.02 / 165.78 | 271.37 / 270.59 |
+| Serial exact | 155.65 / 172.34 | 169.20 / 186.10 | 267.67 / 267.63 |
+| Template GAMG | 216.43 / 176.94 | 232.86 / 191.41 | 304.43 / 318.12 |
+| Global GAMG | 173.67 / 196.24 | 186.45 / 210.09 | 320.52 / 320.52 |
+| Packed PCG | 256.59 / 276.68 | 270.14 / 291.64 | 203.96 / 203.96 |
+
+The paired local wall clock was 19.27 / 20.75 s against 27.99 /
+31.91 s serial. The sum of within-pair imbalances was 4.36 / 5.01 s.
+Peak memory increased by 3.70 / 2.96 MiB. End-to-end savings were
+4.84% / 10.92%. The second run saved more time overall than the entire
+local improvement. Other timing variation therefore contributed to
+passing the threshold once. The requirement to pass twice still fails.
+
+To reproduce, use source `482a72930994c1185ccd7f2b5f0d54ff4ae98c13`
+and the same build and environment as above.
+
+```bash
+bash docs/benchmarks/motion_cost.sh /tmp/coarse-o2 coarse-o2
+python3 -B docs/benchmarks/fixed_motion.py o2 /tmp/coarse-o2 --coarse --output /tmp/coarse-o2
 ```

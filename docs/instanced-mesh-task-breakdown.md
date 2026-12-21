@@ -814,7 +814,8 @@ a named workload, comparator and stop condition before implementation.
   memory or correctness checks fail.
   [Bounded O2 results](benchmarks/paired-motion.md) show bitwise field
   agreement and low RSS. End-to-end savings of 8.69% and −1.67%
-  missed the target in both orders. Stop without promotion.
+  missed the dense target in both orders. The coarse mesh saved
+  4.84% and 10.92%, meeting the target only once. Stop without promotion.
 - [ ] **O3** Try hierarchical condensation for large interfaces. Measure
   additional fill and recovery cost against one level.
 - [ ] **O4** Differentiate condensed operators with respect to shape.
