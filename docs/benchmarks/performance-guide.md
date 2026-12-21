@@ -647,7 +647,7 @@ uses the previous field. RSS covers the entire process.
 | Dense · template GAMG | 410.23 / 384.13 | 442.05 / 413.75 | 707.2 / 707.3 | −39% / −45% |
 | Dense · exact tiles | 312.10 / 327.61 | 342.13 / 358.51 | 612.1 / 611.6 | −53% / −52% |
 
-**The best ordinary solver matters.** On the coarse ring, exact tiles
+**These measurements predate PETSc air-gap preallocation.** On the coarse ring, exact tiles
 took 5.3% longer than the best GAMG order in run 1 and 25.4% less in
 run 2. Against the fastest ordinary cumulative time at each prefix,
 there was no sustained lead in run 1 and a lead from the first point in
@@ -671,6 +671,24 @@ bash docs/benchmarks/motion_cost.sh /tmp/coarse coarse
 python3 -B docs/benchmarks/fixed_motion.py report /tmp/coarse --coarse --output /tmp/coarse
 # For the original dense controls use stator and omit --coarse.
 ```
+
+### PETSc air-gap preallocation
+
+The [paired dense-ring rerun for #155](petsc-assembly.md) used the
+same triangles and motion with both orderings. Reserving the sliding
+stencil removed 12,960 sparse matrix reallocations per sweep. Explicit
+matrix finalisation took less than 0.23 s over all nine poses.
+
+| Ordering | Total s before → after, run 1 | Total s before → after, reverse | Peak MiB before → after, maximum |
+|---|---:|---:|---:|
+| Template | 400.55 → 304.20 | 435.32 → 337.00 | 706.8 → 676.7 |
+| Global | 423.69 → 304.40 | 495.51 → 277.56 | 754.4 → 676.0 |
+
+Serial exact now took 18.8% / 18.5% longer than the fastest ordinary
+path on the dense moving ring. The two-worker prototype took 0.4%
+longer / 4.1% less. Neither showed a consistent end-to-end win over
+the updated ordinary solver. The coarse, sector and historical tables
+above retain their original measurements.
 
 ### Two-worker experiment
 
@@ -705,6 +723,7 @@ that each technique extends. A simulation can combine several rows.
 | [Packed PCG](packed-pcg.md) | Linked sparse rows and SSOR | Pack the assembled sparse rows for repeated real PCG passes. This trades conversion and extra memory for more sequential access, while preserving the iteration sequence within one ordering. |
 | [Template ordering](../template-ordering.md) | Global Cuthill–McKee (CM) or reversed CM | Traverse each template with reverse CM once. Replay the order, numbering each weld on first visit. This saves setup work but the closing seam can span much of the matrix. |
 | [PETSc CG and GAMG](../native-multigrid.md) | Packed PCG or PETSc incomplete LU (ILU) | Use a multilevel preconditioner on the assembled graph. Reusable GAMG can keep interpolation across Newton updates within an attempt. An entire hierarchy is not carried across moving geometries. |
+| [Native PETSc air-gap preallocation](petsc-assembly.md) | Uniform 16-entry sparse row allowance | Reserve additional space on air-gap rows in solver order for overlapping five-node windows on both rings. The allocation changes before assembly. The graph, arithmetic and iteration history stay the same. |
 | H1 geometric cache | Recompute every triangle contribution | Share eligible isotropic stiffness geometry after checking actual welded coordinates. Material coefficients, local sources and unsupported elements still need their own evaluation. |
 | H2 volume batching | Independent element visits | Group compatible material, circuit and magnetisation cases and retain constant linear contributions during a nonlinear attempt. H12 combines batching with H1. The two caches save different work. |
 | [H4–H5 and I2–I7](../instanced-mesh-identities.md) | One coarse mesh identity | Track topology, layout, coordinates, frames, interfaces, coefficients and loads separately. Immutable coordinates, atomic group edits, explicit ownership and separate insertion let the same element kernel serve ordinary and partitioned solves. Frame handling protects rotated materials. |
@@ -759,8 +778,8 @@ interpolation reuse within a nonlinear attempt. Template GAMG then
 changes the order. H1 and H2 each start from Template GAMG. Neither
 alone consistently improved the total. Check the volume assembly time
 in the CSV separately from constraint insertion, preconditioning and
-linear iterations. [Issue #155](https://github.com/crobarcro/xfemm/issues/155)
-tracks PETSc assembly. [PETSc convergence](petsc-322-ring.md) depends
+linear iterations. The [#155 profile](petsc-assembly.md) separates
+these phases on the dense moving ring. [PETSc convergence](petsc-322-ring.md) depends
 on the version, precision and iteration ceiling.
 
 ### Condensation and motion

@@ -1,5 +1,9 @@
 # O2 | Two workers on the moving ring
 
+**Follow-up.** The [air-gap preallocation study](petsc-assembly.md)
+repeated the dense comparison against faster ordinary PETSc controls.
+O2 beat serial exact twice but beat the best ordinary total only once.
+
 **Keep serial exact Newton as the supported option.** On the dense ring, paired elimination
 saved 8.69% in one order and cost 1.67% in reverse. Both missed the
 [predeclared 10% target](fixed-motion.md#decision-and-stop-conditions). The

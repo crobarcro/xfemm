@@ -1,5 +1,9 @@
 # Stator-fixed eccentricity over one pole pitch
 
+**Historical control.** The [PETSc assembly rerun](petsc-assembly.md)
+found the cost in air-gap matrix growth. With sparse row reservations,
+ordinary GAMG beat serial exact over nine positions in both orders.
+
 [Series totals](fixed-motion-summary.csv) · [Points and errors](fixed-motion.csv) ·
 [Runner](motion_cost.sh) · [Input and checks](fixed_motion.py) ·
 [Earlier rotor-fixed sweep](motion-cost.md)
