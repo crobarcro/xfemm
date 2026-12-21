@@ -28,6 +28,7 @@ bool CoordinateSnapshot::build(const InstancedMesh &instanced,
 
     m_templates = instanced.templates;
     m_instances = instanced.instances;
+    m_displacements = instanced.displacements;
     const auto instanceCount = m_instances.size();
     // The first instance/local occurrence supplies each canonical node.
     // Store only subsequent occurrences as exceptions.
@@ -58,7 +59,7 @@ bool CoordinateSnapshot::build(const InstancedMesh &instanced,
     }
     m_instanceNodeBase[instanceCount] = nextNode;
     m_nodeCount = nextNode;
-    return true;
+    return m_displacements.empty() || checkDistortion(instanced, diagnostics);
 }
 
 MeshIndex CoordinateSnapshot::nodeFor(std::size_t instance, MeshIndex localNode) const
@@ -107,7 +108,7 @@ void CoordinateSnapshot::evaluate(std::size_t i, MeshIndex local, double &x, dou
 {
     const auto &instance = m_instances[i];
     const auto &point = m_templates[instance.templateIndex].localMesh.nodes[local];
-    instance.transform.applyPoint(point.x, point.y, x, y);
+    placedPoint(instance.transform, m_displacements, i, point.x, point.y, x, y);
 }
 
 void CoordinateSnapshot::allNodeCoordinates(std::vector<double> &x, std::vector<double> &y) const
@@ -567,6 +568,7 @@ std::size_t LogicalMeshView::storedByteCount() const
     }
     for (const auto &sides : m_templateSides)
         bytes += sizeof(sides) + sides.size() * sizeof(sides.front());
+    bytes += m_coordinates.m_displacements.size() * sizeof(Displacements::value_type);
     bytes += m_coordinates.m_instances.size() * sizeof(MeshInstance);
     for (const auto &instance : m_coordinates.m_instances)
         bytes += instance.seamConnections.size() * sizeof(SeamConnection);

@@ -1,0 +1,130 @@
+"""Exercise the public session with the same full annulus as the MEX tests."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from xfemm import FemmSession, SessionStateError, XfemmError
+
+
+MODEL = Path(__file__).parents[2] / "mfemm" / "testing" / "tiled_motion.json"
+MOTION = dict(rotorRadius=.04001, fixedRadius=.04299, dynamicX=.0003,
+              staticY=-.0002, radialAmplitude=.00012, phaseDegrees=17.)
+
+
+def drive(s):
+    s.setNativeInstanced(True)
+    s.setNativeWarmStart(True)
+    s.setTemplateOrdering(True)
+    for circuit, amps in zip(("field", "armature", "slot"), (60., 36., 31.)):
+        s.setCircuit(circuit, "current", amps)
+    s.setEccentricPosition("band", 13.125, MOTION)
+
+
+def loads(s):
+    return np.array([*s.gapintegral("band", 1), s.gapintegral("band", 0)])
+
+
+def test_motion_sequence(tmp_path):
+    cache = tmp_path / "motion.mesh"
+    source = MODEL.read_bytes()
+    with FemmSession(MODEL, template_cache=cache) as s:
+        with pytest.raises(RuntimeError, match="enable native"):
+            s.setNativeSolver("newton")
+        drive(s)
+        # Compare on the very same triangles even if refinement differs
+        # between toolchains. Switching methods must clear the ordinary seed.
+        assert s.solve()["nativeSolver"] == "ordinary"
+        ordinary = loads(s)
+        reference = s.result()["A"]
+        s.setNativeSolver("newton", "panels", "air")
+        first = s.solve()
+        assert first["nativeSolver"] == "newton" and first["nativePartition"] == "panels"
+        assert not first["warmStartUsed"] and not first["coldRetry"]
+        assert first["factorBuilds"] > first["symbolicHits"] > 0
+        assert 0 < first["retainedDofs"] < first["nodeCount"]
+        assert 0 <= first["residual"] <= 1e-11
+        assert not s.instancedInfo()["postProcessorReady"]
+        with pytest.raises(ValueError, match="native warm starts"):
+            s.accept()
+        initial = s.result()
+        np.testing.assert_allclose(initial["current"], [60, 36, 31], atol=1e-10)
+        expected = loads(s)
+        print("motion nodes", first["nodeCount"], "ordinary", ordinary, "recovered", expected)
+        np.testing.assert_allclose(initial["A"], reference, atol=1e-7)
+        np.testing.assert_allclose(expected, ordinary, atol=1e-6)
+        # Archived ordinary solves on the N5 and Ubuntu 26.04 meshes.
+        # Keep the original absolute limit on each known discretisation.
+        anchors = {
+            17216: [.92310161, 2.74257021, -7.17401174],
+            17188: [.92256466, 2.74268089, -7.17389847],
+        }
+        assert first["nodeCount"] in anchors, "check ordinary loads on new motion discretisation"
+        np.testing.assert_allclose(expected, anchors[first["nodeCount"]], atol=1e-5)
+        for options in [("explicit",), ("hybrid", "panels", "air"), ("newton", "tiles", "air"),
+                        ("lagged", "global", "air"), ("newton", "global", "steel"),
+                        ("newton", "global"), ("newton", "guess"), ("missing",)]:
+            with pytest.raises(ValueError):
+                s.setNativeSolver(*options)
+        with pytest.raises(RuntimeError, match="ordinary"):
+            s.setNativeInstanced(False)
+        for bad in [{}, dict(MOTION, order=2.5), dict(MOTION, x=0.),
+                    dict(MOTION, phaseDegrees=np.inf), dict(MOTION, fixedRadius=.06)]:
+            with pytest.raises(ValueError):
+                s.setEccentricPosition("band", 25, bad)
+        with pytest.raises(RuntimeError, match="clearance"):
+            s.setEccentricPosition("band", 25, dict(MOTION, dynamicX=.005))
+        info = s.instancedInfo()
+        assert info["movementRejected"] and info["minimumClearanceMetres"] > 0
+        assert info["minimumAreaRatio"] > 0 and info["minimumAngleDegrees"] > 0
+        np.testing.assert_array_equal(s.result()["A"], initial["A"])
+        np.testing.assert_array_equal(loads(s), expected)
+        repeat = s.solve()
+        assert repeat["warmStartUsed"] and repeat["assemblies"] == 1 and not repeat["iterations"]
+        s.setCircuit("slot", "current", 32.)
+        changed = s.solve()
+        assert changed["warmStartUsed"] and not changed["coldRetry"]
+        s.setEccentricPosition("band", 15., dict(MOTION, staticY=0.))
+        with pytest.raises(SessionStateError):
+            s.result()
+        assert not s.solve()["warmStartUsed"]
+        assert s.instancedInfo()["nativeOrderingBuildCount"] == 1
+        assert s.instancedInfo()["materializationCount"] == 0
+        with FemmSession(MODEL, template_cache=cache) as fresh:
+            drive(fresh)
+            fresh.setCircuit("slot", "current", 32.)
+            fresh.setEccentricPosition("band", 15., dict(MOTION, staticY=0.))
+            assert fresh.solve()["nativeSolver"] == "ordinary"
+            np.testing.assert_allclose(s.result()["A"], fresh.result()["A"], atol=1e-7)
+            np.testing.assert_allclose(loads(s), loads(fresh), atol=1e-6)
+    assert MODEL.read_bytes() == source
+    with pytest.raises(XfemmError, match="magnetisation"):
+        FemmSession(MODEL, rotor_frame=True)
+
+
+def test_recovery_and_switching(tmp_path):
+    model = json.loads(MODEL.read_text())
+    del model["materials"][0]["bh"]
+    linear = tmp_path / "linear.json"
+    linear.write_text(json.dumps(model))
+    with FemmSession(linear) as s:
+        drive(s)
+        with pytest.raises(ValueError, match="B-H"):
+            s.setNativeSolver("newton")
+        s.setNativeSolver("linear")
+        assert not s.solve()["warmStartUsed"]
+        reference = s.result()
+        for method in ("explicit", "implicit"):
+            for air in ("global", "panels"):
+                s.setNativeSolver(method, air, "air")
+                first = s.solve()
+                assert first["factorBuilds"] and not first["warmStartUsed"]
+                assert first["nativeSolver"] == method and first["nativePartition"] == air
+                np.testing.assert_allclose(s.result()["A"], reference["A"], atol=1e-7)
+                again = s.solve()
+                assert again["warmStartUsed"] and again["factorHits"] and not again["factorBuilds"]
+        s.setNativeSolver("ordinary")
+        s.setNativeInstanced(False)
+        assert not s.solve()["nativeInstanced"]

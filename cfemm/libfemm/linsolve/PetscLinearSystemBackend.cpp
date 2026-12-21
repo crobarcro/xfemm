@@ -116,6 +116,7 @@ struct PetscImpl
     std::vector<PetscScalar> rhsBuf;
     std::vector<PetscScalar> solBuf;
 
+    std::vector<PetscInt> rowSizes;
     int n = 0;
     double precision = 1e-8;
     bool reusableMultigrid = false;
@@ -134,7 +135,8 @@ bool create_matrix(const PetscImpl &impl, Mat &mat)
     const PetscInt initial_nnz = std::min<PetscInt>(impl.n, 16);
     Mat created = nullptr;
     const PetscErrorCode ierr =
-        MatCreateSeqAIJ(PETSC_COMM_SELF, impl.n, impl.n, initial_nnz, nullptr, &created);
+        MatCreateSeqAIJ(PETSC_COMM_SELF, impl.n, impl.n, initial_nnz,
+                        impl.rowSizes.empty() ? nullptr : impl.rowSizes.data(), &created);
     if (ierr || MatSetOption(created, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE))
     {
         if (created) MatDestroy(&created);
@@ -201,6 +203,17 @@ bool PetscLinearSystemBackend<Scalar>::enableReusableMultigrid()
         return false;
     m_impl->reusableMultigrid = true;
     return true;
+}
+
+template <typename Scalar>
+bool PetscLinearSystemBackend<Scalar>::createWithRowSizes(const std::vector<int> &sizes)
+{
+    if (m_impl->A || sizes.empty())
+        return false;
+    m_impl->rowSizes.assign(sizes.begin(), sizes.end());
+    const bool ok = create(static_cast<int>(sizes.size()), 0);
+    m_impl->rowSizes.clear();
+    return ok;
 }
 
 template <typename Scalar>

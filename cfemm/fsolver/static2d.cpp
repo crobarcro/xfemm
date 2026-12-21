@@ -526,7 +526,7 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
                 {
                     X += (CComplex)(meshnode[n[j]].x + I * meshnode[n[j]].y);
                 }
-                X = X/units[LengthUnits]/3.;
+                X = labellist[El->lbl].expressionPoint(X/units[LengthUnits]/3., femm::LengthConvMeters[LengthUnits]);
                 // generate the string using boost::format
 //                    fmatter % (X.re) % (X.im) % (arg(X)*180/PI) % (abs(X)) % (labellist[El->lbl].MagDirFctn);
                 // get the created string
