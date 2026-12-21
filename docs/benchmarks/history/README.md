@@ -155,3 +155,22 @@ cmake -G Ninja -S "$r/storage/cfemm" -B "$r/build-storage" \
 cmake --build "$r/build-storage" --target native_machine_g5_5_test
 python3 -B "$h/storage.py" "$r/storage" --run "$r"
 ```
+
+## Regression checks
+
+For the current build, build the test executables before running the
+focused AGE, winding, PCG and native equivalence checks. The machine
+packed-PCG test explicitly selects legacy in both runs.
+
+```bash
+cmake --build "$r/build-current"
+tests='legacy_pcg|instanced_mesh_airgap|instanced_mesh_sector|femmcli_antiperiodicBC_AGE_TorqueBenchmark.lua'
+tests="$tests|native_equivalence_harness|native_machine_packed_pcg|native_force_torque_equivalence"
+tests="$tests|native_circuit_energy_equivalence|native_circuit_rejected_step|native_matrix_field_equivalence"
+tests="$tests|tiled_model_airgap|native_age_relative_angles|native_static2d"
+tests="$tests|fpproc_snapshot_age_parity|a3_3_age_differential|fpproc_inmemory_circuit"
+for b in legacy petsc; do
+    XFEMM_SOLVER_BACKEND=$b ctest --test-dir "$r/build-current" \
+        --output-on-failure -R "^($tests)$"
+done
+```

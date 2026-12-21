@@ -2,7 +2,7 @@
 
 **Since before instancing, the six-point nonlinear full-ring workflow
 has sped up 12.4× coarse and 14.6× dense** against a corrected historical
-build. Today's untiled solver alone accounts for a 3.2× and 3.4× gain.
+build. Today's untiled solver alone was 3.2× and 3.4× faster.
 See the [historical comparison](#from-pre-instancing-xfemm-to-the-current-solver)
 for the intermediate stages, memory and accuracy.
 
@@ -32,6 +32,7 @@ ring method by 19% coarse and 16% dense. Warm GAMG won both nonlinear
 sectors. The eccentric ring results below show why resolution and the
 choice of control matter.
 
+[5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
 [Solver changes](#solver-and-assembly-changes) ·
 [Accuracy](#what-equal-node-counts-leave-out) ·
@@ -141,6 +142,35 @@ using the earlier matched study before running the historical comparison.
 [Source revisions, backports and commands](history/README.md) ·
 [64 series](history/history-summary.csv) · [384 points](history/history.csv) ·
 [24 raw diagnostics](history/diagnostics.csv)
+
+### Did the earlier speedup reproduce?
+
+**Packing helped in all four pairs. Its measured benefit here was
+1.86–2.42×.** The [original result](packed-pcg.md) was one linked
+and one packed native solve per ordering at 5 A and 5° on an AMD EPYC
+9V74. We [replayed the same revision and numerical work](history/README.md#isolating-pcg-storage)
+on the shared Xeon with both execution orders. The clock covers one
+native session solve on the 240,906-node full ring. It excludes meshing
+and post-processing. The linear tolerance was 10⁻¹², with the original
+10⁻⁸ nonlinear precision.
+
+| Ordering | Original ratio | Linked mean s | Packed mean s | Ratio of means | Linked first | Packed first |
+|---|---:|---:|---:|---:|---:|---:|
+| Global CM | 6.98× | 335.61 | 149.33 | 2.25× | 2.42× | 2.10× |
+| Template | 8.78× | 215.46 | 112.95 | 1.91× | 1.96× | 1.86× |
+
+All [eight runs](history/storage.csv) reproduced the published iteration
+counts at each of nine steps. Within each ordering the four final fields
+were byte-identical. The CM hash also matched the archived field hash.
+Packing added about 21 MiB. The linked solves were faster here than on
+the original host and the packed solves were slower. This experiment
+cannot separate the effects of hardware, scheduling and shared load.
+
+Use the original ratios as host-specific observations. The 12–15×
+nonlinear ring gains above answer a different question. They compare
+whole six-point workflows starting from the corrected untiled solver,
+including warm starts and condensation. Multiplying those gains by the
+packing speedup would count some of the same work twice.
 
 ## How the comparison works
 
