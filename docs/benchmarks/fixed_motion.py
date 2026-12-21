@@ -137,13 +137,39 @@ def compare_fixed(trial, control):
         compare(([p], fields[i]), ([reference[i]], arrays[i]), flux_limits=(1e-9, 1e-5))
 
 
-def report(root, output, *, mesh=DENSE):
+def check_pairs(trial, serial):
+    points, fields = trial
+    reference, arrays = serial
+    if not np.array_equal(fields.view(np.uint64), arrays.view(np.uint64)):
+        raise ValueError("non-deterministic paired coordinates or field")
+    for p, ref in zip(points, reference):
+        # The trace insertion sequence and every subsequent operation
+        # are serial. Reject even a small change to the Newton trajectory.
+        for key in ("assemblies", "iterations", "residual", "full_R", "trace_R", "private_R",
+                    "fx", "fy", "torque", "peak_T", "trial_peak_T", "flux0", "flux1", "flux2"):
+            if p[key] != ref[key]:
+                raise ValueError(f"paired {key} changed at {p['angle_deg']} degrees")
+        pairs = int(p["pairs"])
+        a, b, imbalance, wall = (float(p[key]) for key in
+                                  ("caller_s", "helper_s", "imbalance_s", "local_s"))
+        if (pairs != 21 * (int(p["assemblies"]) - 1) or max(a, b) > wall
+                or (pairs and min(a, b) <= 0) or (not pairs and (a or b or imbalance))
+                or not abs(a-b)-1e-9 <= imbalance <= a+b+1e-9):
+            raise ValueError("invalid paired work")
+
+
+def report(root, output, *, paired=False, mesh=DENSE):
     if (root / "stator.json").read_bytes() != recipe():
         raise ValueError("incorrect ring input")
     rows, totals = [], []
     previous = {}
     for run in (1, 2):
         series = {name: read_fixed(root, run, name, mesh=mesh) for name in (*CONTROLS, "exact")}
+        if paired:
+            series["paired"] = read_fixed(root, run, "paired", mesh=mesh)
+            check_pairs(series["paired"], series["exact"])
+            if previous:
+                check_pairs(series["paired"], previous["paired"])
         for name, trial in series.items():
             for control in CONTROLS:
                 compare_fixed(trial, series[control])
@@ -155,14 +181,22 @@ def report(root, output, *, mesh=DENSE):
             for key in ("edit_s", "solve_s", "assembly_s", "volume_s", "linear_s", "local_s",
                         "factor_s", "trace_assembly_s", "trace_s", "recovery_s", "post_s"):
                 result[key] = sum(float(p[key]) for p in points)
+            if result["variant"] == "paired":
+                result["pairs"] = sum(int(p["pairs"]) for p in points)
+                for key in ("caller_s", "helper_s", "imbalance_s"):
+                    result[key] = sum(float(p[key]) for p in points)
+                result["target_met"] = int(result["ratio_to_serial"] <= .9 and
+                                           result["ratio_to_best"] < 1.)
             totals.append(result)
         previous = series
-    write_tables(output, "coarse-motion" if mesh == COARSE else "fixed-motion", rows, totals)
+    prefix = ("coarse-paired-motion" if paired else "coarse-motion") if mesh == COARSE else (
+        "paired-motion" if paired else "fixed-motion")
+    write_tables(output, prefix, rows, totals)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "report"])
+    parser.add_argument("mode", choices=["prepare", "report", "o2"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--coarse", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -172,4 +206,4 @@ if __name__ == "__main__":
         print("stator.json SHA-256", hashlib.sha256(data).hexdigest())
         (args.root / "stator.json").write_bytes(data)
     else:
-        report(args.root, args.output or args.root, mesh=COARSE if args.coarse else DENSE)
+        report(args.root, args.output or args.root, paired=args.mode == "o2", mesh=COARSE if args.coarse else DENSE)

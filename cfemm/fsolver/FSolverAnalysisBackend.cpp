@@ -586,6 +586,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
+        newton.twoWorkers = m_twoWorkers;
         newton.lagged = m_laggedNewton;
         newton.trialLimit = m_laggedTrialLimit;
         newton.warmAssemblyLimit = m_newtonWarmLimit;

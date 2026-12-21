@@ -80,7 +80,7 @@ struct NativeNewtonCondensation {
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
     NativeSymbolicCache *symbolic = nullptr;
-    bool hybrid = false, lagged = false;
+    bool hybrid = false, lagged = false, twoWorkers = false;
     int trialLimit = NativeLaggedNewton::TrialLimit;
     static constexpr int DefaultWarmLimit = 25;
     int warmAssemblyLimit = DefaultWarmLimit;
@@ -93,7 +93,9 @@ struct NativeNewtonStep {
     std::size_t laggedBuilds = 0, laggedBytes = 0, applications = 0, products = 0;
     int restartedIterations = 0; // included in iterations
     double pcgResidual = -1.;
-    // Subsets of linearSeconds. Local elimination includes factorSeconds.
+    // Local wall time includes insertion. With two workers factorSeconds
+    // is the sum of both lanes and can exceed this wall time.
+    NativePairStatistics workers;
     double localSeconds = 0., traceAssemblySeconds = 0., traceSeconds = 0., recoverySeconds = 0.;
     double preconditionerSetupSeconds = 0., discardedSeconds = 0., snapshotSeconds = 0.;
     // Full Newton refactors on symbolic hits. Hybrid may reuse exact
