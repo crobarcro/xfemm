@@ -6,6 +6,7 @@
 #include "CMaterialProp.h"
 #include "CPointProp.h"
 #include "linsolve/backend_factory.h"
+#include "linsolve/PetscLinearSystemBackend.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,32 @@
 namespace femm {
 namespace {
 using Clock = std::chrono::steady_clock;
+
+// A sliding five-point window on each ring normally reaches nine distinct
+// columns per side over all windows containing a node. Reserve these on top
+// of the usual volume allowance, without inserting structural zeros. PETSc
+// can still grow exceptional rows (e.g. after periodic row unions).
+std::vector<int> airGapRowSizes(const mesh::LogicalMeshView &view,
+                                const std::vector<std::size_t> &ordering)
+{
+    constexpr int volume = PetscLinearSystemBackend<double>::DefaultRowCapacity;
+    constexpr int gap = 2 * (2 * 5 - 1);
+    const int n = static_cast<int>(view.nodeCount());
+    std::vector<int> sizes(view.nodeCount(), std::min(n, volume));
+    const auto reserve = [&](std::size_t node) {
+        const auto row = ordering.empty() ? node : ordering.at(node);
+        sizes.at(row) = std::min(n, volume + gap);
+    };
+    for (const auto &age : view.airGaps()) {
+        // Motion can regenerate quadrature from the rings. Fixed stencils
+        // can also be supplied without ring topology.
+        for (const auto &point : age.innerRing) reserve(point.node);
+        for (const auto &point : age.outerRing) reserve(point.node);
+        for (const auto &point : age.quadraturePoints)
+            for (auto node : point.nodes) reserve(node);
+    }
+    return sizes;
+}
 
 template<class Target, class Source>
 Target magneticCopy(const std::unique_ptr<Source> &source, const char *description)
@@ -565,7 +592,10 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_nativeMultigrid && !system->enableReusableMultigrid())
         throw std::invalid_argument("native multigrid requires the PETSc backend");
     system->set_precision(m_solver->Precision);
-    if (!system->create(m_solver->NumNodes, bandwidth))
+    const bool created = kind == BackendKind::Petsc && !view.airGaps().empty()
+        ? system->createWithRowSizes(airGapRowSizes(view, ordering))
+        : system->create(m_solver->NumNodes, bandwidth);
+    if (!created)
         return false;
     // CG tests a preconditioned residual. With GAMG, permeability contrast
     // can hide errors in the final nonlinear load at the usual ILU tolerance.

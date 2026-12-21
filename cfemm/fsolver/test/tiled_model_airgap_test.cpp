@@ -224,7 +224,7 @@ int compareNative(femm::AnalysisSession &materialized,
     return 0;
 }
 
-int checkIndependentExcitation()
+int checkIndependentExcitation(bool templateOrder = false, bool checkAllocation = false)
 {
     using namespace femm;
     auto model = makeTwoTileModel();
@@ -267,6 +267,7 @@ int checkIndependentExcitation()
     };
     auto reference = std::make_shared<FSolverAnalysisBackend>();
     auto native = std::make_shared<FSolverAnalysisBackend>();
+    native->setTemplateOrdering(templateOrder);
     AnalysisSession mat(ModelDefinition(makeProblem()), reference);
     AnalysisSession nat(ModelDefinition(makeProblem()), native);
     mat.setInstancedMesh(mesh.instanced);
@@ -303,6 +304,14 @@ int checkIndependentExcitation()
             mat, *reference, nat, *native, options, &trial);
         if (!result.passed)
             throw std::runtime_error(result.message);
+        // This closed ring has no periodic row unions after finalisation.
+        // Check the actual matrix after both solves, independent of CPU speed.
+        if (checkAllocation) {
+            const auto stats = native->nativeSystem().assemblyStatistics();
+            if (!stats.count || stats.reallocations)
+                throw std::runtime_error("unexpected PETSc ring reallocations: " +
+                                         std::to_string(stats.reallocations));
+        }
         FPProc post;
         const auto &geometry = reference->solvedSolver();
         xfemm_test::prepareCircuitPostprocessor(post, mat.model().problem(),
@@ -524,11 +533,18 @@ int main(int argc, char **argv)
         try { return checkRelativeAngleInvariance(); }
         catch (const std::exception &e) { return fail(e.what()); }
     }
+    if (argc == 2 && std::string(argv[1]) == "--petsc-allocation") {
+        try {
+            if (const int status = checkIndependentExcitation(false, true))
+                return status;
+            return checkIndependentExcitation(true, true);
+        } catch (const std::exception &e) { return fail(e.what()); }
+    }
     if (argc == 2 && std::string(argv[1]) == "--asymmetry") {
         try { return checkIndependentExcitation(); }
         catch (const std::exception &e) { return fail(e.what()); }
     }
-    if (argc != 1) return fail("usage: tiled_model_airgap_test [--asymmetry|--relative-angles]");
+    if (argc != 1) return fail("usage: tiled_model_airgap_test [--asymmetry|--relative-angles|--template-cache|--petsc-allocation]");
     if (const int status = checkCompactRingPositioning())
         return status;
     femm::tiled::TiledModel model = makeTwoTileModel();

@@ -134,7 +134,7 @@ bool create_matrix(const PetscImpl &impl, Mat &mat)
     // A distant periodic or air-gap coupling can make the band very wide.
     // Reserve a modest stencil per row and allow growth without adding
     // structural zeros (periodic constraints traverse the stored entries).
-    const PetscInt initial_nnz = std::min<PetscInt>(impl.n, 16);
+    const PetscInt initial_nnz = std::min<PetscInt>(impl.n, PetscLinearSystemBackend<double>::DefaultRowCapacity);
     Mat created = nullptr;
     const PetscErrorCode ierr =
         MatCreateSeqAIJ(PETSC_COMM_SELF, impl.n, impl.n, initial_nnz,
@@ -221,7 +221,8 @@ bool PetscLinearSystemBackend<Scalar>::createWithRowSizes(const std::vector<int>
         return false;
     m_impl->rowSizes.assign(sizes.begin(), sizes.end());
     const bool ok = create(static_cast<int>(sizes.size()), 0);
-    m_impl->rowSizes.clear();
+    // The AIJ matrix owns its storage now. Release the temporary row hints.
+    std::vector<PetscInt>().swap(m_impl->rowSizes);
     return ok;
 }
 

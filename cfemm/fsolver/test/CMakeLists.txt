@@ -415,6 +415,13 @@ add_test(NAME native_age_relative_angles COMMAND tiled_model_airgap_test --relat
 set_tests_properties(native_age_relative_angles
     PROPERTIES TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;R1")
 
+if(XFEMM_USE_PETSc)
+    add_test(NAME native_petsc_age_preallocation COMMAND tiled_model_airgap_test --petsc-allocation)
+    set_tests_properties(native_petsc_age_preallocation PROPERTIES
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=petsc;PETSC_OPTIONS="
+        TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;petsc")
+endif()
+
 add_executable(native_retained_system_test native_retained_system_test.cpp)
 target_link_libraries(native_retained_system_test PRIVATE fsolver)
 add_test(NAME native_retained_system COMMAND native_retained_system_test)

@@ -35,6 +35,8 @@ template <typename Scalar>
 class PetscLinearSystemBackend : public LinearSystemBackend<Scalar>
 {
 public:
+    static constexpr int DefaultRowCapacity = 16;
+
     PetscLinearSystemBackend();
     ~PetscLinearSystemBackend() override;
 
