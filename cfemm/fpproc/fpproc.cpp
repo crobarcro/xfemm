@@ -1772,7 +1772,7 @@ bool FPProc::finalizeSolution()
             CComplex X;
 
             // Get the element centroid
-            X = meshelem[i].ctr;
+            X = blocklist[meshelem[i].lbl].expressionPoint(meshelem[i].ctr, LengthConv[LengthUnits]);
             // generate the string using boost::format
 //            fmatter % (X.re)
 //            % (X.im)

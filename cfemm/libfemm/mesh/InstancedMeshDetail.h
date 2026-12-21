@@ -25,8 +25,8 @@ struct WeldPlan {
     std::size_t totalNodes = 0;
     /**
      * Representative flattened index for every flattened logical node. Welded
-     * nodes share a representative; the representative is the first flattened
-     * index in instance-then-local order that belongs to the weld class.
+     * nodes share a root. CoordinateSnapshot chooses the first encounter
+     * independently of union-find rank.
      */
     std::vector<std::size_t> root;
     // Explicit point condition (>1) by weld class. Zero means none.
@@ -46,6 +46,9 @@ struct TopologyRemap {
     std::vector<SolverMesh::PeriodicConstraint> periodicConstraints;
     std::vector<SolverMesh::AirGap> airGaps;
 };
+
+// Unpositioned quadrature generated for cross-template circular couplings.
+bool validCircularStencil(const SolverMesh::AirGap &gap);
 
 /**
  * Remap every local periodic constraint, periodic closure, per-instance AGE,

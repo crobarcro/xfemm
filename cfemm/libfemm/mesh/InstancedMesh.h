@@ -4,6 +4,8 @@
 #include "CBlockLabel.h"
 #include "SolverMesh.h"
 
+#include <array>
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -37,6 +39,64 @@ struct RigidTransform2D {
     static RigidTransform2D rotationAbout(double centerXMetres, double centerYMetres,
                                           double angleDegrees);
 };
+
+/** Cartesian displacement from reference positions in metres. World
+ * evaluates after rigid placement, Template before it (including reflection).
+ * Each component uses the basis 1, X, Y, XY relative to the given origin. */
+struct Displacement2D {
+    enum class Frame { World, Template };
+    Frame frame = Frame::World;
+    double originX = 0., originY = 0.;
+    std::array<double, 4> dx{}, dy{};
+
+    /** Optional polar term. Both amplitudes are lengths at the reference
+     * radius. Positive tangential displacement points counterclockwise. */
+    struct Harmonic {
+        unsigned order = 2, power = 1;
+        double radius = 1., phaseDegrees = 0.;
+        double radial = 0., tangential = 0.;
+        bool operator==(const Harmonic &other) const;
+    };
+    std::optional<Harmonic> harmonic;
+
+    /** Circular reference collar with two prescribed world translations.
+     * Linear translation interpolation in air extends rigidly into both solids.
+     * A radial harmonic at innerRadius tapers to zero at outerRadius. */
+    struct Collar {
+        double innerRadius, outerRadius;
+        double innerX, innerY, outerX = 0., outerY = 0.;
+        bool operator==(const Collar &other) const;
+    };
+    std::optional<Collar> collar;
+
+    /** Opt in to the proper polar rotation of a uniform affine map.
+     * The default keeps material axes tied to rigid placement only. */
+    bool followAffineRotation = false;
+    double materialRotation(const RigidTransform2D &) const;
+    bool valid() const;
+    bool operator==(const Displacement2D &other) const;
+    void apply(double &x, double &y) const;
+};
+
+using Displacements = std::map<std::size_t, Displacement2D>;
+
+/** Installation-specific limits for displaced candidates only. */
+struct DisplacementLimits {
+    double minimumAreaRatio = 1.e-6;
+    double minimumAngleDegrees = 1.e-4;
+    double minimumClearanceMetres = 0.;
+};
+
+struct DisplacementQuality {
+    double minimumArea = 0., minimumAreaRatio = 0., minimumAngleDegrees = 0.;
+    std::size_t smallest = 0, mostCompressed = 0, sharpest = 0;
+    double maximumOffsetFraction = 0.;
+    std::optional<double> minimumClearanceMetres;
+};
+
+/** One path for seam checks, compressed geometry, expansion and labels. */
+void placedPoint(const RigidTransform2D &transform, const Displacements &fields,
+                 std::size_t instance, double x, double y, double &outX, double &outY);
 
 /**
  * A named ordered chain of local nodes forming one side of a template seam.
@@ -167,7 +227,9 @@ enum class MaterializationDiagnosticCategory {
     InvalidAirGapCoupling,
     InvalidPeriodicClosure,
     IndexOverflow,
-    PointMarkerConflict
+    PointMarkerConflict,
+    InvalidDisplacement,
+    InvalidGeometry
 };
 
 /** One deterministic, machine-readable reason a materialisation was rejected. */
@@ -241,6 +303,9 @@ struct InstancedMesh {
      */
     std::vector<std::vector<CMBlockLabel>> templateLabels;
 
+    DisplacementLimits displacementLimits;
+    Displacements displacements; ///< Sparse absolute fields by occurrence.
+
     /** Validate template-local topology, transforms, seams, and connections. */
     std::vector<MaterializationDiagnostic> validate() const;
 
@@ -255,6 +320,27 @@ struct InstancedMesh {
  * micron-scale value rather than machine epsilon.
  */
 constexpr double InstancedMeshWeldToleranceMetres = 1e-6;
+
+// Narrow keys for in-memory reuse. Keep the historical, broader fingerprints
+// below for persisted-template diagnostics and existing callers.
+struct MeshIdentities {
+    std::uint64_t reference = 0; // connectivity, markers, regions and ordered seams
+    std::uint64_t layout = 0;    // template selection, corner parity and welds
+    std::uint64_t geometry = 0;  // reference positions, placement and indexing
+    std::uint64_t orientation = 0;
+    std::uint64_t interfaceTopology = 0;
+    std::uint64_t interfaceData = 0;
+
+    bool sameOrdering(const MeshIdentities &other) const {
+        return reference == other.reference && layout == other.layout;
+    }
+};
+
+// Use the actual remapped constraints and rings. Angular sorting can change
+// after placement even when no declaration changed.
+MeshIdentities meshIdentities(const InstancedMesh &,
+                              const std::vector<SolverMesh::PeriodicConstraint> &,
+                              const std::vector<SolverMesh::AirGap> &);
 
 /**
  * Stable 64-bit identities for cache invalidation. They depend only on value

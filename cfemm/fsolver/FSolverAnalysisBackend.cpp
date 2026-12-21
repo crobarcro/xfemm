@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <stdexcept>
 
 namespace femm {
 namespace {
+using Clock = std::chrono::steady_clock;
 
 template<class Target, class Source>
 Target magneticCopy(const std::unique_ptr<Source> &source, const char *description)
@@ -27,6 +29,13 @@ Target magneticCopy(const std::unique_ptr<Source> &source, const char *descripti
 
 FSolverAnalysisBackend::FSolverAnalysisBackend() : m_solver(new FSolver) {}
 FSolverAnalysisBackend::~FSolverAnalysisBackend() = default;
+
+void FSolverAnalysisBackend::invalidateResult()
+{
+    m_lastSystem.reset();
+    m_hasNativeSessionResult = false;
+    m_assemblySnapshot = {};
+}
 
 void FSolverAnalysisBackend::configure(const ModelDefinition &model,
                                        const SolveParameters &parameters,
@@ -154,6 +163,47 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
         }
 }
 
+void FSolverAnalysisBackend::configureNativeMethod(
+    NativeMethod method, std::shared_ptr<const mesh::ElementPartition> plan)
+{
+    const bool linear = method == NativeMethod::Explicit || method == NativeMethod::Implicit;
+    setNativeLinearQualification(linear || method == NativeMethod::Linear);
+    m_nativeSeed.clear();
+    if (linear)
+        setNativeAssemblyPartition(std::move(plan), {}, true,
+            method == NativeMethod::Explicit ? NativeRecovery::KeepFactors : NativeRecovery::Implicit, true);
+    else if (method == NativeMethod::Newton)
+        setNativeNewtonPartition(std::move(plan), false, {}, true);
+    else if (method == NativeMethod::Hybrid)
+        setNativeHybridPartition(std::move(plan));
+    else if (method == NativeMethod::Lagged)
+        setNativeLaggedPartition(std::move(plan));
+    else
+        setNativeAssemblyPartition(nullptr);
+}
+
+FSolverAnalysisBackend::NativeStatistics FSolverAnalysisBackend::nativeStatistics() const
+{
+    NativeStatistics out;
+    if (!hasNativeSessionResult()) return out;
+    const auto &report = nativeSolveReport();
+    out.coldRetry = report.coldRetry.status == NativeStaticSolveReport::Status::Converged;
+    const auto &r = out.coldRetry ? report.coldRetry : report.first;
+    out.assemblies = r.assemblies;
+    out.iterations = r.linearIterations;
+    out.retainedDofs = r.retainedDofs;
+    out.residual = r.linearResidual >= 0. ? r.linearResidual : r.finalNonlinearResidual;
+    out.factorBuilds = r.retained.reuse.factorBuilds;
+    out.factorHits = r.retained.reuse.factorHits;
+    for (const auto &step : r.newtonSteps) {
+        out.factorBuilds += step.factorBuilds;
+        out.factorHits += step.factorHits;
+        out.symbolicHits += step.symbolicHits;
+        out.laggedBuilds += step.laggedBuilds;
+    }
+    return out;
+}
+
 void FSolverAnalysisBackend::setTemplateOrdering(bool enabled)
 {
     if (m_nativeView && enabled != m_templateOrdering)
@@ -171,25 +221,34 @@ void FSolverAnalysisBackend::synchronizeNative(
     m_lastSystem.reset();
     if (!view)
         throw std::invalid_argument("native synchronize requires a logical view");
-    // The ordering and bandwidth depend only on the topology, which the session
-    // rebuilds as a new LogicalMeshView. Reuse them whenever the same view is
-    // handed back, so a physics-only update (circuit current, material, AGE
-    // angle) does not redo the adjacency or Cuthill-McKee pass.
-    const bool topologyChanged = m_nativeView != view || m_nativeOrdering.empty();
+    // Both orderings traverse volume connectivity only. Interface support
+    // is a separate dependency for any future symbolic coupled solver.
+    const bool topologyChanged = !m_nativeView || m_nativeOrdering.empty() ||
+        !m_nativeView->identities().sameOrdering(view->identities());
+    const bool seedGeometryChanged = !m_nativeView ||
+        m_nativeView->identities().geometry != view->identities().geometry ||
+        m_nativeView->identities().interfaceData != view->identities().interfaceData;
     const Dirty invalidatesSeed = Dirty::Mesh | Dirty::PreparedMaterials | Dirty::PreparedCircuits |
                                   Dirty::InitialState | Dirty::NativeWarmStart;
     if (m_mesh) {
         // A session that switches modes must release its imported expanded mesh.
         m_solver = std::make_unique<FSolver>();
         m_mesh.reset();
-        m_topologyIdentity = 0;
+        std::vector<int>().swap(m_materializedOrdering);
     }
-    if (topologyChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
+    if (m_symbolicCache && (topologyChanged || !m_nativeMode))
+        m_symbolicCache.emplace();
+    if (topologyChanged || !m_nativeMode)
+        m_previousPartition.reset();
+    if (m_blockCache && (topologyChanged || !m_nativeMode))
+        m_blockCache.emplace();
+    if (topologyChanged || seedGeometryChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
         m_nativeSeed.clear();
     configure(model, parameters, prepared);
     m_nativeLabelBases = labelBases;
     m_nativeAirGapPositions = airGapPositions;
     if (topologyChanged) {
+        const auto start = Clock::now();
         std::size_t band;
         std::vector<std::size_t> ordering;
         if (m_templateOrdering) {
@@ -205,6 +264,7 @@ void FSolverAnalysisBackend::synchronizeNative(
         m_nativeBandwidth = static_cast<int>(band);
         m_nativeOrdering = std::move(ordering);
         m_nativeNewToOld = std::move(newToOld);
+        m_orderingSeconds += std::chrono::duration<double>(Clock::now() - start).count();
         ++m_nativeOrderingBuilds;
     }
     m_nativeView = std::move(view);
@@ -217,28 +277,68 @@ void FSolverAnalysisBackend::synchronize(const ModelDefinition &model,
                                          std::shared_ptr<const mesh::SolverMesh> mesh,
                                          std::uint64_t topologyIdentity, Dirty)
 {
-    m_hasNativeSessionResult = false;
+    invalidateResult();
     if (!mesh)
         throw std::invalid_argument("FSolver backend requires a mesh");
+    m_previousPartition.reset();
     m_nativeMode = false;
+    if (m_symbolicCache)
+        m_symbolicCache.emplace();
+    if (m_blockCache)
+        m_blockCache.emplace();
     m_nativeSeed.clear();
+    mesh::MeshIdentities keys = prepared.identities;
+    // Direct adapters that supply only the original topology token are
+    // still conservative, including conventional mesher-driven sessions.
+    const bool instanced = keys.layout != 0;
+    if (!instanced)
+        keys.reference = keys.geometry = topologyIdentity;
+    const bool reordered = !m_mesh || !keys.sameOrdering(m_materializedKeys) ||
+                           (instanced && m_materializedOrdering.size() != mesh->nodes.size());
+    bool reimport = reordered || keys.interfaceData != m_materializedKeys.interfaceData;
+    if (!reimport && instanced && m_mesh != mesh) {
+        // Label bases and material assignment also affect LoadMesh, even
+        // when the template's local region numbers have not changed.
+        reimport = prepared.labels.size() != m_solver->labellist.size();
+        for (std::size_t i = 0; !reimport && i < prepared.labels.size(); ++i)
+            reimport = prepared.labels[i].BlockType != m_solver->labellist[i].BlockType ||
+                       prepared.labels[i].IsDefault != m_solver->labellist[i].IsDefault;
+        for (std::size_t i = 0; !reimport && i < mesh->elements.size(); ++i)
+            reimport = mesh->elements[i].regionAttribute != m_mesh->elements.at(i).regionAttribute;
+    }
     configure(model, parameters, prepared);
-    if (topologyIdentity != m_topologyIdentity) {
+    if (reimport) {
+        m_mesh.reset(); // never reuse an incomplete import on retry
         const auto meshError = m_solver->LoadMesh(*mesh);
         if (meshError != NOERROR)
             throw std::runtime_error("FSolver could not import the session mesh (error " +
                                      std::to_string(meshError) + ")");
-        std::vector<std::pair<std::size_t, std::size_t>> connectivity;
-        connectivity.reserve(mesh->edges.size());
-        for (const auto &edge : mesh->edges)
-            connectivity.emplace_back(edge.first, edge.second);
-        if (!m_solver->Cuthill(connectivity))
-            throw std::runtime_error("FSolver Cuthill-McKee ordering failed");
-        m_topologyIdentity = topologyIdentity;
-        m_mesh = std::move(mesh);
         ++m_topologyImports;
-        ++m_orderings;
+        if (reordered) {
+            const auto start = Clock::now();
+            std::vector<std::pair<std::size_t, std::size_t>> connectivity;
+            connectivity.reserve(mesh->edges.size());
+            for (const auto &edge : mesh->edges)
+                connectivity.emplace_back(edge.first, edge.second);
+            if (!instanced)
+                std::vector<int>().swap(m_materializedOrdering);
+            if (!m_solver->Cuthill(connectivity, instanced ? &m_materializedOrdering : nullptr))
+                throw std::runtime_error("FSolver Cuthill-McKee ordering failed");
+            m_orderingSeconds += std::chrono::duration<double>(Clock::now() - start).count();
+            ++m_orderings;
+        } else {
+            m_solver->applyNodeOrdering(m_materializedOrdering);
+        }
+    } else if (keys.geometry != m_materializedKeys.geometry) {
+        for (std::size_t i = 0; i < mesh->nodes.size(); ++i) {
+            auto &node = m_solver->meshnode.at(m_materializedOrdering[i]);
+            node.x = mesh->nodes[i].x * 100.;
+            node.y = mesh->nodes[i].y * 100.;
+        }
+        ++m_coordinateRefreshes;
     }
+    m_materializedKeys = keys;
+    m_mesh = std::move(mesh);
     positionAirGaps(prepared);
 }
 
@@ -246,8 +346,9 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
                                             const SolveParameters &parameters,
                                             const PreparedAnalysis &prepared)
 {
-    m_hasNativeSessionResult = false;
+    invalidateResult();
     m_nativeSolveReport = {};
+    m_solver->planarStatistics = {};
     // Static2D/StaticAxisymmetric currently assemble both parts of a fresh
     // linear system on every evaluation.  Keep the two counters separate so
     // future dirty-flag based reuse can be introduced without changing the API.
@@ -273,14 +374,21 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
     if (parameters.frequency != 0)
         throw std::invalid_argument("FSolverAnalysisBackend currently returns real (zero-frequency) solutions only");
 
+    if (m_partition && (!m_nativeMode || !m_nativeView))
+        throw std::invalid_argument("partition verification requires native instanced assembly");
     if (m_nativeMode && m_nativeView) {
         const auto kind = default_backend_kind();
+        if (m_condenseNewton && parameters.initialState)
+            throw std::invalid_argument("Newton condensation does not import prescribed initial states");
         const bool enabled = parameters.nativeWarmStart && !parameters.initialState;
         if (!enabled || m_nativeSeedBackend != kind)
             m_nativeSeed.clear();
+        std::unique_ptr<detail::NativePartitionSnapshot> snapshot;
         const auto attempt = [&](NativeStaticSolveReport &report, const std::vector<double> *seed) {
+            if (m_traceChanges)
+                snapshot = std::make_unique<detail::NativePartitionSnapshot>();
             return runNativeAttempt(*m_nativeView, m_nativeLabelBases, m_nativeAirGapPositions,
-                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed);
+                                    m_nativeOrdering, m_nativeBandwidth, kind, report, enabled, seed, snapshot.get());
         };
         const auto *seed = m_nativeSeed.empty() ? nullptr : &m_nativeSeed;
         auto &first = m_nativeSolveReport.first;
@@ -294,7 +402,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         if (!solved)
             throw std::runtime_error("native compressed solve failed");
         const auto &successful = retry.status == NativeStaticSolveReport::Status::Converged ? retry : first;
-        if (successful.finalNonlinearResidual >= 0.) {
+        if (enabled && (successful.finalNonlinearResidual >= 0. || successful.linearResidual >= 0.)) {
             const auto &field = m_lastSystem->solution();
             m_nativeSeed.assign(field.begin(), field.end());
             m_nativeSeedBackend = kind;
@@ -329,13 +437,20 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
                 realVoltage = voltage->re;
             result.real->circuits.push_back({CircuitId{i}, current.re, 0.0, realVoltage});
         }
+        // Rejected attempts never become the next comparison baseline.
+        if (snapshot) {
+            snapshot->view = m_nativeView;
+            snapshot->angles = m_nativeAirGapPositions;
+            m_changes = snapshot->compare(*m_partition, m_previousPartition.get());
+            m_previousPartition = std::move(snapshot);
+        }
         m_hasNativeSessionResult = true;
         return result;
     }
-    m_lastSystem = femm::create_backend<double>(femm::default_backend_kind());
-    if (!m_lastSystem)
+    auto next = femm::create_backend<double>(femm::default_backend_kind());
+    if (!next)
         throw std::runtime_error("FSolver could not create the linear system backend");
-    femm::LinearSystemBackend<double> &system = *m_lastSystem;
+    femm::LinearSystemBackend<double> &system = *next;
     system.set_precision(m_solver->Precision);
     if (!system.create(m_solver->NumNodes, m_solver->BandWidth))
         throw std::runtime_error("FSolver could not allocate the linear system");
@@ -343,6 +458,7 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
                       ? m_solver->Static2D(system) : m_solver->StaticAxisymmetric(system);
     if (!solved)
         throw std::runtime_error("FSolver failed to solve the analysis");
+    m_lastSystem = std::move(next);
     ++m_solves;
 
     TrialSolution result;
@@ -381,11 +497,13 @@ void FSolverAnalysisBackend::writeSolution(const std::string &ansPath)
 {
     if (m_nativeMode)
         throw std::logic_error("native .ans export is unsupported; use the in-memory native postprocessor");
-    if (!m_lastSystem)
+    if (m_geometryPending || !m_lastSystem)
         throw std::logic_error("there is no solved field to export");
     for (const auto &label : m_solver->labellist)
         if (label.tensor.active)
             throw std::logic_error("legacy .ans cannot represent per-instance permeability tensors");
+        else if (label.magnetisationOriginMetres)
+            throw std::logic_error("legacy .ans cannot represent a moving magnetisation origin");
     if (ansPath.size() < 4 || ansPath.substr(ansPath.size() - 4) != ".ans")
         throw std::invalid_argument("solution export path must end in .ans");
     m_solver->PathName = ansPath.substr(0, ansPath.size() - 4);
@@ -424,7 +542,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     const mesh::LogicalMeshView &view, const std::vector<std::size_t> &instanceLabelBase,
     const std::map<std::string, std::pair<double, double>> &airGapPositions,
     const std::vector<std::size_t> &ordering, int bandwidth, BackendKind kind,
-    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed)
+    NativeStaticSolveReport &report, bool checkNonlinearResidual, const std::vector<double> *seed,
+    detail::NativePartitionSnapshot *snapshot)
 {
     m_lastSystem.reset();
     report.status = NativeStaticSolveReport::Status::SetupFailure;
@@ -439,6 +558,10 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     auto system = create_backend<double>(kind);
     if (!system)
         return false;
+    if (m_nativeMultigrid && m_laggedNewton && !m_verifyNewtonSteps)
+        throw std::invalid_argument("lagged PCG supports GAMG only for full reference checks");
+    if (m_nativeMultigrid && m_recovery == NativeRecovery::Implicit)
+        throw std::invalid_argument("implicit trace PCG does not support multigrid");
     if (m_nativeMultigrid && !system->enableReusableMultigrid())
         throw std::invalid_argument("native multigrid requires the PETSc backend");
     system->set_precision(m_solver->Precision);
@@ -449,24 +572,51 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     // Set this after create(), which resets PETSc's stored precision.
     if (m_nativeMultigrid)
         system->set_precision(std::min(m_solver->Precision, 1e-11));
+    const auto createTrace = [this, kind]() {
+        auto trace = create_backend<double>(kind);
+        if (!trace || (m_nativeMultigrid && !trace->enableReusableMultigrid()))
+            throw std::runtime_error("requested retained backend unavailable");
+        return trace;
+    };
+    std::unique_ptr<LinearSystemBackend<double>> retained;
+    NativeNewtonCondensation newton;
+    // Copy only shared handles to immutable patterns. Do not publish a
+    // replacement from a rejected iteration or unsuccessful attempt.
+    auto symbolic = m_symbolicCache;
+    if (m_condenseNewton) {
+        newton.symbolic = symbolic ? &*symbolic : nullptr;
+        newton.hybrid = m_hybridNewton;
+        newton.twoWorkers = m_twoWorkers;
+        newton.lagged = m_laggedNewton;
+        newton.trialLimit = m_laggedTrialLimit;
+        newton.warmAssemblyLimit = m_newtonWarmLimit;
+        newton.createTrace = createTrace;
+        newton.verifySteps = m_verifyNewtonSteps;
+        newton.observeTangent = m_observeTangent;
+    } else if (m_solveRetained)
+        retained = createTrace();
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
                                  ordering, &report, checkNonlinearResidual, seed, m_cacheStiffness,
-                                 m_batchVolume) != 1)
+                                 m_batchVolume, m_partition.get(), m_observeBlock, retained.get(), m_recovery,
+                                 m_blockCache ? &*m_blockCache : nullptr, m_linearQualification,
+                                 m_condenseNewton ? &newton : nullptr, snapshot) != 1)
         return false;
+    if (symbolic)
+        m_symbolicCache = std::move(symbolic);
     m_lastSystem = std::move(system);
     return true;
 }
 
 const femm::LinearSystemBackend<double> &FSolverAnalysisBackend::nativeSystem() const
 {
-    if (!m_lastSystem)
+    if (m_geometryPending || !m_lastSystem)
         throw std::logic_error("there is no solved field; call solveNative first");
     return *m_lastSystem;
 }
 
 std::unique_ptr<FSolver> FSolverAnalysisBackend::expandNativePostprocessingGeometry() const
 {
-    if (!m_hasNativeSessionResult || !m_nativeView || !m_lastSystem)
+    if (!hasNativeSessionResult() || !m_nativeView || !m_lastSystem)
         throw std::logic_error("post-processing requires a completed native session solve");
 
     const auto &view = *m_nativeView;
@@ -524,13 +674,13 @@ std::unique_ptr<FSolver> FSolverAnalysisBackend::expandNativePostprocessingGeome
 
 const FSolver &FSolverAnalysisBackend::solvedSolver() const
 {
-    if (!m_lastSystem) throw std::logic_error("there is no solved field; call solve first");
+    if (m_geometryPending || !m_lastSystem) throw std::logic_error("there is no solved field; call solve first");
     return *m_solver;
 }
 
 const femm::LinearSystemBackend<double> &FSolverAnalysisBackend::solvedSystem() const
 {
-    if (!m_lastSystem) throw std::logic_error("there is no solved field; call solve first");
+    if (m_geometryPending || !m_lastSystem) throw std::logic_error("there is no solved field; call solve first");
     return *m_lastSystem;
 }
 

@@ -2,11 +2,13 @@
 #define XFEMM_FSOLVERANALYSISBACKEND_H
 
 #include "AnalysisSession.h"
+#include "NativePartitionChanges.h"
 #include "fsolver.h"
 
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace femm {
@@ -16,13 +18,30 @@ enum class BackendKind;
 /** AnalysisSession adapter for the legacy magnetic FSolver engine.
  *
  * The imported mesh and its Cuthill--McKee numbering are owned by this
- * backend and replaced only when meshTopologyIdentity changes.  Linear-system
- * factorization is deliberately not cached yet.
+ * backend. Coordinate and interface changes can reuse numbering. The
+ * optional linear partition diagnostic can share exact local operators.
+ * Global linear systems are still rebuilt for every solve.
  */
 class FSolverAnalysisBackend final : public AnalysisSolverBackend {
 public:
     FSolverAnalysisBackend();
     ~FSolverAnalysisBackend() override;
+    void setGeometryPending(bool pending) override { m_geometryPending = pending; }
+    void configureNativeMethod(NativeMethod method,
+                               std::shared_ptr<const mesh::ElementPartition> plan) override;
+    /** Aggregate the successful attempt only. A negative residual is unmeasured. */
+    struct NativeStatistics {
+        bool coldRetry = false;
+        std::size_t assemblies = 0, iterations = 0, retainedDofs = 0;
+        std::size_t factorBuilds = 0, factorHits = 0, symbolicHits = 0, laggedBuilds = 0;
+        double residual = -1.;
+    };
+    NativeStatistics nativeStatistics() const;
+    void invalidateResult() override;
+    PreparationWork preparationWork() const override {
+        return {m_orderings + m_nativeOrderingBuilds, m_topologyImports,
+                m_coordinateRefreshes, m_orderingSeconds};
+    }
 
     void synchronize(const ModelDefinition &, const SolveParameters &,
                      const PreparedAnalysis &, std::shared_ptr<const mesh::SolverMesh>,
@@ -71,22 +90,154 @@ public:
                      const std::vector<std::size_t> &nodePermutation = {},
                      int bandwidth = -1);
     const femm::LinearSystemBackend<double> &nativeSystem() const;
-    bool hasNativeSessionResult() const { return m_hasNativeSessionResult; }
+    bool hasNativeSessionResult() const { return !m_geometryPending && m_hasNativeSessionResult; }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
     /** Opt into PETSc GAMG for native solves. Explicit PETSc options win. */
     void setNativeMultigrid(bool enabled) { m_nativeMultigrid = enabled; }
     /** Choose the native session ordering before the first synchronization. */
     void setTemplateOrdering(bool enabled);
+    /** Logical node to solver row for the current native session. */
+    const std::vector<std::size_t> &nativeOrdering() const { return m_nativeOrdering; }
     /** System bandwidth of the last native setup. */
     int nativeBandwidth() const { return m_nativeBandwidth; }
     /** Times the native adjacency/ordering were rebuilt (topology changes only). */
     std::size_t nativeOrderingBuildCount() const { return m_nativeOrderingBuilds; }
+
+    /** Test-only linear qualification. Check the original equations and
+     * allow compatible full seeds when native warm starts are requested. */
+    void setNativeLinearQualification(bool enabled) {
+        if (enabled != m_linearQualification)
+            m_nativeSeed.clear();
+        m_linearQualification = enabled;
+    }
 
     /** Opt into solve-local reuse of rotation-invariant planar element stiffness. */
     void setNativeStiffnessCache(bool enabled) { m_cacheStiffness = enabled; }
 
     /** Group volume elements by template and resolved source physics. */
     void setNativeVolumeBatching(bool enabled) { m_batchVolume = enabled; }
+
+    /** Diagnostic only. Assemble linear volume blocks and scatter them
+     * into the ordinary full system. Optionally solve the retained equations
+     * alongside it, or recover the field instead of solving the full system.
+     * With kept factors, opt into exact per-backend operator sharing.
+     * Installing a plan starts a fresh cache. A null plan restores direct insertion. */
+    void setNativeAssemblyPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                    NativeBlockObserver observe = {}, bool solveRetained = false,
+                                    NativeRecovery recovery = NativeRecovery::None,
+                                    bool reuseOperators = false) {
+        if (reuseOperators && recovery != NativeRecovery::KeepFactors && recovery != NativeRecovery::Implicit)
+            throw std::invalid_argument("operator reuse requires kept factors");
+        if (recovery != NativeRecovery::None && !solveRetained)
+            throw std::invalid_argument("recovery requires a retained solve");
+        if ((observe || solveRetained) && !plan)
+            throw std::invalid_argument("local diagnostics require a partition");
+        if (reuseOperators)
+            m_blockCache.emplace();
+        else
+            m_blockCache.reset();
+        if (m_linearQualification || m_condenseNewton)
+            m_nativeSeed.clear();
+        m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
+        m_recovery = recovery;
+        m_solveRetained = solveRetained;
+        m_symbolicCache.reset();
+        m_condenseNewton = false;
+        m_twoWorkers = false;
+        m_hybridNewton = false;
+        m_laggedNewton = false;
+        m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
+        m_observeTangent = {};
+        setNativePartitionTracing(false);
+        m_partition = std::move(plan);
+        m_observeBlock = std::move(observe);
+    }
+
+    /** After installing a linear plan, optionally retain one successful
+     * sparse assembly for exact comparison. Installing a plan or toggling
+     * tracing discards the previous comparison baseline. */
+    void setNativePartitionTracing(bool enabled) {
+        if (enabled && (!m_partition || m_condenseNewton))
+            throw std::invalid_argument("partition tracing requires a linear plan");
+        m_traceChanges = enabled;
+        m_previousPartition.reset();
+        m_changes = {};
+    }
+
+    /** Read only after a successful traced native session solve. */
+    const NativePartitionChanges &nativePartitionChanges() const {
+        if (!hasNativeSessionResult() || !m_previousPartition)
+            throw std::logic_error("no current native partition trace");
+        return m_changes;
+    }
+
+    /** Checked nonlinear diagnostic. Optionally compare each
+     * recovered field or increment with a full solve at the same iterate.
+     * Observe B-H triangles at every constitutive evaluation, including
+     * the final residual assembly. Optional symbolic reuse lasts until
+     * the next plan installation or a topology/ordering change. Numerical
+     * factors are always rebuilt. A null plan restores ordinary assembly. */
+    void setNativeNewtonPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                  bool verifySteps = false,
+                                  NativeTangentObserver observeTangent = {},
+                                  bool reuseSymbolic = false) {
+        if (!plan && (observeTangent || reuseSymbolic))
+            throw std::invalid_argument("tangent diagnostics require a Newton partition");
+        setNativeAssemblyPartition(std::move(plan));
+        if (reuseSymbolic)
+            m_symbolicCache.emplace();
+        m_observeTangent = std::move(observeTangent);
+        m_condenseNewton = bool(m_partition);
+        m_verifyNewtonSteps = verifySteps;
+        m_nativeSeed.clear();
+    }
+
+    /** Condense only selected linear elements. Retain all nodes touching
+     * B-H or Global elements, in addition to the usual trace constraints.
+     * Exact operator reuse is confined to a single attempt. */
+    void setNativeHybridPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                  bool verifySteps = false, NativeTangentObserver observeTangent = {}) {
+        if (!plan)
+            throw std::invalid_argument("hybrid condensation requires a partition");
+        setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
+        m_hybridNewton = true;
+    }
+
+    /** M6 diagnostic. Solve on all current rows with native PCG. Keep
+     * the block preconditioner within this attempt, refreshing on restart.
+     * The selected backend provides assembly and optional verification. */
+    void setNativeLaggedPartition(std::shared_ptr<const mesh::ElementPartition> plan,
+                                  bool verifySteps = false, NativeTangentObserver observeTangent = {}) {
+        if (!plan)
+            throw std::invalid_argument("lagged Newton requires a partition");
+        setNativeNewtonPartition(std::move(plan), verifySteps, std::move(observeTangent));
+        m_laggedNewton = true;
+    }
+
+    /** Bound work on a stale PCG preconditioner. Installing a new
+     * partition restores the default M6 trial budget. */
+    void setNativeLaggedTrialLimit(int limit) {
+        if (!m_laggedNewton || limit < 1 || limit >= 4000)
+            throw std::invalid_argument("invalid lagged PCG trial budget");
+        m_laggedTrialLimit = limit;
+    }
+
+    /** O2 experiment. Install after the exact Newton plan. A new plan
+     * restores serial execution, including switching to hybrid or lagged. */
+    void setNativeNewtonTwoWorkers(bool enabled) {
+        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+            throw std::invalid_argument("paired local work requires exact Newton");
+        m_twoWorkers = enabled;
+    }
+
+    /** Diagnostic budget for a seeded Newton attempt. Lowering it can
+     * exercise the cold retry without changing either residual tolerance.
+     * Installing a new plan restores the usual warm limit. */
+    void setNativeNewtonWarmAssemblyLimit(int limit) {
+        if (!m_condenseNewton || limit < 1 || limit > NativeNewtonCondensation::DefaultWarmLimit)
+            throw std::invalid_argument("invalid condensed Newton warm assembly budget");
+        m_newtonWarmLimit = limit;
+    }
 
     struct NativeSolveReport {
         NativeStaticSolveReport first;
@@ -106,7 +257,9 @@ public:
     const FSolver &solvedSolver() const;
     const femm::LinearSystemBackend<double> &solvedSystem() const;
 
+    std::size_t coordinateRefreshCount() const { return m_coordinateRefreshes; }
     std::size_t topologyImportCount() const { return m_topologyImports; }
+    double orderingSeconds() const { return m_orderingSeconds; }
     std::size_t orderingCount() const { return m_orderings; }
     std::size_t couplingRegenerationCount() const { return m_couplingRegenerations; }
     std::size_t operatorAssemblyCount() const { return m_operatorAssemblies; }
@@ -123,17 +276,35 @@ private:
                           const std::map<std::string, std::pair<double, double>> &,
                           const std::vector<std::size_t> &, int, BackendKind,
                           NativeStaticSolveReport &, bool checkNonlinearResidual = false,
-                          const std::vector<double> *seed = nullptr);
+                          const std::vector<double> *seed = nullptr,
+                          detail::NativePartitionSnapshot *snapshot = nullptr);
     NativeSolveReport m_nativeSolveReport;
     // The seed is in internal solver units and the cached native DOF ordering.
     std::vector<double> m_nativeSeed;
     std::optional<BackendKind> m_nativeSeedBackend;
     bool m_captureStaticAssembly = false;
+    bool m_geometryPending = false;
     bool m_hasNativeSessionResult = false;
     StaticAssemblySnapshot m_assemblySnapshot;
     std::unique_ptr<FSolver> m_solver;
     std::unique_ptr<femm::LinearSystemBackend<double>> m_lastSystem;
     std::shared_ptr<const mesh::SolverMesh> m_mesh;
+    std::shared_ptr<const mesh::ElementPartition> m_partition;
+    bool m_traceChanges = false;
+    std::unique_ptr<detail::NativePartitionSnapshot> m_previousPartition;
+    NativePartitionChanges m_changes;
+    NativeBlockObserver m_observeBlock;
+    std::optional<NativeBlockCache> m_blockCache;
+    std::optional<NativeSymbolicCache> m_symbolicCache;
+    NativeRecovery m_recovery = NativeRecovery::None;
+    bool m_solveRetained = false;
+    bool m_linearQualification = false;
+    int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
+    bool m_twoWorkers = false;
+    bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
+    bool m_laggedNewton = false;
+    int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
+    NativeTangentObserver m_observeTangent;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;
@@ -148,8 +319,12 @@ private:
     std::size_t m_nativeOrderingBuilds = 0;
     /** new -> old global node map of the last native assembly. */
     std::vector<std::size_t> m_nativeNewToOld;
-    std::uint64_t m_topologyIdentity = 0;
+    // Only the expanded adapter needs a second permutation for coordinate updates.
+    std::vector<int> m_materializedOrdering;
+    mesh::MeshIdentities m_materializedKeys;
+    std::size_t m_coordinateRefreshes = 0;
     std::size_t m_topologyImports = 0;
+    double m_orderingSeconds = 0.;
     std::size_t m_orderings = 0;
     std::size_t m_couplingRegenerations = 0;
     std::size_t m_operatorAssemblies = 0;

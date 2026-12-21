@@ -28,6 +28,9 @@
 #include "femmconstants.h"
 #include "femmcomplex.h"
 #include "fsolver.h"
+#include "NativeDofPartition.h"
+#include "NativePartitionChanges.h"
+#include "NativeLocalBlock.h"
 #include "linsolve/LinearSystemBackend.h"
 #include "lua.h"
 #include "LuaInstance.h"
@@ -39,6 +42,7 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <sstream>
 #include <tuple>
 #include <vector>
 
@@ -46,6 +50,169 @@ using femm::mesh::MeshIndex;
 using NativeStatus = femm::NativeStaticSolveReport::Status;
 
 namespace {
+
+// Complete signed local equations in oriented triangle order, before
+// global constraints. Keep indices in the existing connectivity arrays so
+// linear H2 replay still stores just nine doubles per cached triangle.
+struct ElementContribution {
+    double upper[6]; // 00, 01, 02, 11, 12, 22
+    double rhs[3];
+};
+
+void scatterElement(femm::LinearSystemBackend<double> &system,
+                    const std::array<int, 3> &nodes, const ElementContribution &local,
+                    femm::NativeRetainedSystem *retained = nullptr)
+{
+    int index = 0;
+    for (int j = 0; j < 3; ++j) {
+        for (int k = j; k < 3; ++k) {
+            const double value = local.upper[index++];
+            system.add_to(value, nodes[j], nodes[k]);
+            if (retained)
+                retained->add(nodes[j], nodes[k], value);
+        }
+        system.rhs()[nodes[j]] += local.rhs[j];
+        if (retained)
+            retained->addLoad(nodes[j], local.rhs[j]);
+    }
+}
+
+// L3 diagnostic path only. Keep each domain's interior first and trace
+// second. Rows contain sparse upper entries in this local numbering.
+// The ordinary solver receives the entire system, without elimination.
+class LocalAssembly {
+    using Plan = femm::mesh::ElementPartition;
+    using Block = femm::NativeLocalBlock;
+
+public:
+    LocalAssembly(const femm::mesh::LogicalMeshView &view, const Plan &plan,
+                  const std::vector<femm::CMPointProp> &points,
+                  const std::vector<femm::CMBoundaryProp> &lines,
+                  femm::NativeStaticSolveReport &report, bool traceGlobal)
+        : view(view), plan(plan), dofs(view, plan, points, lines), report(report), traceGlobal(traceGlobal)
+    {
+        report.retainedDofs = dofs.retainedCount();
+        for (const auto &range : plan.ranges()) {
+            if (range.owner == Plan::Global && !traceGlobal)
+                continue;
+            auto &nodes = blocks[range.owner].nodes;
+            for (auto e = range.first; e < range.end; ++e) {
+                const auto corners = view.elementNodes(e);
+                nodes.insert(nodes.end(), corners.begin(), corners.end());
+            }
+        }
+        report.domains = blocks.size() - blocks.count(Plan::Global);
+        std::size_t privateRows = 0;
+        for (auto &item : blocks) {
+            auto &block = item.second;
+            auto &nodes = block.nodes;
+            std::sort(nodes.begin(), nodes.end());
+            nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+            const auto split = std::stable_partition(nodes.begin(), nodes.end(), [&](MeshIndex n) {
+                const auto owner = dofs.owner(n);
+                if (owner != Plan::Global && owner != item.first)
+                    throw std::logic_error("cross-domain interior edge");
+                return owner != Plan::Global && owner == item.first;
+            });
+            block.interior = split - nodes.begin();
+            privateRows += block.interior;
+            block.rows.resize(nodes.size());
+        }
+        if (privateRows != dofs.interiorCount())
+            throw std::logic_error("incomplete partition interior");
+    }
+
+    // Return false only for explicitly uncondensed elements.
+    bool accumulate(MeshIndex e, const ElementContribution &local)
+    {
+        const auto owner = plan.owner(e);
+        if (owner == Plan::Global) {
+            ++report.globalElements;
+            if (!traceGlobal)
+                return false;
+        } else {
+            ++report.localElements;
+        }
+        auto &block = blocks.at(owner);
+        auto nodes = view.elementNodes(e);
+        for (auto &node : nodes)
+            node = block.index(node, dofs.owner(node) == Plan::Global);
+        int index = 0;
+        for (int j = 0; j < 3; ++j) {
+            block.rows[nodes[j]].rhs += local.rhs[j];
+            for (int k = j; k < 3; ++k) {
+                const auto pair = std::minmax(nodes[j], nodes[k]);
+                block.rows[pair.first].add(pair.second, local.upper[index++]);
+            }
+        }
+        return owner != Plan::Global;
+    }
+
+    template<typename Mapping>
+    std::vector<int> retainedRows(const Mapping &mapped) const
+    {
+        std::vector<int> rows;
+        rows.reserve(dofs.retainedCount());
+        for (MeshIndex i = 0; i < view.nodeCount(); ++i)
+            if (dofs.owner(i) == Plan::Global)
+                rows.push_back(mapped(i));
+        return rows;
+    }
+
+    template<typename Mapping>
+    void scatter(femm::LinearSystemBackend<double> &system, const Mapping &mapped,
+                 const femm::NativeBlockObserver &observe, femm::NativeRetainedSystem *retained) const
+    {
+        if (report.localElements + report.globalElements != view.elementCount())
+            throw std::logic_error("incomplete local assembly");
+        for (const auto &item : blocks) {
+            // Global elements already went directly to the ordinary and
+            // retained systems. Their optional mirror is diagnostic only.
+            if (item.first == Plan::Global) continue;
+            const auto &block = item.second;
+            if (observe)
+                observe(item.first, block);
+            if (retained) {
+                std::vector<int> trace;
+                for (auto i = block.interior; i < block.nodes.size(); ++i)
+                    trace.push_back(mapped(block.nodes[i]));
+                std::vector<int> privateRows;
+                if (retained->recovering()) {
+                    privateRows.reserve(block.interior);
+                    for (std::size_t i = 0; i < block.interior; ++i)
+                        privateRows.push_back(mapped(block.nodes[i]));
+                }
+                retained->addBlock(item.first, block, trace, std::move(privateRows));
+            }
+            for (std::size_t i = 0; i < block.rows.size(); ++i) {
+                const int row = mapped(block.nodes[i]);
+                system.rhs()[row] += block.rows[i].rhs;
+                for (const auto &entry : block.rows[i].upper) {
+                    system.add_to(entry.second, row, mapped(block.nodes[entry.first]));
+                    if (i >= block.interior)
+                        ++report.bbEntries;
+                    else if (entry.first >= block.interior)
+                        ++report.ibEntries;
+                    else
+                        ++report.iiEntries;
+                }
+            }
+        }
+    }
+
+    void release(femm::detail::NativePartitionSnapshot &snapshot)
+    {
+        snapshot.blocks = std::move(blocks);
+    }
+
+private:
+    const femm::mesh::LogicalMeshView &view;
+    const Plan &plan;
+    femm::NativeDofPartition dofs;
+    femm::NativeStaticSolveReport &report;
+    bool traceGlobal;
+    std::map<std::size_t, Block> blocks;
+};
 
 // Mx + My is the Gram matrix of the shape gradients scaled by signed
 // area. Rigid rotations preserve it. Check the actual welded geometry once
@@ -148,8 +315,9 @@ void applyAirGapPositions(
 // At the assembly iterate u, the Newton system is J(u) x = J(u) u - F(u).
 // Evaluating J(u) u - rhs after constraints therefore measures F(u), including
 // current sources, periodic constraints and the AGE at its current position.
-double relativeNonlinearResidual(femm::LinearSystemBackend<double> &system,
-                                 std::vector<double> &correctionRhs)
+double relativeEquationResidual(femm::LinearSystemBackend<double> &system,
+                                std::vector<double> &correctionRhs,
+                                femm::NativeRetainedResult *recovery = nullptr)
 {
     const auto &u = system.solution();
     const auto &rhs = system.rhs();
@@ -166,7 +334,35 @@ double relativeNonlinearResidual(femm::LinearSystemBackend<double> &system,
     }
     if (!std::isfinite(residual2) || !std::isfinite(rhs2))
         return std::numeric_limits<double>::infinity();
-    return std::sqrt(residual2) / (rhs2 > 0. ? std::sqrt(rhs2) : 1.);
+    const auto scale = rhs2 > 0. ? std::sqrt(rhs2) : 1.;
+    if (recovery) {
+        // Use the same scale for private rows, even for unloaded interiors.
+        for (int row : recovery->fullRows)
+            correctionRhs[row] = 0.;
+        double private2 = 0.;
+        for (double value : correctionRhs)
+            private2 += value * value;
+        recovery->interiorResidual = std::sqrt(private2) / scale;
+    }
+    return std::sqrt(residual2) / scale;
+}
+
+// Maximum component discrepancy in internal units, scaled as in L5.
+double checkNewtonSolution(const femm::LinearSystemBackend<double> &field,
+                           const std::vector<double> &reference)
+{
+    double worst = 0.;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const double error = std::abs(field.solution()[i] - reference[i]) / (1. + std::abs(reference[i]));
+        if (!(error <= 1.e-7)) {
+            std::ostringstream message;
+            message << "Newton step differs from ordinary solution at row " << i
+                    << ", scaled error " << error << ", reference " << reference[i];
+            throw std::runtime_error(message.str());
+        }
+        worst = std::max(worst, error);
+    }
+    return worst;
 }
 
 } // namespace
@@ -179,12 +375,35 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const std::vector<std::size_t> &nodePermutation,
                             femm::NativeStaticSolveReport *diagnostics,
                             bool checkNonlinearResidual, const std::vector<double> *seed,
-                            bool cacheIsotropicStiffness, bool batchVolume)
+                            bool cacheIsotropicStiffness, bool batchVolume,
+                            const femm::mesh::ElementPartition *partition,
+                            const femm::NativeBlockObserver &observe,
+                            femm::LinearSystemBackend<double> *retainedBackend,
+                            femm::NativeRecovery recovery, femm::NativeBlockCache *blockCache,
+                            bool qualifyLinear, const femm::NativeNewtonCondensation *newton,
+                            femm::detail::NativePartitionSnapshot *snapshot)
 {
+    if (snapshot && (!partition || newton))
+        throw std::invalid_argument("partition trace requires a linear partition");
+    if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
+                   (newton->twoWorkers && (newton->hybrid || newton->lagged)) ||
+                   (newton->lagged && (newton->symbolic || newton->hybrid)) ||
+                   blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
+                   newton->warmAssemblyLimit < 1 ||
+                   newton->warmAssemblyLimit > femm::NativeNewtonCondensation::DefaultWarmLimit ||
+                   recovery != femm::NativeRecovery::None))
+        throw std::invalid_argument("invalid Newton condensation configuration");
+    if (blockCache && recovery != femm::NativeRecovery::KeepFactors && recovery != femm::NativeRecovery::Implicit)
+        throw std::invalid_argument("operator reuse requires kept factors");
+    const bool recover = recovery != femm::NativeRecovery::None;
+    if (recover && !retainedBackend)
+        throw std::invalid_argument("recovery requires a retained backend");
     femm::NativeStaticSolveReport localReport;
     auto &report = diagnostics ? *diagnostics : localReport;
     report = {};
     report.status = NativeStatus::SetupFailure;
+    if ((observe || retainedBackend) && !partition)
+        throw std::invalid_argument("local diagnostics require a partition");
     if (ProblemType != femm::PLANAR)
         return 0;
     if (Frequency != 0)
@@ -226,12 +445,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     // Series circuits have already been split by signed turns. Index by the
     // resolved circuit, never the original circuit name. Functional directions
     // still use each element's independently evaluated angle.
-    struct LinearContribution {
-        double upper[6];
-        double rhs[3];
-    };
     struct Batch {
-        std::vector<LinearContribution> linear;
+        std::vector<ElementContribution> linear;
         std::vector<std::size_t> elements;
         double density = 0.;
         double cosine = 0., sine = 0.;
@@ -292,7 +507,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
         if (material.BHpoints > 0) {
             nonlinear = true;
-            if (checkNonlinearResidual) {
+            if (checkNonlinearResidual || newton) {
                 isotropicNonlinear &= material.LamType == 0 && material.LamFill == 1. &&
                                       material.mu_x == material.mu_y;
             }
@@ -302,6 +517,45 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             const int side = markers[j] < 0 ? -(markers[j] + 2) : -1;
             elementSides[e][j] = (side >= 0 && side < NumLineProps) ? side : -1;
         }
+    }
+
+    if (qualifyLinear && (nonlinear || PrevType != 0 || (partition && !recover)))
+        throw std::invalid_argument("linear qualification requires a linear full or recovered solve");
+    if (partition && nonlinear && !newton)
+        throw std::invalid_argument("partition verification requires linear materials");
+
+    std::vector<std::size_t> newtonOwners;
+    std::unique_ptr<femm::NativeLaggedNewton> lagged;
+    femm::NativeBlockCache hybridBlocks; // never survives this attempt
+    if (newton) {
+        if (!nonlinear || !isotropicNonlinear || PrevType != 0)
+            throw std::invalid_argument("Newton condensation requires checked isotropic B-H materials");
+        const femm::NativeDofPartition dofs(view, *partition, nodeproplist, lineproplist);
+        newtonOwners.resize(nodeCount);
+        for (std::size_t i = 0; i < nodeCount; ++i)
+            newtonOwners.at(mapped(i)) = dofs.owner(i);
+        constexpr auto global = femm::mesh::ElementPartition::Global;
+        for (const auto &range : partition->ranges()) {
+            if (range.owner == global) {
+                report.globalElements += range.end - range.first;
+                continue;
+            }
+            if (!newton->hybrid)
+                continue;
+            // Use resolved occurrence materials, including overrides. Even
+            // the cold linearised step must leave all B-H corners global.
+            for (auto e = range.first; e < range.end; ++e) {
+                if (!blockproplist[elementBlock[e]].BHpoints)
+                    continue;
+                ++report.globalElements;
+                for (auto node : view.elementNodes(e))
+                    newtonOwners.at(mapped(node)) = global;
+            }
+        }
+        report.localElements = elementCount - report.globalElements;
+        report.retainedDofs = std::count(newtonOwners.begin(), newtonOwners.end(), global);
+        if (report.retainedDofs == nodeCount || !report.retainedDofs)
+            throw std::invalid_argument("Newton condensation needs private and retained rows");
     }
 
     // Element coordinates and permuted connectivity are computed once and
@@ -399,6 +653,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             for (int j = 0; j < 3; ++j)
                 centroid += CComplex(elementX[e][j], elementY[e][j]);
             centroid = centroid / units[LengthUnits] / 3.;
+            centroid = labellist[label].expressionPoint(centroid, femm::LengthConvMeters[LengthUnits]);
             char magbuff[4096];
             SNPRINTF(magbuff, sizeof magbuff,
                      "x=%.17g\ny=%.17g\nr=x\nz=y\ntheta=%.17g\nR=%.17g\nreturn %s",
@@ -429,19 +684,32 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         return 0;
     applyAirGapPositions(ages, airGapPositions);
 
-    std::vector<double> mu1(elementCount, 1.0);
-    std::vector<double> mu2(elementCount, 1.0);
-    std::vector<double> v12(elementCount, 0.0);
+    // One attempt-local state per logical (occurrence, local element).
+    // H1 can share geometry and H2 can reorder evaluation. Neither owns
+    // the B-H response, even for identical materials and rigid placements.
+    struct ConstitutiveState {
+        double mu1 = 1., mu2 = 1., v12 = 0.;
+    };
+    std::vector<ConstitutiveState> constitutive(elementCount);
     std::vector<double> vOld(nodeCount, 0.0);
 
-    const bool verifyResidual = checkNonlinearResidual && PrevType == 0 &&
+    const bool verifyResidual = (checkNonlinearResidual || newton) && PrevType == 0 &&
                                 nonlinear && isotropicNonlinear;
     const bool seeded = verifyResidual && seed && seed->size() == nodeCount;
-    if (seeded)
+    // Linear qualification uses the existing seed lifetime, but never
+    // enters nonlinear tangent evaluation or the nonlinear stopping test.
+    const bool linearSeed = qualifyLinear && checkNonlinearResidual && seed && seed->size() == nodeCount;
+    report.seedUsed = seeded || linearSeed;
+    if (report.seedUsed) {
+        if (!std::all_of(seed->begin(), seed->end(), [](double x) { return std::isfinite(x); })) {
+            report.status = NativeStatus::NonFinite;
+            return 0;
+        }
         std::copy(seed->begin(), seed->end(), L.solution().begin());
-    report.seedUsed = seeded;
+    }
     // Bound the warm attempt so a stalled Newton iteration can restart cold.
-    constexpr int warmAssemblyLimit = 25;
+    const int warmAssemblyLimit = newton ? newton->warmAssemblyLimit
+                                         : femm::NativeNewtonCondensation::DefaultWarmLimit;
     constexpr int coldAssemblyLimit = 100;
     const int assemblyLimit = seeded ? warmAssemblyLimit : coldAssemblyLimit;
 
@@ -454,13 +722,28 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     bool lastStepWasCorrection = false;
     std::vector<double> correctionRhs;
 
+    using Timer = std::chrono::steady_clock;
+    const auto nonlinearStart = Timer::now();
     do {
         if (verifyResidual && iteration == assemblyLimit) {
             report.status = NativeStatus::IterationLimit;
             return 0;
         }
+        const auto assemblyStart = Timer::now();
         if (iteration > 0)
             L.wipe();
+
+        // A separate diagnostic system leaves the full control and its
+        // externally visible ordering, field and post-processing untouched.
+        std::unique_ptr<LocalAssembly> blocks;
+        std::unique_ptr<femm::NativeRetainedSystem> retained;
+        if (partition && !newton) {
+            blocks = std::make_unique<LocalAssembly>(view, *partition, nodeproplist, lineproplist,
+                                                     report, snapshot != nullptr);
+            if (retainedBackend)
+                retained = std::make_unique<femm::NativeRetainedSystem>(
+                    nodeCount, blocks->retainedRows(mapped), recovery, blockCache);
+        }
 
         // Air-gap element contributions.
         for (std::size_t i = 0; i < ages.size(); ++i) {
@@ -726,14 +1009,19 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 for (int ii = 0; ii < 10; ++ii)
                     nn[ii] = mapped(static_cast<std::size_t>(nn[ii]));
                 for (int ii = 0; ii < 10; ++ii)
-                    for (int jj = ii; jj < 10; ++jj)
-                        L.add_to(MG[ii][jj] * ww[ii] * ww[jj], nn[ii], nn[jj]);
+                    for (int jj = ii; jj < 10; ++jj) {
+                        const double value = MG[ii][jj] * ww[ii] * ww[jj];
+                        L.add_to(value, nn[ii], nn[jj]);
+                        if (retained)
+                            retained->add(nn[ii], nn[jj], value);
+                    }
             }
         }
 
         // Volume element contributions.
         const auto volumeStart = std::chrono::steady_clock::now();
-        const auto assemble = [&](std::size_t e, const Batch *batch, LinearContribution *save) {
+        const auto iterate = L.solution();
+        const auto evaluate = [&](std::size_t e, const Batch *batch) -> ElementContribution {
             const std::array<int, 3> &n = elementNodes[e];
             const double *x = elementX[e].data();
             const double *y = elementY[e].data();
@@ -820,34 +1108,35 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 }
             }
 
+            auto &state = constitutive[e];
             // Initialise the linear permeabilities for every attempt. With a
             // seed we also evaluate the B-H law and tangent on iteration zero.
             if (iteration == 0) {
                 if (blockproplist[block].LamType == 0) {
                     const double t = blockproplist[block].LamFill;
-                    mu1[e] = blockproplist[block].mu_x * t + (1. - t);
-                    mu2[e] = blockproplist[block].mu_y * t + (1. - t);
+                    state.mu1 = blockproplist[block].mu_x * t + (1. - t);
+                    state.mu2 = blockproplist[block].mu_y * t + (1. - t);
                 } else if (blockproplist[block].LamType == 1) {
                     const double t = blockproplist[block].LamFill;
                     const double mu = blockproplist[block].mu_x;
-                    mu1[e] = mu * t + (1. - t);
-                    mu2[e] = mu / (t + mu * (1. - t));
+                    state.mu1 = mu * t + (1. - t);
+                    state.mu2 = mu / (t + mu * (1. - t));
                 } else if (blockproplist[block].LamType == 2) {
                     const double t = blockproplist[block].LamFill;
                     const double mu = blockproplist[block].mu_y;
-                    mu2[e] = mu * t + (1. - t);
-                    mu1[e] = mu / (t + mu * (1. - t));
+                    state.mu2 = mu * t + (1. - t);
+                    state.mu1 = mu / (t + mu * (1. - t));
                 } else {
-                    mu1[e] = 1.0;
-                    mu2[e] = 1.0;
+                    state.mu1 = 1.0;
+                    state.mu2 = 1.0;
                 }
                 // B = (dA/dy, -dA/dx), so the mixed derivative has
                 // the opposite sign to the off-diagonal reluctivity.
                 const auto &tensor = labellist[label].tensor;
                 if (tensor.active) {
-                    mu1[e] = 1. / tensor.nuXX;
-                    mu2[e] = 1. / tensor.nuYY;
-                    v12[e] = -tensor.nuXY;
+                    state.mu1 = 1. / tensor.nuXX;
+                    state.mu2 = 1. / tensor.nuYY;
+                    state.v12 = -tensor.nuXY;
                 }
                 if (blockproplist[block].BHpoints != 0)
                     linearFlag = false;
@@ -858,22 +1147,23 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 double mu = 0.0;
                 double dv = 0.0;
                 if (blockproplist[block].LamType == 0 &&
-                    mu1[e] == mu2[e] && blockproplist[block].BHpoints > 0) {
+                    state.mu1 == state.mu2 && blockproplist[block].BHpoints > 0) {
                     for (int j = 0; j < 3; ++j) {
-                        B1 += L.solution()[n[j]] * q[j];
-                        B2 += L.solution()[n[j]] * p[j];
+                        B1 += iterate[n[j]] * q[j];
+                        B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
+                    report.peakIsotropicB = std::max(report.peakIsotropicB, B);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
-                    mu1[e] = mu;
-                    mu2[e] = mu;
+                    state.mu1 = mu;
+                    state.mu2 = mu;
                     double v[3];
                     for (int j = 0; j < 3; ++j) {
                         v[j] = 0.0;
                         for (int w = 0; w < 3; ++w)
                             v[j] += (cached ? cached->m[j][w] : Mx[j][w] + My[j][w]) *
-                                    L.solution()[n[w]];
+                                    iterate[n[w]];
                     }
                     const double coefficient = -200. * c * c * c * dv / a;
                     for (int j = 0; j < 3; ++j)
@@ -883,22 +1173,22 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 if (blockproplist[block].LamType == 1 && blockproplist[block].BHpoints > 0) {
                     const double t = blockproplist[block].LamFill;
                     for (int j = 0; j < 3; ++j) {
-                        B1 += L.solution()[n[j]] * q[j];
-                        B2 += L.solution()[n[j]] * p[j] / t;
+                        B1 += iterate[n[j]] * q[j];
+                        B2 += iterate[n[j]] * p[j] / t;
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
-                    mu1[e] = mu * t;
-                    mu2[e] = mu / (t + mu * (1. - t));
+                    state.mu1 = mu * t;
+                    state.mu2 = mu / (t + mu * (1. - t));
                     double v[3];
                     double u[3];
                     for (int j = 0; j < 3; ++j) {
                         v[j] = 0.0;
                         u[j] = 0.0;
                         for (int w = 0; w < 3; ++w) {
-                            v[j] += (My[j][w] / t + Mx[j][w]) * L.solution()[n[w]];
-                            u[j] += (My[j][w] / t + t * Mx[j][w]) * L.solution()[n[w]];
+                            v[j] += (My[j][w] / t + Mx[j][w]) * iterate[n[w]];
+                            u[j] += (My[j][w] / t + t * Mx[j][w]) * iterate[n[w]];
                         }
                     }
                     const double coefficient = -100. * c * c * c * dv / a;
@@ -909,22 +1199,22 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 if (blockproplist[block].LamType == 2 && blockproplist[block].BHpoints > 0) {
                     const double t = blockproplist[block].LamFill;
                     for (int j = 0; j < 3; ++j) {
-                        B1 += (L.solution()[n[j]] * q[j]) / t;
-                        B2 += L.solution()[n[j]] * p[j];
+                        B1 += (iterate[n[j]] * q[j]) / t;
+                        B2 += iterate[n[j]] * p[j];
                     }
                     const double B = c * std::sqrt(B1 * B1 + B2 * B2) / (0.02 * a);
                     blockproplist[block].GetBHProps(B, mu, dv);
                     mu = 1. / (muo * mu);
-                    mu2[e] = mu * t;
-                    mu1[e] = mu / (t + mu * (1. - t));
+                    state.mu2 = mu * t;
+                    state.mu1 = mu / (t + mu * (1. - t));
                     double v[3];
                     double u[3];
                     for (int j = 0; j < 3; ++j) {
                         v[j] = 0.0;
                         u[j] = 0.0;
                         for (int w = 0; w < 3; ++w) {
-                            v[j] += (Mx[j][w] / t + My[j][w]) * L.solution()[n[w]];
-                            u[j] += (Mx[j][w] / t + t * My[j][w]) * L.solution()[n[w]];
+                            v[j] += (Mx[j][w] / t + My[j][w]) * iterate[n[w]];
+                            u[j] += (Mx[j][w] / t + t * My[j][w]) * iterate[n[w]];
                         }
                     }
                     const double coefficient = -100. * c * c * c * dv / a;
@@ -939,62 +1229,77 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 // no tangent correction, even in a nonlinear model.
                 for (int j = 0; j < 3; ++j) {
                     for (int k = j; k < 3; ++k)
-                        Me[j][k] += cached->m[j][k] / mu1[e] + Mn[j][k];
+                        Me[j][k] += cached->m[j][k] / state.mu1 + Mn[j][k];
                     if (blockproplist[block].BHpoints > 0)
                         for (int k = 0; k < 3; ++k)
-                            be[j] += Mn[j][k] * L.solution()[n[k]];
+                            be[j] += Mn[j][k] * iterate[n[k]];
                 }
             } else {
                 for (int j = 0; j < 3; ++j)
                     for (int k = 0; k < 3; ++k) {
-                        Me[j][k] += Mx[j][k] / mu2[e] + My[j][k] / mu1[e] +
-                                    Mxy[j][k] * v12[e] + Mn[j][k];
-                        be[j] += Mn[j][k] * L.solution()[n[k]];
+                        Me[j][k] += Mx[j][k] / state.mu2 + My[j][k] / state.mu1 +
+                                    Mxy[j][k] * state.v12 + Mn[j][k];
+                        be[j] += Mn[j][k] * iterate[n[k]];
                     }
             }
 
-            if (save) {
-                int index = 0;
-                for (int j = 0; j < 3; ++j) {
-                    for (int k = j; k < 3; ++k)
-                        save->upper[index++] = -Me[j][k];
-                    save->rhs[j] = be[j];
-                }
-            }
+            ElementContribution local;
+            int index = 0;
             for (int j = 0; j < 3; ++j) {
                 for (int k = j; k < 3; ++k)
-                    L.add_to(-Me[j][k], n[j], n[k]);
-                L.rhs()[n[j]] -= be[j];
+                    local.upper[index++] = -Me[j][k];
+                local.rhs[j] = -be[j];
             }
+            if (newton && newton->observeTangent && (iteration > 0 || seeded) && blockproplist[block].BHpoints)
+                newton->observeTangent({iteration, e, iterate.data(),
+                                        nodePermutation, state.mu1, local.upper, local.rhs, seeded});
+            return local;
         };
-        if (batchVolume) {
-            for (auto &batch : batches) {
-                if (batch.linear.empty()) {
-                    for (auto e : batch.elements)
-                        assemble(e, &batch, nullptr);
-                } else if (iteration == 0) {
-                    for (std::size_t i = 0; i < batch.elements.size(); ++i)
-                        assemble(batch.elements[i], &batch, &batch.linear[i]);
-                } else {
+
+        // One insertion path, including linear elements replayed on later
+        // Newton steps. The logical index e remains available for ownership.
+        const auto distribute = [&](const auto &scatter) {
+            if (batchVolume) {
+                for (auto &batch : batches) {
                     for (std::size_t i = 0; i < batch.elements.size(); ++i) {
-                        const auto &n = elementNodes[batch.elements[i]];
-                        const auto &saved = batch.linear[i];
-                        int index = 0;
-                        for (int j = 0; j < 3; ++j) {
-                            for (int k = j; k < 3; ++k)
-                                L.add_to(saved.upper[index++], n[j], n[k]);
-                            L.rhs()[n[j]] -= saved.rhs[j];
+                        const auto e = batch.elements[i];
+                        if (batch.linear.empty()) {
+                            scatter(e, evaluate(e, &batch));
+                        } else {
+                            if (iteration == 0)
+                                batch.linear[i] = evaluate(e, &batch);
+                            scatter(e, batch.linear[i]);
                         }
                     }
                 }
+            } else {
+                for (std::size_t e = 0; e < elementCount; ++e)
+                    scatter(e, evaluate(e, nullptr));
             }
+        };
+        if (blocks) {
+            distribute([&](std::size_t e, const ElementContribution &local) {
+                if (!blocks->accumulate(e, local))
+                    scatterElement(L, elementNodes[e], local, retained.get());
+            });
+            blocks->scatter(L, mapped, observe, retained.get());
+            if (snapshot) blocks->release(*snapshot);
+            blocks.reset();
         } else {
-            for (std::size_t e = 0; e < elementCount; ++e)
-                assemble(e, nullptr, nullptr);
+            distribute([&](std::size_t e, const ElementContribution &local) {
+                scatterElement(L, elementNodes[e], local);
+            });
         }
         report.volumeAssemblySeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - volumeStart).count();
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
+
+        const auto prescribe = [&](int row, double value) {
+            if (snapshot) snapshot->prescribed.emplace_back(row, value);
+            L.set_value(row, value);
+            if (retained)
+                retained->prescribe(row, value);
+        };
 
         // Point currents and fixed point values.
         for (std::size_t i = 0; i < nodeCount; ++i) {
@@ -1002,9 +1307,13 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             const int marker = raw > 1 ? raw - 2 : -1;
             if (marker < 0 || marker >= NumPointProps)
                 continue;
-            L.rhs()[mapped(i)] += 0.01 * nodeproplist[marker].J.re;
+            const double current = 0.01 * nodeproplist[marker].J.re;
+            if (snapshot && current != 0.) snapshot->pointLoads.emplace_back(mapped(i), current);
+            L.rhs()[mapped(i)] += current;
+            if (retained)
+                retained->addLoad(mapped(i), current);
             if (nodeproplist[marker].J.re == 0 && nodeproplist[marker].J.im == 0)
-                L.set_value(mapped(i), nodeproplist[marker].A.re / c);
+                prescribe(mapped(i), nodeproplist[marker].A.re / c);
         }
 
         // Fixed boundary conditions along segments.
@@ -1034,41 +1343,91 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                                 theta * lineproplist[side].A2;
                     }
                     value *= std::cos(lineproplist[side].phi * DEG);
-                    L.set_value(node, value / c);
+                    prescribe(node, value / c);
                 }
             }
         }
 
         // Ordinary periodic and antiperiodic constraints.
         for (const auto &constraint : view.periodicConstraints()) {
-            L.constrain_periodic(mapped(constraint.first), mapped(constraint.second),
-                                 constraint.periodicity ==
-                                     femm::mesh::SolverMesh::Periodicity::Antiperiodic);
+            const bool anti = constraint.periodicity == femm::mesh::SolverMesh::Periodicity::Antiperiodic;
+            L.constrain_periodic(mapped(constraint.first), mapped(constraint.second), anti);
+            if (retained)
+                retained->constrain(mapped(constraint.first), mapped(constraint.second), anti);
         }
 
         ++report.assemblies;
+        planarStatistics.assemblySeconds +=
+            std::chrono::duration<double>(Timer::now() - assemblyStart).count();
+        ++planarStatistics.assemblies;
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
+        if (retained) {
+            auto &result = report.retained;
+            try {
+                result = retained->solve(*retainedBackend, std::min(Precision, L.precision()),
+                                         recover ? &L : nullptr, linearSeed ? seed : nullptr);
+            } catch (const std::runtime_error &) {
+                // Only a seeded attempt may retry. A cold failure propagates.
+                if (!linearSeed)
+                    throw;
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
+            if (recover) {
+                // Check the original constrained equations before the common
+                // conversion from solver unknowns to physical vector potential.
+                const auto start = Timer::now();
+                result.fullResidual = relativeEquationResidual(L, correctionRhs, &result);
+                result.checkSeconds = std::chrono::duration<double>(Timer::now() - start).count();
+                if (!(result.fullResidual <= 1.e-5 && result.interiorResidual <= 1.e-8)) {
+                    if (linearSeed) {
+                        report.status = NativeStatus::LinearFailure;
+                        return 0;
+                    }
+                    throw std::runtime_error("recovered field residual exceeds tolerance");
+                }
+                if (qualifyLinear) {
+                    report.linearResidual = result.fullResidual;
+                    report.linearCheckSeconds = result.checkSeconds;
+                }
+                retained->commitReuse();
+                planarStatistics.assemblySeconds += result.assemblySeconds;
+                planarStatistics.linearSeconds += result.solveSeconds + result.recoverySeconds;
+                ++planarStatistics.linearSolves;
+                planarStatistics.iterations += result.iterations;
+                report.linearIterations += result.iterations;
+                break;
+            }
+            retained.reset();
+        }
 
         const bool solveCorrection = verifyResidual && smallUpdate;
         const bool checkingSeed = seeded && iteration == 0;
-        if (solveCorrection || lastStepWasCorrection || checkingSeed) {
-            const double norm = relativeNonlinearResidual(L, correctionRhs);
+        if (newton || solveCorrection || lastStepWasCorrection || checkingSeed) {
+            const double norm = relativeEquationResidual(L, correctionRhs);
             if (iteration == 0)
                 report.initialNonlinearResidual = norm;
             if (!std::isfinite(norm)) {
                 report.status = NativeStatus::NonFinite;
                 return 0;
             }
-            if (norm <= Precision && (checkingSeed || lastStepWasCorrection || norm == 0.)) {
+            if (norm <= Precision && (checkingSeed || lastStepWasCorrection ||
+                                      (solveCorrection && norm == 0.))) {
                 report.finalNonlinearResidual = norm;
                 break;
+            }
+            if (newton) {
+                report.newtonSteps.emplace_back();
+                auto &step = report.newtonSteps.back();
+                step.correction = solveCorrection;
+                step.nonlinearResidual = norm;
             }
         }
 
         std::copy(L.solution().begin(), L.solution().end(), vOld.begin());
         femm::SolveOptions options;
-        options.warm_start = !solveCorrection && (iteration > 0 || seeded);
+        options.warm_start = !solveCorrection && (iteration > 0 || report.seedUsed);
         if (solveCorrection) {
             // Finish against the residual itself once the full-field updates
             // are small. A small residual relative to the full Newton RHS can
@@ -1076,11 +1435,119 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             // J(u) du = -F(u) uses the same relative linear tolerance.
             std::copy(correctionRhs.begin(), correctionRhs.end(), L.rhs().begin());
         }
-        const auto linear = L.solve(options);
+        const auto linearStart = Timer::now();
+        femm::SolveReport linear;
+        std::vector<double> reference;
+        if (newton) {
+            // Preconditioned stopping can leave visible errors in weak
+            // tangent modes. Tighten the inner solves independently of
+            // the nonlinear threshold. Explicit PETSc options still win.
+            options.tolerance = std::min({Precision, L.precision(), 1.e-14});
+            if (newton->verifySteps) {
+                // Independent full solve. Its solution is overwritten by
+                // recovery, never used as the guess for the trace solve.
+                if (!L.solve(options).converged) {
+                    if (!seeded)
+                        throw std::runtime_error("Newton full reference solve failed");
+                    report.status = NativeStatus::LinearFailure;
+                    return 0;
+                }
+                reference.assign(L.solution().begin(), L.solution().end());
+            }
+            auto &step = report.newtonSteps.back();
+            // Only use the original seed, never the verification solution.
+            const auto *guess = checkingSeed && !solveCorrection ? &vOld : nullptr;
+            auto trace = newton->lagged ? nullptr : newton->createTrace();
+            if (!newton->lagged && !trace)
+                throw std::runtime_error("missing Newton trace backend");
+            femm::NativeRetainedResult recovered;
+            try {
+                if (newton->lagged) {
+                    if (!lagged) {
+                        const auto setup = Timer::now();
+                        lagged = std::make_unique<femm::NativeLaggedNewton>(L, newtonOwners);
+                        step.preconditionerSetupSeconds = std::chrono::duration<double>(Timer::now() - setup).count();
+                        step.laggedBuilds = lagged->domains() + 1; // private factors and trace
+                        recovered = lagged->solve(L, options.tolerance, guess);
+                    } else {
+                        recovered = lagged->solveNext(L, options.tolerance, newtonOwners,
+                                                       step.restartedIterations, newton->trialLimit);
+                        step.preconditionerSetupSeconds = recovered.implicit.setupSeconds;
+                        step.discardedSeconds = recovered.implicit.discardedSeconds;
+                        if (step.restartedIterations)
+                            step.laggedBuilds = lagged->domains() + 1;
+                    }
+                    step.fieldSeedUsed = guess != nullptr;
+                    step.laggedBytes = lagged->factorBytes();
+                    report.domains = lagged->domains();
+                    step.applications = recovered.implicit.preconditionerSolves;
+                    step.products = recovered.implicit.applications;
+                    step.pcgResidual = recovered.residual;
+                    step.snapshotSeconds = recovered.implicit.snapshotSeconds;
+                } else {
+                    step.traceSeedUsed = guess != nullptr;
+                    recovered = femm::NativeRetainedSystem::solveNewtonStep(
+                        L, *trace, newtonOwners, options.tolerance, newton->symbolic,
+                        newton->hybrid ? &hybridBlocks : nullptr, guess, newton->twoWorkers);
+                }
+            } catch (const std::runtime_error &) {
+                if (!seeded)
+                    throw;
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
+            step.iterations = recovered.iterations;
+            step.factorBuilds = recovered.reuse.factorBuilds;
+            step.symbolicBuilds = recovered.reuse.symbolicBuilds;
+            step.symbolicHits = recovered.reuse.symbolicHits;
+            step.symbolicBytes = recovered.reuse.symbolicBytes;
+            step.factorSeconds = recovered.reuse.factorSeconds;
+            step.workers = recovered.reuse.workers;
+            step.factorHits = recovered.reuse.factorHits;
+            step.schurBuilds = recovered.reuse.schurBuilds;
+            step.schurHits = recovered.reuse.schurHits;
+            step.loadBuilds = recovered.reuse.loadBuilds;
+            step.traceEntries = recovered.upperEntries;
+            if (!newton->lagged) {
+                report.domains = step.factorBuilds + step.factorHits;
+                step.traceResidual = recovered.residual;
+                step.localSeconds = recovered.schurSeconds;
+                step.traceAssemblySeconds = recovered.assemblySeconds;
+                step.traceSeconds = recovered.solveSeconds;
+                step.recoverySeconds = recovered.recoverySeconds;
+            }
+            step.fullResidual = relativeEquationResidual(L, correctionRhs, &recovered);
+            step.interiorResidual = recovered.interiorResidual;
+            if (!(step.fullResidual <= 1.e-5 && step.interiorResidual <= 1.e-8)) {
+                if (!seeded)
+                    throw std::runtime_error("recovered Newton equation residual exceeds tolerance");
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
+            if (newton->verifySteps)
+                step.equationError = checkNewtonSolution(L, reference);
+            linear.converged = true;
+            linear.iterations = step.iterations;
+        } else {
+            linear = L.solve(options);
+        }
+        planarStatistics.linearSeconds +=
+            std::chrono::duration<double>(Timer::now() - linearStart).count();
+        ++planarStatistics.linearSolves;
+        planarStatistics.iterations += linear.iterations;
         report.linearIterations += linear.iterations;
         if (!linear.converged) {
             report.status = NativeStatus::LinearFailure;
             return 0;
+        }
+        if (qualifyLinear) {
+            const auto start = Timer::now();
+            report.linearResidual = relativeEquationResidual(L, correctionRhs);
+            report.linearCheckSeconds = std::chrono::duration<double>(Timer::now() - start).count();
+            if (!(report.linearResidual <= 1.e-5)) {
+                report.status = NativeStatus::LinearFailure;
+                return 0;
+            }
         }
         if (solveCorrection)
             for (std::size_t j = 0; j < nodeCount; ++j)
@@ -1113,11 +1580,21 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     relax /= 2.;
                 else
                     relax += 0.1 * (1. - relax);
+                if (newton)
+                    report.newtonSteps.back().relaxation = relax;
                 for (std::size_t j = 0; j < nodeCount; ++j)
                     L.solution()[j] = relax * L.solution()[j] + (1.0 - relax) * vOld[j];
             }
         }
 
+        if (newton && newton->verifySteps) {
+            auto &step = report.newtonSteps.back();
+            for (std::size_t j = 0; j < nodeCount; ++j) {
+                const double change = solveCorrection ? reference[j] : reference[j] - vOld[j];
+                reference[j] = vOld[j] + step.relaxation * change;
+            }
+            step.updateError = checkNewtonSolution(L, reference);
+        }
         smallUpdate = residual < 100. * Precision && (iteration > 0 || seeded);
         lastStepWasCorrection = solveCorrection;
         if (smallUpdate && !verifyResidual)
@@ -1125,6 +1602,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
 
         ++iteration;
     } while (linearFlag == false);
+    planarStatistics.nonlinearSeconds +=
+        std::chrono::duration<double>(Timer::now() - nonlinearStart).count();
 
     for (std::size_t i = 0; i < nodeCount; ++i)
         L.rhs()[i] = L.solution()[i] * c;

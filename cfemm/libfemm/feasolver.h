@@ -161,7 +161,8 @@ public:
 
     int Cuthill(bool deleteFiles=true);
     /** Apply Cuthill--McKee ordering from connectivity already held in memory. */
-    int Cuthill(const std::vector<std::pair<std::size_t, std::size_t>> &edges);
+    int Cuthill(const std::vector<std::pair<std::size_t, std::size_t>> &edges,
+                std::vector<int> *oldToNew = nullptr);
     int SortElements();
 
     // pointer to function to call when issuing warning messages
@@ -172,6 +173,8 @@ public:
 
 protected:
 
+    /** Replay a previously computed permutation on a fresh import of the same graph. */
+    void applyNodeOrdering(const std::vector<int> &newnum);
     bool meshLoadedFromPrevSolution;
 
 protected:

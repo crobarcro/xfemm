@@ -1,3 +1,4 @@
+#include "mesh/ElementPartition.h"
 #include "mesh/InstancedMesh.h"
 #include "mesh/LogicalMeshView.h"
 #include "mesh/SolverMeshValidator.h"
@@ -431,6 +432,50 @@ bool testWeldedPointMarkers()
     return true;
 }
 
+bool testPartition()
+{
+    std::vector<MaterializationDiagnostic> errors;
+    auto ring = makeRing(60., 6);
+    const auto view = LogicalMeshView::build(ring, errors);
+    REQUIRE(view.valid());
+    using P = ElementPartition;
+    const auto tiles = P::byInstance(view, {0, 1, 2, 3, 4, 5});
+    const auto groups = P::byInstance(view, {0, 0, 0, 1, 1, 1});
+    REQUIRE(tiles.ranges().size() == 6);
+    REQUIRE(groups.ranges().size() == 2);
+    for (MeshIndex e = 0; e < view.elementCount(); ++e) {
+        REQUIRE(tiles.owner(e) == view.elementInstance(e));
+        REQUIRE(groups.owner(e) == view.elementInstance(e) / 3);
+    }
+    // Split the first instance. One owner has two separated ranges.
+    const P split(view, {{4, 12, 7}, {1, 4, P::Global}, {0, 1, 7}});
+    REQUIRE(split.owner(0) == 7 && split.owner(1) == P::Global);
+    REQUIRE(split.owner(3) == P::Global && split.owner(4) == 7);
+    for (const auto &bad : std::vector<std::vector<P::Range>>{
+             {}, {{0, 11, 0}}, {{0, 13, 1}}, {{0, 0, 0}, {0, 12, 1}},
+             {{0, 3, 7}, {2, 12, 7}}, {{0, 2, 1}, {3, 12, P::Global}}}) {
+        try {
+            P rejected(view, bad);
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
+    }
+    try {
+        P::byInstance(view, {0});
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
+    try {
+        split.owner(12);
+        REQUIRE(false);
+    } catch (const std::out_of_range &) {}
+    for (auto &instance : ring.instances)
+        instance.transform.translationYMetres += .125;
+    REQUIRE(tiles.compatible(LogicalMeshView::build(ring, errors)));
+    ring.instances.back().seamConnections.clear();
+    const auto open = LogicalMeshView::build(ring, errors);
+    REQUIRE(open.valid() && !tiles.compatible(open));
+    return true;
+}
+
 bool testMemoryScaling()
 {
     const MeshTemplate block = makeBlockTemplate(6, 6);
@@ -475,6 +520,7 @@ int main()
         {"adjacency-and-ordering", testAdjacencyAndOrdering},
         {"template-sides", testTemplateSides},
         {"welded-point-markers", testWeldedPointMarkers},
+        {"element-partition", testPartition},
         {"memory-scaling", testMemoryScaling},
     };
     bool success = true;

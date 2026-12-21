@@ -1,11 +1,12 @@
 # Distortion of instanced planar meshes
 
-**Proposed design for [I, J, K and N](instanced-mesh-task-breakdown.md#next-work).**
-The existing [rigid placement API](../cfemm/libfemm/mesh/InstancedMesh.h)
-can translate an individual occurrence. That alone cannot model an eccentric
-sliding gap. The first target is a full machine at one prescribed position,
-with a rigid rotor and a conforming triangulated air gap. Retain the reference
-triangles whenever their displaced geometry passes validation.
+**Implemented through [J7](benchmarks/static-offset.md) for stationary positions.**
+Use [rigid poses](#j1-rigid-motion-about-a-declared-centre) or
+[displacements](#j2-cartesian-displacements) on a reference mesh.
+The full-machine test moves a rigid rotor inside a conforming air mesh.
+For rotation use [K1–K4](#k1-circular-interface) and the
+[K6 load checks](benchmarks/eccentric-machine.md). The sliding interface
+itself stays circular and concentric. A mapped interface remains deferred.
 
 ## What changes with the motion
 
@@ -107,6 +108,104 @@ Scope a procedural map by immutable parameters and a versioned identity.
 If a callback cannot promise repeatable coordinates, sample it once into a
 validated snapshot or disable its reuse. Do not persist executable callbacks.
 
+### I4 rigid assembly groups
+
+In C++, capture the installed placements once and supply the complete pose
+at each position. For the checked-in full ring the first six occurrences
+are the rotor.
+
+```cpp
+const auto rotor = session.assemblyGroup({0, 1, 2, 3, 4, 5});
+session.setGroupTransform(rotor, femm::mesh::RigidTransform2D::rotationAbout(0., 0., 5.25));
+session.setGroupTransform(rotor, {}); // restore captured placements
+```
+
+A pose rotates each captured placement, including its translation, then
+adds a world translation in metres. Existing local reflections survive.
+The group accepts only proper motions and must preserve the declared centre
+of any coupled AGE. The operation leaves AGE angle parameters alone. Use
+`setAirGapAngle` for the existing sliding sweep. This placement check does
+not qualify eccentric coupling, contact or clearance.
+
+Groups store one transform per selected member. They expire on mesh
+replacement or removal. Finish staged single edits before capturing or
+moving a group. The session validates all members together, publishes one
+revision on change and retains the previous field and trial on rejection.
+[Machine tests](../cfemm/fsolver/test/analysis_session_machine_test.cpp)
+exercise six-rotor solves on both paths and check the complete 42-tile
+fixture without a full solve.
+
+### J1 rigid motion about a declared centre
+
+Use [`AnalysisSession::setGroupPose`](../cfemm/fsolver/AnalysisSession.h)
+when the rotation centre and final translation are known separately.
+For a captured world point $p$, centre $c$ and world displacement $d$,
+the new point is $c + R_\alpha(p-c) + d$. The centre itself moves to
+$c+d$. Positive angles are counterclockwise mechanical degrees. All
+lengths are metres, including when the drawing uses different units.
+
+```cpp
+// Two welded occurrences on a mesh without a circular coupling.
+const auto body = session.assemblyGroup({0, 1});
+femm::AnalysisSession::GroupPose pose;
+pose.centerXMetres = 0.012;
+pose.centerYMetres = -0.004;
+pose.rotationDegrees = 15.;
+pose.translationXMetres = 0.0002;
+pose.translationYMetres = -0.0001;
+session.setGroupPose(body, pose);
+session.setGroupPose(body, {});  // restore the capture
+```
+
+Capture once. Each call replaces the pose relative to that capture.
+Use a zero angle for pure translation and zero displacement for rotation
+about a fixed point. Negating all parameters would generally give the
+wrong undo. Angles reduce to $(-180,180]$ before composing placements.
+Whole turns with zero displacement restore the capture. Repeating an
+unchanged placement preserves the current trial and eligible seed.
+
+J1 converts the pose to one world transform and uses the I4 transaction.
+It stores no additional coordinates. Translation preserves the orientation
+bits, including signed zeros used in the identity hashes. Rotation also
+moves constant magnet directions. Changed placements keep the ordering
+when connectivity and parity are unchanged, refresh coordinates and
+invalidate earlier trials and seeds. A nonfinite parameter, split weld or
+motion displacing a coupled AGE centre is rejected before publication.
+There is no air deformation or clearance check here.
+
+#### Regression checks
+
+* [`analysis_session_instanced`](../cfemm/fsolver/test/analysis_session_instanced_test.cpp)
+  moves two welded, previously rotated squares, one reflected, beside a
+  fixed square. A single explicit patch shares their connectivity and
+  supplies independent coordinates and magnetic directions. Compare
+  translation, a 90° turn about (1, 3) m, a clockwise turn with cosine
+  0.8 and sine −0.6 followed by a shift, undo and replay. Both native
+  and materialised paths check coordinates within $10^{-14}$ m and
+  fields with the existing G5 nodal comparison. Also exercise the
+  scalar and bulk coordinate readers, stale trials, warm seeds, rejected
+  changes, ordering and mesh storage.
+* [`analysis_session_machine` and `analysis_session_rotor_group`](../cfemm/fsolver/test/analysis_session_machine_test.cpp)
+  check the circular AGE guard and the checked-in full ring. On pinned
+  Tangle, rotating the six rotor tiles by 5.25° about the origin moved
+  22,494 of 240,906 nodes. The maximum distance from rotating each
+  original point directly was $3.69\times10^{-17}$ m. The stator stayed
+  fixed and undo restored every coordinate exactly. This full-ring
+  check covers geometry and partitions only. The separate
+  [J7 test](benchmarks/static-offset.md) solves with conforming air
+  and an independent redraw.
+
+For a Release build with PETSc enabled, run from the checkout root.
+For a legacy-only build use just the first backend.
+
+```bash
+for backend in legacy petsc; do
+  XFEMM_SOLVER_BACKEND=$backend ctest --test-dir build \
+    -R '^analysis_session_(instanced|machine|rotor_group)$' \
+    --no-tests=error --output-on-failure -V
+done
+```
+
 ## Clearance and mesh acceptance
 
 For circular solids of rotor radius $R_r$ and bore radius $R_s$, the exact
@@ -134,11 +233,15 @@ silently clamp the displacement, change symmetry or remesh.
 
 ### J7 stationary reference
 
-Triangulate the entire physical air gap with compatible boundary nodes and
-no AGE contribution. Match the solid traces and assign air elements once.
-Compare the zero-offset and displaced meshes with separate redraws. This
-path can test several fixed positions. Large rotations may require a fresh
-air mesh and are outside the fixed-connectivity guarantee.
+The [stationary test](benchmarks/static-offset.md) fills the full
+gap with physical air. The original two traces are now interior edges.
+Connect each to the bridge by a welded seam and remove the AGE coupling.
+The independently drawn conventional case replaces the annular hole
+with air before each remesh. Both solve the full 360° field.
+The measured points cover the centre, ±0.10 mm in x and ±0.20 mm
+in y. This result applies to the tested mesh and linear control.
+Large rotations may require a fresh air mesh and are outside the
+fixed-connectivity guarantee.
 
 ### K1–K4 rotating machine
 
@@ -204,3 +307,212 @@ area can change the load on other members of the same circuit. Use the
 [physical checks](circuit-verification.md#eccentric-machine-checks) and
 [benchmark protocol](instanced-mesh-benchmark.md#extension-benchmarks)
 to qualify a range of motion for each fixture.
+
+## J2 Cartesian displacements
+
+`AnalysisSession::setDisplacements` takes a complete sparse map from
+occurrence index to a `mesh::Displacement2D`. Omitted occurrences have
+no displacement. Pass an empty map to undo. The map is copied into the
+coordinate snapshot. No field is evaluated on a previously displaced
+point. Only the currently installed rigid transforms participate.
+In `Frame::World` apply the displacement after rigid placement. In
+`Frame::Template` apply it before reflection, rotation and translation.
+This choice determines the axes of both the input and the vector.
+
+For each Cartesian component specify coefficients of $1,X,Y,XY$ in
+`dx` or `dy`. Subtract the specified origin from the reference point to
+obtain $X,Y$. The coefficients have units m, 1, 1 and 1/m. Parameters
+are values, with no persistent executable callbacks. The coordinate
+snapshot accounts for the map payload separately from template nodes.
+The geometric fingerprint includes the fields while the ordering keys
+remain unchanged. Finish any staged placement edits first.
+
+```cpp
+femm::mesh::Displacement2D field;
+field.frame = femm::mesh::Displacement2D::Frame::World;
+field.dx[3] = 0.05;
+session.setDisplacements({{0, field}, {1, field}});
+session.setDisplacements({});
+```
+
+Run `ctest --test-dir build -R '^analysis_session_distortion$' -V`.
+The four rotated squares share a central point and include the seam
+from the last occurrence back to the first. The test checks both
+frames, rejection of a split weld, scalar and bulk coordinate readers,
+materialisation, immutable snapshots, replay, field equivalence and undo.
+
+## J3 affine and harmonic maps
+
+Set `dx[1] = 0.2` and `dy[2] = -0.1` to stretch x by 1.2 and y
+by 0.9 about the declared origin. A polar term can be added at the
+same reference point. With `Harmonic{n, p, R, phaseDegrees, a, b}`
+it contributes
+
+$$
+(r/R)^p\cos(n(\theta-\phi))(a e_r + b e_\theta).
+$$
+
+The order is integral, the radius and integer power are positive and
+the contribution at the origin is zero. Both amplitudes are in metres.
+Use the world frame for a continuous oval across tiles. The regression
+checks axis extrema and diagonal zeros for a two-lobed oval, then a
+phase-shifted quadratic envelope with both components nonzero.
+
+## J4 conforming air layer
+
+Use a circular collar on an already triangulated mesh without an AGE.
+The two radii bound the moving air in the reference mesh. Specify both
+trace translations in world metres. The evaluator interpolates them
+linearly with radius and extends each rigid translation through the
+adjoining solid. This gives a matching trace at both ends without
+separate edits. Use the same law on each affected occurrence. A fixed
+outer body may be omitted if its trace translation is zero.
+
+```cpp
+femm::mesh::Displacement2D field;
+field.collar = femm::mesh::Displacement2D::Collar{0.05, 0.052, 0.0001, 0.};
+session.setDisplacements({{0, field}, {1, field}});
+```
+
+The collar admits only the [radial mode](#k4-rotor-fixed-shapes) below as an additional field. The
+80-node test checks both solid layers, both traces and the mid-gap
+interpolation on four welded tiles with different inner and outer shifts.
+
+### J5 acceptance for displaced snapshots
+
+Set `InstancedMesh::displacementLimits` before installation. The default
+minimum signed area relative to the local triangle is $10^{-6}$ and
+minimum angle is 0.0001°. These are degeneracy guards. Set stricter
+limits for a particular fixture. The circular collar clearance must
+strictly exceed `minimumClearanceMetres` (default zero). It is the
+difference in radii less the norm of the relative trace translation.
+This analytic clearance applies to the declared circles only.
+
+The snapshot checks finite coordinates and every transitive weld
+against the chosen representative, then checks signed areas after
+reflection, area ratios and angles. A sweep over triangle bounding
+boxes tests candidate intersections on the discrete mesh, including
+within a tile. Contact requires shared node IDs. The check uses
+floating-point predicates and the actual straight edges. It cannot
+certify the distance between arbitrary curved surfaces. Displacement
+of a periodic sector remains unsupported. [K2](#k2-stationary-sliding-band)
+allows an inner collar behind a fixed full-circle interface.
+
+Read `session.diagnostics().quality` for minima and logical element
+indices, minimum collar clearance and maximum fraction of gap used.
+Temporary validation arrays scale with expanded nodes and elements and
+are released before solving. The sort and sweep can become quadratic
+for widely overlapping boxes. Rejected updates report a reason and
+leave the committed report, solver result and trial intact.
+
+### J6 physics
+
+See [displaced frames and winding area](instanced-material-frames.md#j6-displaced-frames-and-winding-area)
+for the opt-in polar frame, moving expression origin and explicit
+series conductor controls.
+
+## K1 circular interface
+
+A generated cross-template AGE must have two positive ordered radii,
+finite centre and angles, and a span in (0, 360] degrees. The builder
+checks every canonical node against its radius within the existing
+one-micron weld tolerance. After sorting it verifies the original
+trace edges form exactly one cycle, temporarily identifying the two
+endpoints of a sector for this check alone. The FEM constraints and
+distinct unknowns on the two traces remain intact. Pitch errors are
+checked against one grid, allowing roundoff up to four times the
+angular weld tolerance and at most 5% of a pitch. Unpositioned
+quadrature must reference both neighbouring nodes of both rings,
+including the wrap sample. Conventional file imports keep their own
+mesh validation and positioning.
+
+The AGE torque is about the declared ring centre. Use
+`femm::PlanarLoad::about` to change the reference point in the same
+Cartesian axes, with lengths in metres. A manufactured two-harmonic
+field checks the harmonic integrals against direct integration of
+Cartesian traction and moments about a nonzero centre and the origin.
+The relative-angle fixture had drawn its inner arc backwards, putting
+intermediate points on another circle. Its corrected arc runs
+counterclockwise like the outer arc. The comparison thresholds are
+unchanged.
+
+Run `ctest --test-dir build -R 'instanced_mesh_(airgap|sector)|native_age_relative_angles|native_force_torque_equivalence'`.
+
+## K2 stationary sliding band
+
+Use one periodic 360° coupling. A derived span can round below one turn
+by up to 1e-8° as in the existing ring builder. All seam and pitch checks
+still apply. Apply a common world-frame collar to
+every occurrence of its inner template and leave the stator unchanged.
+The collar must share the declared centre, end at or inside the inner
+AGE radius and hold its outer face fixed. Leave room for node rounding
+when choosing the outer radius. Every trace node must remain exactly
+fixed. The caller must provide current-free air in the collar and the
+sliding band. Sector cuts, embedded local AGEs and multiple couplings
+are outside this path. The signed triangle and overlap tests still
+apply. A 40 mm rotor shifted by 11 mm clears a 60 mm stator but would
+cross a 50 mm band. The session test rejects it without losing the
+previous solution.
+
+The `eccentric_machine` CTest uses eight independently excited quadrant
+regions with 80 signed turns each, two series circuits, linear iron
+and 80 mm depth. Each circuit has two positive and two negative sides.
+A separate explicitly drawn disk uses a finer angular mesh and no AGE.
+The reference must keep each coil side separate, even for equal signs,
+to preserve the region-wise ampere-turns. Both solvers passed at an
+offset of (0.6, −0.3) mm. Refinement changes the band width, angular
+pitch and radial resolution together.
+
+| AGE intervals | Band width (mm) | Redraw intervals | Band coenergy (J) | Redraw (J) | Relative error |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 2 | 80 | 2.365184 | 2.370960 | 0.244% |
+| 128 | 1 | 160 | 2.375689 | 2.377225 | 0.0646% |
+| 192 | 0.667 | 240 | 2.377698 | 2.378398 | 0.0294% |
+
+## K3 eccentric positions
+
+Use `AnalysisSession::setEccentricPosition` once for **each** angle.
+It replaces the complete displacement map, holds the outer angle at
+zero and applies rotation once through the AGE. The lower-level
+`setAirGapAngle` alone does not update the collar. Lengths are metres,
+angles mechanical degrees. The fixed radius must lie at or inside the
+inner AGE ring. The argument is an absolute position.
+
+```cpp
+femm::AnalysisSession::RotorMotion motion{.040, .041 - 1.e-12};
+motion.staticX = .00025;
+motion.dynamicY = -.00015;
+session.setEccentricPosition(session.model().airGap("band"), motion, 13.125);
+auto result = session.solve();
+```
+
+The compact machine sweeps 0°, 13.125°, 373.125°, −6.375°, −366.375°,
+359.5°, 0°. The static and mixed cases each built five views. Pure
+dynamic eccentricity kept one view across all seven positions.
+All cases kept one ordering. The diagnostic linear warm option used
+seeds only at unchanged drawn geometry. The largest nodal A difference
+from fresh materialised solutions was 5.17e-14 Wb/m. At both signed
+fractional angles, coenergy agreed within 0.28% of the independent
+rotated drawing. A rejected position retained both the field and angle.
+
+## K4 rotor-fixed shapes
+
+Set `motion.radialAmplitude` (metres), `phaseDegrees` (mechanical) and
+`order` (2 for ovality, 3 or higher for more lobes). The radial shift
+at the rotor surface is amplitude times the cosine of order times
+the angle from the specified rotor-fixed axis. It scales linearly with
+radius inside the rotor and tapers linearly to zero at the fixed ring.
+The translation and shape use the same undeformed reference coordinates.
+This prescribes geometry only. Keep material directions explicit.
+
+The clearance guard subtracts both the relative translation magnitude
+and the absolute amplitude. It can reject an otherwise feasible position
+if the largest lobe faces away from the offset. It also checks signed
+areas and triangle quality. Resolve the chosen order on the actual mesh.
+
+In the compact machine a 0.2 mm mode at 22.5° gave clearances of
+3.8–4.2 mm for both orders 2 and 3. At +13.125° and −28.75° the
+normalised RMS difference of smoothed Cartesian B from the independent
+drawing was 0.69–0.81% over 64 points on each of the 40.75 and 43.25 mm
+circles. Inner samples and vectors were rotated into stator axes.
+Coenergy differed by at most 0.073%. Both packed PCG and PETSc passed.
