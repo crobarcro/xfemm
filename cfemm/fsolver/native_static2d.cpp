@@ -28,6 +28,7 @@
 #include "femmconstants.h"
 #include "femmcomplex.h"
 #include "fsolver.h"
+#include "FSolverAnalysisBackend.h"
 #include "NativeDofPartition.h"
 #include "NativePartitionChanges.h"
 #include "NativeLocalBlock.h"
@@ -366,6 +367,16 @@ double checkNewtonSolution(const femm::LinearSystemBackend<double> &field,
 }
 
 } // namespace
+
+std::vector<femmsolver::CAirGapElement>
+femm::FSolverAnalysisBackend::nativeOutputAirGaps() const
+{
+    auto gaps = buildAirGapElements(*m_nativeView);
+    if (gaps.size() != m_nativeView->airGaps().size())
+        throw std::logic_error("invalid native output air gap");
+    applyAirGapPositions(gaps, m_nativeAirGapPositions);
+    return gaps;
+}
 
 int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const std::vector<std::size_t> &instanceLabelBase,

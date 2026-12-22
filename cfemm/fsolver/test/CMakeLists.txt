@@ -76,7 +76,7 @@ set_tests_properties(analysis_session_instanced PROPERTIES
     LABELS "magnetics;solver;instanced;unit")
 
 add_executable(analysis_session_machine_test analysis_session_machine_test.cpp)
-target_link_libraries(analysis_session_machine_test PRIVATE fsolver)
+target_link_libraries(analysis_session_machine_test PRIVATE fpproc)
 add_test(NAME analysis_session_machine COMMAND analysis_session_machine_test)
 set_tests_properties(analysis_session_machine PROPERTIES
     LABELS "magnetics;solver;instanced;unit")

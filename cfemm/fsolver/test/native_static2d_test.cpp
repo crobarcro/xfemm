@@ -6,6 +6,7 @@
 #include "NativeEquivalence.h"
 #include "NativeTangentCheck.h"
 #include "TraceArchive.h"
+#include "NativeMachineOutputs.h"
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
 #include <cholmod.h>
 #endif
@@ -215,6 +216,14 @@ bool testCircuitOptions()
                     s->setCircuitCurrent(s->model().circuit("slot"), drive);
                     s->solve();
                 }
+                const auto count = solver->nativeOutputExpansions();
+                const auto outputs = NativeMachineOutputs::evaluate(*solver, {}, true);
+                REQUIRE(solver->nativeOutputExpansions() == count);
+                REQUIRE(outputs.circuits.size() == 2 && outputs.peakSteel > 0.);
+                try {
+                    NativeMachineOutputs::evaluate(*solver, "missing");
+                    REQUIRE(false);
+                } catch (const std::invalid_argument &) {}
                 FPProc expected, actual;
                 REQUIRE(expected.OpenDocument(reference.model().problem(), flat->solvedSolver(),
                                               flat->solvedSystem()));
@@ -226,6 +235,12 @@ bool testCircuitOptions()
                 REQUIRE(actual.blocklist.at(3).Turns == 0);
                 for (int k = 0; k < 2; ++k) {
                     REQUIRE(actual.circproplist[k].Amps == (k ? drive : 50.));
+                    REQUIRE(solver->nativeOutputExpansions() == count + 1);
+                    const auto &c = outputs.circuits[k];
+                    REQUIRE(c.name == actual.circproplist[k].CircName);
+                    REQUIRE(c.current == actual.circproplist[k].Amps.re);
+                    REQUIRE(abs(c.linkage - actual.GetFluxLinkage(k)) < 1.e-10);
+                    REQUIRE(abs(c.voltage - actual.GetVoltageDrop(k)) < 1.e-10);
                     const auto flux = expected.GetFluxLinkage(k);
                     REQUIRE(abs(flux) > 1.e-12);
                     REQUIRE(abs(actual.GetFluxLinkage(k) - flux) < 1.e-6 * abs(flux));
@@ -1091,6 +1106,10 @@ bool testGeometryRefresh(bool native)
         REQUIRE(false);
     } catch (const std::logic_error &) {}
 
+    try {
+        NativeMachineOutputs::evaluate(*backend);
+        REQUIRE(false);
+    } catch (const std::logic_error &) {}
     session.prepareMesh();
     const auto result = session.solve();
     const auto work = session.diagnostics().sync.work;
