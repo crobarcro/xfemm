@@ -561,6 +561,27 @@ int checkTemplateCache()
                                             solve(std::move(loaded.instanced))).passed)
         return fail("H3 changed native solution");
 
+    // A pre-upgrade file must fail on its version before the key or checksum.
+    // Also reject a different writer with an otherwise identical v2 recipe.
+    const auto mutate = [&](std::streamoff offset, char value, const char *reason) {
+        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekg(offset);
+        const int original = file.get();
+        file.seekp(offset);
+        file.put(value).flush();
+        const auto result = fmesher::meshTiledModelCached(model, backend, path);
+        file.seekg(offset);
+        const bool unchanged = file.get() == value;
+        file.seekp(offset);
+        file.put(static_cast<char>(original));
+        return file && unchanged && original != value && !result.ok &&
+            result.diagnostics.size() == 1 &&
+            result.diagnostics.front().message.find(reason) != std::string::npos;
+    };
+    if (!mutate(sizeof("XFEMM-TEMPLATE ") - 1, '1', "unsupported template cache version") ||
+        !mutate(sizeof("XFEMM-TEMPLATE 2\n") - 1 + 4, 'x', "template cache inputs changed"))
+        return fail("incompatible template cache accepted or overwritten");
+
     MeshingOptions sizing;
     sizing.defaultElementSize = 1.e-4;
     if (fmesher::meshTiledModelCached(model, backend, path, sizing).ok)
@@ -572,7 +593,7 @@ int checkTemplateCache()
     std::ofstream(path, std::ios::binary | std::ios::app).put('x');
     if (fmesher::meshTiledModelCached(model, backend, path).ok)
         return fail("trailing data accepted");
-    for (auto header : {"XFEMM-TEMPLATE 2", "XFEMM-TEMPLATE 1"}) {
+    for (auto header : {"XFEMM-TEMPLATE 3", "XFEMM-TEMPLATE 2"}) {
         std::ofstream(path, std::ios::binary) << header << '\n';
         if (fmesher::meshTiledModelCached(model, backend, path).ok)
             return fail("unknown or truncated cache accepted");

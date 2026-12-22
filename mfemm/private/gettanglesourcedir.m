@@ -1,10 +1,22 @@
-function sourcedir = gettanglesourcedir ()
+function [sourcedir, writerid] = gettanglesourcedir ()
 %GETTANGLESOURCEDIR Locate the pinned Tangle sources used by MEX builds.
 % TANGLE_SOURCE_DIR can name an existing checkout for offline builds. Otherwise
 % the exact revision is cached in the system temporary directory. The repository
 % and revision can be overridden with the XFEMM_TANGLE_REPOSITORY and
 % XFEMM_TANGLE_REVISION environment variables so CI pins one version everywhere.
+% A second output identifies the exact record writer for template caches.
+    sourcedir = locate_sources ();
+    if nargout > 1
+        [status, output] = system (sprintf ('git -C %s hash-object --no-filters tangle.cpp', ...
+                                          shellquote (sourcedir)));
+        writerid = strtrim (output);
+        if status ~= 0 || isempty (regexp (writerid, '^[0-9a-f]+$', 'once'))
+            error ('xfemm:tangle:InvalidSource', 'Cannot identify the Tangle record writer.');
+        end
+    end
+end
 
+function sourcedir = locate_sources ()
     % Development fork carrying the library options and boundary-match API.
     % Revert to https://github.com/dcm3c/tangle.git once those changes are
     % upstreamed, updating the revision to the merged upstream commit.

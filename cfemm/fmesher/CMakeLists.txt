@@ -110,6 +110,22 @@ add_library(fmesher STATIC
     TriangleMesherBackend.cpp
     writepoly.cpp
     )
+# Identify the actual record writer, including local overrides and uncommitted
+# edits. MEX builds use the same blob ID. Offline source archives without Git
+# get a separate cache namespace.
+set(_writer "${tangle_SOURCE_DIR}/tangle.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_writer}")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" hash-object --no-filters "${_writer}"
+        OUTPUT_VARIABLE _writer_id OUTPUT_STRIP_TRAILING_WHITESPACE)
+endif()
+if(NOT _writer_id)
+    file(SHA256 "${_writer}" _writer_id)
+endif()
+set_property(SOURCE TiledModelMesher.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "XFEMM_TANGLE_WRITER_ID=${_writer_id}")
+
 target_link_libraries(fmesher PUBLIC femm PRIVATE Triangle::triangle-api Tangle::tangle)
 target_include_directories(fmesher PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}> $<INSTALL_INTERFACE:include>)
 if(_xfemm_mesher_backend STREQUAL "tangle")

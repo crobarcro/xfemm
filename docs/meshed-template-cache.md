@@ -27,18 +27,26 @@ and air-gap couplings. The cache contains no fields or accepted state.
 Use local files from trusted sources. The checksum detects accidental
 damage and does not authenticate data.
 
-## Version 1
+## Version 2
 
-All integers are little endian. An ASCII `XFEMM-TEMPLATE 1` line ending
-in LF precedes a uint32 byte count and that many bytes of the canonical
-input key in `TemplateCache.h`. The key includes the backend name, units,
-meshing parameters, boundary definitions, centres, seams and geometry.
-It does not identify the backend binary. Regenerate after a mesher upgrade
-if the new triangulation is desired. The [seam precision experiment](benchmarks/seam-precision.md)
-confirmed that a cache created with six-digit input still loads after
-switching the writer to round-trip precision and retains the old mesh.
+**Use a new path for version 2 and rebuild the session MEX.** Version 1
+files may contain rounded geometry even when every model parameter
+matches. They are rejected before reading the mesh and left in place.
+The [seam precision experiment](benchmarks/seam-precision.md) shows how
+loading a version 1 file could mask a change of triangulation.
 
-Each tile has four uint32 counts, each immediately followed by its records.
+An ASCII `XFEMM-TEMPLATE 2` line ending in LF precedes a little-endian
+uint32 byte count and that many bytes of the canonical input key in
+`TemplateCache.h`. The key includes the backend name, units, meshing
+parameters, boundary definitions, centres, seams and geometry. For Tangle
+it starts with the Git blob ID of the actual `tangle.cpp` bytes and a
+space. CMake tracks edits to that source, including local overrides.
+CMake without Git uses SHA-256 and hence a separate cache namespace.
+Even a comment or line-ending change can cause a conservative miss.
+This check covers the record writer. It does not identify headers, other
+source files or compiler settings. Still regenerate on other mesher changes.
+
+All integers are little endian. Each tile has four uint32 counts, each immediately followed by its records.
 
 1. Nodes contain two binary64 coordinates in metres and an int32 raw marker.
 2. Triangles contain three uint32 node indices and an int32 region attribute.
@@ -58,7 +66,7 @@ cfemm/bin/instanced_solver_benchmark --method native --instance-divisor 6 \
     --template-cache machine.xfmt
 ```
 
-On the checked-in 60° radial machine, a Tangle Release run took 40.6 ms
+With the original version 1 writer on the 60° radial machine, a Tangle Release run took 40.6 ms
 to mesh and write and 11.9 ms to reload and validate. The file was 856 KiB.
 A fresh uncached solve and both cache runs produced 40,329 nodes, 79,750
 elements and the same rounded field checksum. The `native_h3_template_cache`
