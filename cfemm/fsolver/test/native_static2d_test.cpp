@@ -1555,8 +1555,13 @@ bool testHybridNewton()
 bool testCondensedWarmStart()
 {
     using Status = NativeStaticSolveReport::Status;
-    enum class Mode { Full, Hybrid, Lagged };
-    for (const auto mode : {Mode::Full, Mode::Hybrid, Mode::Lagged}) {
+    enum class Mode { Full, Hybrid, Lagged, Direct };
+    std::vector<Mode> modes{Mode::Full, Mode::Hybrid, Mode::Lagged};
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    modes.push_back(Mode::Direct);
+#endif
+    for (const auto mode : modes) {
+        const bool direct = mode == Mode::Direct;
         const bool lagged = mode == Mode::Lagged;
         auto backend = std::make_shared<FSolverAnalysisBackend>();
         auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1593,6 +1598,23 @@ bool testCondensedWarmStart()
         };
         install(*backend, observe);
         install(*fresh, {});
+        if (lagged || mode == Mode::Hybrid) {
+            try {
+                backend->setNativeNewtonCholesky(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+        }
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+        if (direct)
+            backend->setNativeNewtonCholesky(true);
+#else
+        if (mode == Mode::Full) {
+            try {
+                backend->setNativeNewtonCholesky(true);
+                REQUIRE(false);
+            } catch (const std::runtime_error &) {}
+        }
+#endif
         for (int limit : {0, 1, 4000}) {
             if (lagged && limit == 1)
                 continue;
@@ -1637,7 +1659,9 @@ bool testCondensedWarmStart()
         REQUIRE(report.first.newtonSteps.back().correction);
         for (std::size_t i = 0; i < report.first.newtonSteps.size(); ++i) {
             const auto &step = report.first.newtonSteps[i];
-            REQUIRE(step.traceSeedUsed == (!lagged && i == 0));
+            REQUIRE(step.traceSeedUsed == (!direct && !lagged && i == 0));
+            REQUIRE(step.direct.factors == (direct ? 1u : 0u));
+            REQUIRE(step.direct.analyses == (direct && i == 0 ? 1u : 0u));
             REQUIRE(step.fieldSeedUsed == (lagged && i == 0));
             if (lagged) {
                 REQUIRE(step.laggedBuilds == (i == 0 ? 3 : 0));
@@ -1655,12 +1679,13 @@ bool testCondensedWarmStart()
         const auto retried = session.solve();
         REQUIRE(seedVisits == 12 && report.first.seedUsed && report.first.status == Status::IterationLimit);
         REQUIRE(report.first.newtonSteps.size() == 1);
-        REQUIRE(report.first.newtonSteps.front().traceSeedUsed == !lagged);
+        REQUIRE(report.first.newtonSteps.front().traceSeedUsed == (!direct && !lagged));
         REQUIRE(report.first.newtonSteps.front().fieldSeedUsed == lagged);
         REQUIRE(!report.coldRetry.seedUsed && report.coldRetry.status == Status::Converged);
         REQUIRE(xfemm_test::compareNodalSolutions(control.solve(), retried).passed);
         const auto &cold = fresh->nativeSolveReport().first;
-        REQUIRE(report.coldRetry.linearIterations == cold.linearIterations);
+        REQUIRE(report.coldRetry.linearIterations == (direct ? 0 : cold.linearIterations));
+        REQUIRE(report.coldRetry.newtonSteps.front().direct.analyses == (direct ? 1u : 0u));
         REQUIRE(report.coldRetry.assemblies == cold.assemblies);
         REQUIRE(report.coldRetry.newtonSteps.front().factorHits == 0);
         REQUIRE(!report.coldRetry.newtonSteps.front().traceSeedUsed);

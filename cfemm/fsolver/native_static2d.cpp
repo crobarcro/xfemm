@@ -386,7 +386,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     if (snapshot && (!partition || newton))
         throw std::invalid_argument("partition trace requires a linear partition");
     if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
-                   (newton->twoWorkers && (newton->hybrid || newton->lagged)) ||
+                   ((newton->twoWorkers || newton->cholesky) && (newton->hybrid || newton->lagged)) ||
                    (newton->lagged && (newton->symbolic || newton->hybrid)) ||
                    blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
                    newton->warmAssemblyLimit < 1 ||
@@ -1504,10 +1504,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     step.pcgResidual = recovered.residual;
                     step.snapshotSeconds = recovered.implicit.snapshotSeconds;
                 } else {
-                    step.traceSeedUsed = guess != nullptr;
+                    // A warm field still seeds Newton. Direct solves need no trace guess.
+                    step.traceSeedUsed = guess != nullptr && !newton->cholesky;
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
                         L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                        newton->hybrid ? &hybridBlocks : nullptr, guess, newton->twoWorkers);
+                        newton->hybrid ? &hybridBlocks : nullptr, step.traceSeedUsed ? guess : nullptr,
+                        newton->twoWorkers, newton->cholesky);
                 }
             } catch (const std::runtime_error &) {
                 if (!seeded)
@@ -1516,6 +1518,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 return 0;
             }
             step.iterations = recovered.iterations;
+            step.direct = recovered.direct;
             step.factorBuilds = recovered.reuse.factorBuilds;
             step.symbolicBuilds = recovered.reuse.symbolicBuilds;
             step.symbolicHits = recovered.reuse.symbolicHits;

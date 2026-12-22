@@ -72,7 +72,15 @@ struct NativeImplicitStatistics {
     double discardedSeconds = 0., snapshotSeconds = 0.;
 };
 
+namespace trace { class Direct; }
+
+struct NativeTraceStatistics {
+    std::size_t analyses = 0, factors = 0, slots = 0;
+    double conversionSeconds = 0., analysisSeconds = 0., factorSeconds = 0., solveSeconds = 0.;
+};
+
 struct NativeRetainedResult {
+    NativeTraceStatistics direct;
     NativeImplicitStatistics implicit;
     std::size_t upperBytes = 0;
     std::vector<int> fullRows;
@@ -113,10 +121,12 @@ public:
         LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
         const std::vector<std::size_t> &owners, double precision,
         NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr,
-        const std::vector<double> *fullSeed = nullptr, bool twoWorkers = false);
+        const std::vector<double> *fullSeed = nullptr, bool twoWorkers = false,
+        trace::Direct *cholesky = nullptr);
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
-                               const std::vector<double> *fullSeed = nullptr);
+                               const std::vector<double> *fullSeed = nullptr,
+                               trace::Direct *cholesky = nullptr);
 
 private:
     friend class NativeLaggedNewton;

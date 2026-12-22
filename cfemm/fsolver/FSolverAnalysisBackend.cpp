@@ -6,6 +6,9 @@
 #include "CMaterialProp.h"
 #include "CPointProp.h"
 #include "linsolve/backend_factory.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeTraceCholesky.h"
+#endif
 #include "linsolve/PetscLinearSystemBackend.h"
 
 #include <algorithm>
@@ -188,6 +191,17 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
             if (gap.positionRings(entry.second.innerAngle, entry.second.outerAngle))
                 ++m_couplingRegenerations;
         }
+}
+
+void FSolverAnalysisBackend::setNativeNewtonCholesky(bool enabled)
+{
+    if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+        throw std::invalid_argument("Cholesky requires an exact Newton partition");
+#ifndef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (enabled)
+        throw std::runtime_error("Newton Cholesky requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#endif
+    m_newtonCholesky = enabled;
 }
 
 void FSolverAnalysisBackend::configureNativeMethod(
@@ -610,6 +624,15 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     };
     std::unique_ptr<LinearSystemBackend<double>> retained;
     NativeNewtonCondensation newton;
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    std::unique_ptr<trace::Direct> direct;
+    if (m_newtonCholesky) {
+        if (m_nativeMultigrid)
+            throw std::invalid_argument("interface Cholesky cannot use GAMG");
+        direct = std::make_unique<trace::Direct>();
+        newton.cholesky = direct.get();
+    }
+#endif
     // Copy only shared handles to immutable patterns. Do not publish a
     // replacement from a rejected iteration or unsuccessful attempt.
     auto symbolic = m_symbolicCache;

@@ -144,6 +144,7 @@ public:
         m_symbolicCache.reset();
         m_condenseNewton = false;
         m_twoWorkers = false;
+        m_newtonCholesky = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
@@ -222,6 +223,10 @@ public:
             throw std::invalid_argument("invalid lagged PCG trial budget");
         m_laggedTrialLimit = limit;
     }
+
+    /** Opt in after installing an exact Newton plan. Replacing the
+     * plan restores the default iterative interface solve. */
+    void setNativeNewtonCholesky(bool enabled);
 
     /** Diagnostic only. Install after the exact Newton plan. */
     void setNativeNewtonTraceObserver(NativeTraceObserver observer) {
@@ -308,7 +313,7 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
-    bool m_twoWorkers = false;
+    bool m_twoWorkers = false, m_newtonCholesky = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;

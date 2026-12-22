@@ -1,4 +1,7 @@
 #include "NativeRetainedSystem.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeTraceCholesky.h"
+#endif
 #include "mesh/ElementPartition.h"
 #include "linsolve/backend_factory.h"
 
@@ -157,6 +160,9 @@ void poorLaggedFactors()
 // After imposing d the exact root is (1,1,-1,1.25).
 void analyticalNewton()
 {
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    femm::trace::Direct amd;
+#endif
     NativeSymbolicCache cache;
     const auto global = mesh::ElementPartition::Global;
     std::unique_ptr<NativeLaggedNewton> lagged;
@@ -206,6 +212,18 @@ void analyticalNewton()
             check(result.recovered && result.reuse.factorBuilds == 2 &&
                   !result.reuse.factorHits && result.residual < 1.e-11);
             std::vector<double> recovered(x.begin(), x.end());
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+            auto direct = create_backend<double>(default_backend_kind());
+            const auto chol = NativeRetainedSystem::solveNewtonStep(
+                *field, *direct, {7, global, 9, global}, 1.e-13, nullptr, nullptr, nullptr, false, &amd);
+            check(chol.recovered && chol.direct.factors == 1 && !chol.iterations &&
+                  chol.direct.analyses == (step == 0 && !correction ? 1u : 0u) &&
+                  chol.direct.slots && chol.residual < 1.e-11 && chol.interiorResidual < 1.e-11);
+            for (int j = 0; j < 4; ++j) {
+                close(x[j], expected[j] - (correction ? u[j] : 0.));
+                close(x[j], recovered[j]);
+            }
+#endif
             auto paired = create_backend<double>(default_backend_kind());
             const auto parallel = NativeRetainedSystem::solveNewtonStep(
                 *field, *paired, {7, global, 9, global}, 1.e-13, &cache, nullptr, nullptr, true);
@@ -236,6 +254,20 @@ void analyticalNewton()
     close(u[1], 1.);
     close(u[2], -1.);
     close(u[3], 1.25);
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    // An indefinite trace must fail even if an iterative solve might return
+    // a zero vector for this load. Never substitute PCG or a diagonal shift.
+    NativeRetainedSystem indefinite(2, {0, 1});
+    indefinite.add(0, 0, 1.);
+    indefinite.add(1, 1, -1.);
+    auto invalid = create_backend<double>(default_backend_kind());
+    try {
+        indefinite.solve(*invalid, 1.e-13, nullptr, nullptr, &amd);
+        check(false);
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("CHOLMOD factorization failed") != std::string::npos);
+    }
+#endif
 
     auto field = create_backend<double>(default_backend_kind());
     auto trace = create_backend<double>(default_backend_kind());

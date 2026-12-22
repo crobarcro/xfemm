@@ -24,6 +24,21 @@ set_target_properties(fsolver-bin
 
 target_link_libraries(fsolver-bin fsolver)
 
+option(XFEMM_ENABLE_NEWTON_CHOLMOD "Enable optional AMD Cholesky for exact Newton interfaces" OFF)
+option(XFEMM_ENABLE_TRACE_REPLAY "Build the Newton interface replay benchmark" OFF)
+if(XFEMM_ENABLE_TRACE_REPLAY OR XFEMM_ENABLE_NEWTON_CHOLMOD)
+    find_path(CHOLMOD_INCLUDE_DIR cholmod.h PATH_SUFFIXES suitesparse)
+    find_library(CHOLMOD_LIBRARY cholmod)
+    if(NOT CHOLMOD_INCLUDE_DIR OR NOT CHOLMOD_LIBRARY)
+        message(FATAL_ERROR "Newton Cholesky and trace replay require SuiteSparse CHOLMOD")
+    endif()
+endif()
+if(XFEMM_ENABLE_NEWTON_CHOLMOD)
+    target_include_directories(fsolver SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
+    target_compile_definitions(fsolver PRIVATE XFEMM_ENABLE_NEWTON_CHOLMOD)
+    target_link_libraries(fsolver PRIVATE ${CHOLMOD_LIBRARY})
+endif()
+
 add_subdirectory(test)
 
 install(
