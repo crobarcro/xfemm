@@ -45,6 +45,13 @@ serial exact. On the [coarse ring](coarse-packed-boundary.md) the helper
 took 5.7% longer / 2.8% less. Keep it opt-in, particularly where an
 outer optimisation already runs simulations in parallel.
 
+[Standalone replay of the Newton interface](trace-replay.md) measured
+a further opportunity on these same sweeps. Replacing packed PCG with
+single-threaded AMD-ordered Cholesky reduced **interface time alone**
+from 71.24 to 3.43 s coarse and 93.46 to 5.80 s dense. The full-machine
+tables above and below still use the existing solver. Live field recovery
+and end-to-end gains with Cholesky remain unverified.
+
 [5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
 [Solver changes](#solver-and-assembly-changes) ·
