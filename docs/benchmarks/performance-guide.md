@@ -37,6 +37,12 @@ ring method by 19% coarse and 16% dense. Warm GAMG won both nonlinear
 sectors. The eccentric ring results below show why resolution and the
 choice of control matter.
 
+**On the dense eccentric ring**, the [latest nine-position comparison](packed-boundary.md)
+includes both PETSc air-gap preallocation and sparse fixed-boundary
+elimination. Serial exact Newton finished 14–22% sooner than the fastest
+ordinary solver. The two-worker experiment saved another 15–16% against
+serial exact. Other workloads retain the timings of their original builds.
+
 [5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
 [Solver changes](#solver-and-assembly-changes) ·
@@ -684,11 +690,34 @@ matrix finalisation took less than 0.23 s over all nine poses.
 | Template | 400.55 → 304.20 | 435.32 → 337.00 | 706.8 → 676.7 |
 | Global | 423.69 → 304.40 | 495.51 → 277.56 | 754.4 → 676.0 |
 
-Serial exact now took 18.8% / 18.5% longer than the fastest ordinary
+Before the packed boundary change, serial exact took 18.8% / 18.5% longer than the fastest ordinary
 path on the dense moving ring. The two-worker prototype took 0.4%
 longer / 4.1% less. Neither showed a consistent end-to-end win over
 the updated ordinary solver. The coarse, sector and historical tables
 above retain their original measurements.
+
+### Prescribed segment values
+
+The [next dense-ring measurement](packed-boundary.md) isolated the
+cost of imposing fixed values **before** PCG packs the matrix. At the
+closing seam, template ordering gives a bandwidth of 212,476. The real
+solver probed this range for each boundary endpoint. A sparse traversal
+now gathers the incoming entries for all fixed segment values in one
+pass and applies the same ordered RHS shifts.
+
+| Native path | Total s before → after, run 1 | Total s before → after, reverse | Peak MiB after, maximum |
+|---|---:|---:|---:|
+| Ordinary packed | 693.43 → 635.41 | 688.21 → 610.84 | 444.3 |
+| Serial exact | 328.85 → 252.91 | 330.91 → 233.14 | 611.4 |
+| Two-worker exact | 266.70 → 214.60 | 265.97 → 196.81 | 607.3 |
+| Template GAMG control | 295.04 | 297.18 | 658.3 |
+| Global GAMG control | 292.87 | 312.48 | 675.4 |
+
+All six scalar/sparse pairs saved over 99% of segment elimination time.
+Serial exact beat the fastest ordinary cumulative time from position
+two in the first run and position one in reverse. The two-worker
+prototype met the original target in both orders here. The matched
+coarse ring still needs the same rerun before generalising this finding.
 
 ### Two-worker experiment
 
@@ -697,7 +726,9 @@ and one helper building private Newton contributions before inserting
 them in owner order. The table uses its own freshly timed serial control.
 Both runs used identical fields and Newton trajectories within each
 resolution. The experiment required a 10% end-to-end saving in both
-orders. Only one of four measurements reached it. Keep the serial path.
+orders. Only one of the original four measurements reached it.
+The [later rerun](#prescribed-segment-values) compares the two paths
+after both assembly improvements.
 
 | Ring | Serial total s | Paired total s | Paired vs serial | Serial → paired peak MiB, maximum |
 |---|---:|---:|---:|---:|
@@ -721,6 +752,7 @@ that each technique extends. A simulation can combine several rows.
 | [H3 disk cache](../meshed-template-cache.md) | In-memory sessions | Save validated template meshes between processes. A reader still builds occurrence maps, boundaries and solver state. A changed mesher or input requires a new cache. |
 | [Native results](../native-instanced-results.md) | Expanding before obtaining any result | Read solver-order fields through the logical mapping. Detailed FPProc measurements can still expand the field and geometry. Including this cost changes the economics of short sweeps. |
 | [Packed PCG](packed-pcg.md) | Linked sparse rows and SSOR | Pack the assembled sparse rows for repeated real PCG passes. This trades conversion and extra memory for more sequential access, while preserving the iteration sequence within one ordering. |
+| [Sparse segment elimination](packed-boundary.md) | Scalar band scans for fixed endpoints | Index the earlier rows for fixed columns in one traversal of the assembled upper triangle. Replay endpoints in order, preserving repeated values, diagonal entries and RHS shifts. The temporary index is released before PCG. |
 | [Template ordering](../template-ordering.md) | Global Cuthill–McKee (CM) or reversed CM | Traverse each template with reverse CM once. Replay the order, numbering each weld on first visit. This saves setup work but the closing seam can span much of the matrix. |
 | [PETSc CG and GAMG](../native-multigrid.md) | Packed PCG or PETSc incomplete LU (ILU) | Use a multilevel preconditioner on the assembled graph. Reusable GAMG can keep interpolation across Newton updates within an attempt. An entire hierarchy is not carried across moving geometries. |
 | [Native PETSc air-gap preallocation](petsc-assembly.md) | Uniform 16-entry sparse row allowance | Reserve additional space on air-gap rows in solver order for overlapping five-node windows on both rings. The allocation changes before assembly. The graph, arithmetic and iteration history stay the same. |
@@ -743,7 +775,7 @@ that each technique extends. A simulation can combine several rows.
 | [N1–N3 moving air](linear-motion.md) | Uniform tile ownership | Let moving air panels own private rows or leave the collar global. The first choice reduces trace size. The second isolates changed air from reusable interiors. Compare both explicit and implicit recovery with ordinary solves. |
 | [N4–N6 combined sessions](motion-cost.md) | Separate motion and nonlinear experiments | Combine validated absolute poses, circuit updates, nonlinear elimination and eligibility checks. Public session selectors expose qualified combinations. N6 isolates full-ring costs with a rotor-fixed offset and ovality. |
 | [Stator-fixed sweep](fixed-motion.md) | N6 warm rotor-relative motion | Turn through one pole pitch with a fixed world offset. Revalidate coordinates at every move, retain symbolic information, clear the warm field and compare with both reusable GAMG orderings plus H1/H2. The magnet and steel also change. |
-| [O2 paired elimination](#two-worker-experiment) | Serial exact Newton | Build two private tile corrections concurrently, then merge them in the same deterministic order. Only local work can overlap. The speed target was missed at both resolutions. |
+| [O2 paired elimination](#two-worker-experiment) | Serial exact Newton | Build two private tile corrections concurrently, then merge them in the same deterministic order. Only local work can overlap. The latest dense rerun passed the speed target after sparse segment elimination. |
 
 ## How to choose
 
