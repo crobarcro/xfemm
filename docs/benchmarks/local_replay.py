@@ -27,7 +27,7 @@ def trajectory(folder, mesh, motion, screen):
         count = int(p["assemblies"]) - 1
         if ((int(p["point"]), int(p["nodes"]), int(p["rows"])) != (j, n, b) or int(p["iterations"])
                 or int(p["seed"]) != (j == 9 if moving else j > 0)
-                or float(p["residual"]) > 1e-12 or (count == 0) != (j == 9)):
+                or not 0 <= float(p["residual"]) <= 1e-12 or (count == 0) != (j == 9)):
             raise ValueError("inconsistent AMD capture")
         for k in range(count):
             if screen and (j not in (0, 3) or k not in (0, count-1)):
@@ -68,6 +68,30 @@ def summarize(rows, expected, mesh, method):
     return result
 
 
+def audit(root, output):
+    records = []
+    for mesh in ("coarse", "dense"):
+        for motion in ("concentric", "eccentric"):
+            folder = root / mesh / motion
+            report = folder / "reuse.csv"
+            subprocess.run(["cfemm/bin/native_local_replay", "--reuse",
+                            folder / "1-amd.bin.local", report], check=True)
+            with report.open() as f:
+                rows = list(csv.DictReader(f))
+            if [(int(r["point"]), int(r["step"]), int(r["correction"]), r["part"])
+                    for r in rows] != trajectory(folder, mesh, motion, False):
+                raise ValueError("incomplete reuse audit")
+            for part in ("rotor", "stator"):
+                group = [r for r in rows if r["part"] == part]
+                totals = {k: sum(int(r[k]) for r in group) for k in list(group[0])[4:]}
+                records.append(dict(mesh=mesh, motion=motion, part=part,
+                                    comparisons=totals["tiles"] - int(group[0]["tiles"]), **totals))
+    with (output / "local-reuse.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, records[0], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(records)
+
+
 def run(root, output, report_only):
     details, summaries = [], []
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
@@ -95,6 +119,7 @@ def run(root, output, report_only):
                         result = summarize(rows, expected, mesh, method)
                         summaries.append(dict(labels, process_s=elapsed, peak_KiB=peak, **result))
                         details.extend(dict(labels, **row) for row in rows)
+    audit(root, output)
     write_tables(output, "local-replay", details, summaries)
 
 

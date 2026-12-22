@@ -4,6 +4,7 @@
 #include "NativeLocalCholesky.h"
 
 #include <array>
+#include <tuple>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -255,6 +256,60 @@ void selfTest() {
     }
 }
 
+// Exact arithmetic identity in the archived local numbering. Never use a
+// signature or geometric similarity as proof of numerical equality.
+struct Identity {
+    using Entries = std::vector<std::tuple<std::size_t, std::size_t, double>>;
+    Entries kii, kib;
+    Values rhs;
+    explicit Identity(const NativeLocalBlock &b) {
+        for (std::size_t i = 0; i < b.interior; ++i) {
+            rhs.push_back(b.rows[i].rhs);
+            for (const auto &e : b.rows[i].upper)
+                (e.first < b.interior ? kii : kib).emplace_back(i, e.first, e.second);
+        }
+    }
+};
+
+void reuseAudit(const char *path, const char *output) {
+    std::ifstream in(path, std::ios::binary);
+    in.exceptions(std::ios::badbit | std::ios::failbit);
+    std::ofstream out(output);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out << "point,step,correction,part,tiles,duplicate_kii,previous_kii,previous_operator,previous_rhs,previous_all\n";
+    std::vector<Identity> previous;
+    while (in.peek() != EOF) {
+        const auto s = read(in);
+        std::vector<Identity> current;
+        for (const auto &tile : s.tiles) current.emplace_back(tile.block);
+        for (unsigned start : {0u, 6u}) {
+            const unsigned end = start ? 42 : 6;
+            int duplicates = 0, factors = 0, operators = 0, loads = 0, all = 0;
+            for (unsigned j = start; j < end; ++j) {
+                const auto &item = current[j];
+                for (unsigned k = 0; k < j; ++k)
+                    if (item.kii == current[k].kii) {
+                        ++duplicates;
+                        break;
+                    }
+                if (previous.empty()) continue;
+                const auto &last = previous[j];
+                const bool factor = item.kii == last.kii;
+                const bool op = factor && item.kib == last.kib;
+                const bool load = item.rhs == last.rhs;
+                factors += factor;
+                operators += op;
+                loads += load;
+                all += op && load;
+            }
+            out << s.point << ',' << s.iteration << ',' << s.correction << ','
+                << (start ? "stator" : "rotor") << ',' << end-start << ',' << duplicates << ','
+                << factors << ',' << operators << ',' << loads << ',' << all << '\n';
+        }
+        previous = std::move(current);
+    }
+}
+
 void replay(const char *name, const char *path, const char *output, bool screen) {
     const auto it = std::find_if(std::begin(methods), std::end(methods),
                                  [&](const Method &m) { return m.name == name; });
@@ -292,6 +347,10 @@ int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string(argv[1]) == "--self-test") {
             selfTest();
+            return 0;
+        }
+        if (argc == 4 && std::string(argv[1]) == "--reuse") {
+            reuseAudit(argv[2], argv[3]);
             return 0;
         }
         const bool screen = argc == 5 && std::string(argv[4]) == "--screen";

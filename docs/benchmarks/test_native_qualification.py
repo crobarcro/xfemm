@@ -9,6 +9,7 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import local_replay
 from trace_replay import report_case, write_csv
 from native_newton_qualification import check_work
 from linear_sweep import sustained
@@ -19,6 +20,24 @@ from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_local_replay(self):
+        expected = [(0, 0, 0, part) for part in ("rotor", "stator")]
+        rows = []
+        for part, tiles, n in (("rotor", 6, 6408), ("stator", 36, 90036)):
+            row = dict.fromkeys(local_replay.CLOCKS + local_replay.ERRORS, 0.)
+            row.update(part=part, tiles=tiles, private_rows=n, analyses=tiles, point=0, step=0,
+                       correction=0, factor_entries=1000, forward_entries=200, factor_s=.2, total_s=.5)
+            rows.append(row)
+        check = lambda data: local_replay.summarize(data, expected, "coarse", "metis-gram")
+        self.assertEqual(check(rows)["factors"], 42)
+        with self.assertRaises(ValueError):
+            check(rows[:1])
+        for key, bad in (("part", "rotor"), ("analyses", 0), ("private_rows", 90035),
+                         ("residual", 1.e-7), ("load_error", float("nan")), ("total_s", .1),
+                         ("forward_entries", 0)):
+            with self.assertRaises(ValueError, msg=key):
+                check([rows[0], dict(rows[1], **{key: bad})])
+
     def test_trace_replay(self):
         identity = (1, 0, 1, 3, 5, 9)
         expected = [(identity, True, True)]
