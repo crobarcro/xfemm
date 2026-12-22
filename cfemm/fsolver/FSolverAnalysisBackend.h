@@ -150,6 +150,7 @@ public:
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
         m_observeTangent = {};
         m_observeTrace = {};
+        m_observeSchur = {};
         setNativePartitionTracing(false);
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -229,10 +230,13 @@ public:
     void setNativeNewtonCholesky(bool enabled);
 
     /** Diagnostic only. Install after the exact Newton plan. */
-    void setNativeNewtonTraceObserver(NativeTraceObserver observer) {
+    void setNativeNewtonTraceObserver(NativeTraceObserver observer, NativeSchurObserver local = {}) {
+        if (local && !observer)
+            throw std::invalid_argument("local capture needs a recovered trace observer");
         if (observer && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
             throw std::invalid_argument("trace capture requires exact Newton");
         m_observeTrace = std::move(observer);
+        m_observeSchur = std::move(local);
     }
 
     /** O2 experiment. Install after the exact Newton plan. A new plan
@@ -319,6 +323,7 @@ private:
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
     NativeTangentObserver m_observeTangent;
     NativeTraceObserver m_observeTrace;
+    NativeSchurObserver m_observeSchur;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

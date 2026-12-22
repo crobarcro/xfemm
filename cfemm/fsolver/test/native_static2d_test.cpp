@@ -1373,11 +1373,23 @@ bool testSymbolicNewton(bool paired)
     const auto b = std::make_shared<ElementPartition>(ElementPartition::byInstance(
         *view, {0,0,0, 1,1,1, 1,1,1, 2,2,2}));
     std::vector<int> observed;
+    std::size_t blocks = 0;
+    const auto local = [&](std::size_t, const NativeLocalBlock &b, const NativeLocalSchur &s) {
+        if (!b.interior || b.rows.size() != b.interior + s.load().size())
+            throw std::runtime_error("wrong local Newton sample");
+        ++blocks;
+    };
     const auto capture = [&](const NativeTraceSample &sample) {
         std::ostringstream out;
         xfemm_test::writeTrace(out, 0, sample);
         if (sample.iteration != static_cast<int>(observed.size()) || out.str().empty())
             throw std::runtime_error("invalid Newton sample");
+        if (blocks != sample.result.reuse.factorBuilds)
+            throw std::runtime_error("missing Newton tile");
+        for (std::size_t i = 0; i < sample.result.fullRows.size(); ++i)
+            if (sample.field[sample.result.fullRows[i]] != sample.result.values[i])
+                throw std::runtime_error("incorrect recovered trace");
+        blocks = 0;
         observed.push_back(sample.result.iterations);
     };
     try {
@@ -1392,7 +1404,11 @@ bool testSymbolicNewton(bool paired)
             if (reject)
                 throw std::runtime_error("reject after first factorisation");
         }, true);
-        cached->setNativeNewtonTraceObserver(capture);
+        try {
+            cached->setNativeNewtonTraceObserver({}, local);
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
+        cached->setNativeNewtonTraceObserver(capture, local);
         if (paired)
             cached->setNativeNewtonTwoWorkers(true);
         for (double drive : {1., 20.}) {
@@ -1455,6 +1471,7 @@ bool testSymbolicNewton(bool paired)
             const auto &steps = cached->nativeSolveReport().first.newtonSteps;
             REQUIRE(!steps.empty());
             REQUIRE(observed.size() == (replacePlan ? 0 : steps.size()));
+            REQUIRE(!blocks);
             for (const auto &step : steps)
                 REQUIRE(step.workers.pairs == 0);
         }

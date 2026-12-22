@@ -13,6 +13,7 @@
 #include "NativeForceTorqueEquivalence.h"
 #include "NonlinearMotionCheck.h"
 #include "TraceArchive.h"
+#include "LocalArchive.h"
 #include "linsolve/backend_factory.h"
 #include "LinearMotionCheck.h"
 #include "FullRingTraction.h"
@@ -1775,7 +1776,7 @@ void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
 // Run each candidate in its own process. N6 exports one coordinate
 // pair. A stator-fixed offset needs a new pair at every position.
 void motionCost(const std::string &path, const std::string &variant, const std::string &file,
-                bool fixed, bool coarse, bool capture = false)
+                bool fixed, bool coarse, const std::string &capture)
 {
     using Clock = std::chrono::steady_clock;
     using Status = NativeStaticSolveReport::Status;
@@ -1818,7 +1819,11 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         backend->setNativeNewtonCholesky(true);
     std::ofstream archive;
     int pose = 0;
-    if (capture) {
+    xfemm_test::LocalArchive archiveLocal;
+    if (capture == "--capture-local") {
+        check(variant == "amd", "local capture requires the AMD sweep");
+        archiveLocal.install(*backend, file);
+    } else if (capture == "--capture-trace") {
         check(fixed && variant == "exact", "trace capture requires a serial exact sweep");
         archive.exceptions(std::ios::failbit | std::ios::badbit);
         archive.open(file + ".trace", std::ios::binary);
@@ -1857,6 +1862,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     };
     for (std::size_t i = 0; i <= angles.size(); ++i) {
         pose = static_cast<int>(i);
+        archiveLocal.point = i;
         const bool repeat = i == angles.size();
         const double angle = repeat ? angles.back() : angles[i];
         const auto begin = Clock::now();
@@ -3357,13 +3363,14 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if ((argc == 5 || (argc == 6 && std::string(argv[5]) == "--capture-trace")) &&
+    if ((argc == 5 || (argc == 6 && (std::string(argv[5]) == "--capture-trace" ||
+                                    std::string(argv[5]) == "--capture-local"))) &&
         (std::string(argv[2]) == "--motion-cost" || std::string(argv[2]) == "--fixed-cost" ||
          std::string(argv[2]) == "--coarse-fixed-cost")) {
         try {
             std::cout << std::setprecision(17);
             motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) != "--motion-cost",
-                       std::string(argv[2]) == "--coarse-fixed-cost", argc == 6);
+                       std::string(argv[2]) == "--coarse-fixed-cost", argc == 6 ? argv[5] : "");
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "N6 benchmark failed: " << e.what() << '\n';

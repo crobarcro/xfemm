@@ -4,6 +4,7 @@
 #include "NativeLocalSchur.h"
 #include "linsolve/LinearSystemBackend.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <tuple>
@@ -74,6 +75,11 @@ struct NativeImplicitStatistics {
 
 namespace trace { class Direct; }
 
+// Exact Newton diagnostic. The block and its elimination terms are
+// borrowed until the observer returns, before scattering into the trace.
+using NativeSchurObserver = std::function<void(std::size_t, const NativeLocalBlock &,
+                                               const NativeLocalSchur &)>;
+
 struct NativeTraceStatistics {
     std::size_t analyses = 0, factors = 0, slots = 0;
     double conversionSeconds = 0., analysisSeconds = 0., factorSeconds = 0., solveSeconds = 0.;
@@ -122,7 +128,7 @@ public:
         const std::vector<std::size_t> &owners, double precision,
         NativeSymbolicCache *symbolic = nullptr, NativeBlockCache *linear = nullptr,
         const std::vector<double> *fullSeed = nullptr, bool twoWorkers = false,
-        trace::Direct *cholesky = nullptr);
+        trace::Direct *cholesky = nullptr, const NativeSchurObserver &observe = {});
     NativeRetainedResult solve(LinearSystemBackend<double> &backend, double precision,
                                LinearSystemBackend<double> *field = nullptr,
                                const std::vector<double> *fullSeed = nullptr,
@@ -132,7 +138,7 @@ private:
     friend class NativeLaggedNewton;
     static NativeRetainedSystem extractNewton(LinearSystemBackend<double> &field,
         const std::vector<std::size_t> &owners, NativeSymbolicCache *symbolic, NativeBlockCache *linear,
-        bool twoWorkers = false);
+        bool twoWorkers = false, const NativeSchurObserver &observe = {});
     void insertBlock(std::size_t domain, const NativeLocalBlock &block,
                      const std::vector<int> &trace, std::vector<int> privateRows,
                      std::shared_ptr<NativeLocalSchur> fresh);
@@ -151,6 +157,7 @@ private:
         NativeLocalBlock interior;
     };
     NativeRecovery policy;
+    NativeSchurObserver observeSchur;
     NativeBlockCache *previous;
     NativeSymbolicCache *symbolicCache = nullptr; // only the Newton extraction path
     bool recovered = false;

@@ -1509,7 +1509,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
                         L, *trace, newtonOwners, options.tolerance, newton->symbolic,
                         newton->hybrid ? &hybridBlocks : nullptr, step.traceSeedUsed ? guess : nullptr,
-                        newton->twoWorkers, newton->cholesky);
+                        newton->twoWorkers, newton->cholesky, newton->observeSchur);
                 }
             } catch (const std::runtime_error &) {
                 if (!seeded)
@@ -1551,7 +1551,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             linear.converged = true;
             if (newton->observeTrace && trace) {
                 femm::NativeTraceSample sample{iteration, solveCorrection, options.tolerance,
-                                               recovered, trace->rhs(), {}};
+                                               recovered, trace->rhs(), L.solution(), {}};
                 sample.upper.reserve(recovered.upperEntries);
                 trace->for_each_matrix_entry([&](int row, int column, double value) {
                     sample.upper.push_back({row, column, value});

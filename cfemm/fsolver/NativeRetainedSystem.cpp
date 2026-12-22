@@ -206,6 +206,8 @@ void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBloc
                 ++reuse.schurBuilds;
         }
     }
+    if (observeSchur)
+        observeSchur(domain, block, *schur);
     ++reuse.loadBuilds;
     const auto &rhs = fresh ? fresh->load() : projected;
     for (std::size_t j = 0; j < trace.size(); ++j) {
@@ -304,8 +306,11 @@ void NativeRetainedSystem::reserveSignedEdges()
 // that acquired a new neighbour during signed averaging.
 NativeRetainedSystem NativeRetainedSystem::extractNewton(
     LinearSystemBackend<double> &field, const std::vector<std::size_t> &owners,
-    NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers)
+    NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers,
+    const NativeSchurObserver &observe)
 {
+    if (observe && linear)
+        throw std::invalid_argument("local capture requires exact Newton");
     if ((symbolic || twoWorkers) && linear)
         throw std::invalid_argument("conflicting Newton reuse policies");
     if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
@@ -331,6 +336,7 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
     }
     NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors, linear);
     system.symbolicCache = symbolic;
+    system.observeSchur = observe;
     for (int row : system.full)
         system.addLoad(row, field.rhs()[row]);
     // Constrained trace entries and loads are already complete. Leave
@@ -425,7 +431,8 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
 NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
     const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
-    NativeBlockCache *linear, const std::vector<double> *fullSeed, bool twoWorkers, trace::Direct *cholesky)
+    NativeBlockCache *linear, const std::vector<double> *fullSeed, bool twoWorkers, trace::Direct *cholesky,
+    const NativeSchurObserver &observe)
 {
     if (cholesky && (linear || fullSeed))
         throw std::invalid_argument("direct trace requires exact Newton without a linear seed");
@@ -434,7 +441,7 @@ NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     if (twoWorkers && symbolic)
         staged = *symbolic;
     auto system = extractNewton(field, owners, twoWorkers && symbolic ? &staged : symbolic,
-                                linear, twoWorkers);
+                                linear, twoWorkers, observe);
     auto result = system.solve(trace, precision, &field, fullSeed, cholesky);
     // Only the next step of this attempt can see the operators. A failed
     // full residual check aborts the attempt and discards the cache.
