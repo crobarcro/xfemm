@@ -114,6 +114,26 @@ changes were 0.1481 and 0.1440 N. The independent test took 3,675 s
 with 2,233,756 KiB peak RSS. Resource measurements include concurrent
 work and are for checking the workflow bounds only.
 
+## Full-ring circuit verification
+
+The [two additional sweeps](tangle-circuits.csv) compare native and
+materialised solutions on the **same** 243,108-node, 482,976-element
+ring. The table gives maximum absolute differences over all states.
+These are solver-equivalence checks. The independent drawing above
+tests the separate question of mesh sensitivity.
+
+| Sweep | States | Linkage (Wb-turn) | Force (N) | Torque (N·m) | Time (s) | Peak RSS (KiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Balanced | 5 | 1.32e−13 | 7.41e−10 | 6.02e−11 | 1,953 | 1,996,472 |
+| Electrical | 6 | 1.19e−12 | 1.06e−9 | 5.70e−11 | 1,922 | 2,459,900 |
+
+Both passed the existing [circuit checks](../circuit-verification.md).
+The balanced sweep includes the high-current state and phase change.
+Across 202,320 steel elements the high-current RMS change was 0.2123 T
+with 0.01019 T RMS departure from linear scaling. The electrical sweep
+uses the full-pitch winding, four open-circuit samples including the
+60° repeat, a single-phase drive and an unbalanced drive.
+
 ## Cache and regression checks
 
 [H3 version 2](../meshed-template-cache.md) rejects the old header
@@ -124,10 +144,14 @@ A fresh 18,898-node cache, a reload and an uncached
 control produced byte-identical six-point field exports. The new Python
 module wrote a cache that the rebuilt Octave MEX read unchanged.
 
-The candidate passed 127 enabled non-extended CTests in each of the
-legacy and PETSc configurations after updating exact mesh counts.
-Five disabled tests in each configuration stayed disabled. A separate
-Triangle-default build passed 22 selected compatibility tests. Python
+Both the candidate and final pinned build passed 127 enabled
+non-extended CTests per backend (legacy and PETSc) after updating
+exact mesh counts. Five disabled tests per configuration stayed
+disabled. The extended hybrid Newton test also passed all three
+points with 29,768 retained unknowns in 14 domains. Its per-label
+partition keeps interfaces between separate winding regions.
+
+A separate Triangle-default build passed 22 selected compatibility tests. Python
 passed all 22 tests and Octave passed the session, motion, instancing,
 tiling and authoring smoke tests. MATLAB was unavailable. A fresh
 CMake fetch resolved the merged SHA and passed the strict seam, H3 and
@@ -175,7 +199,7 @@ for backend in legacy petsc; do
     -LE extended --output-on-failure
 done
 mkdir -p records
-for test in native_machine_g5_8_independent_full circuit_full_balanced circuit_full_electrical; do
+for test in native_machine_g5_8_independent_full circuit_full_balanced circuit_full_electrical instanced_newton_hybrid; do
   /usr/bin/time -o "records/$test.time" -f '%e %M' timeout -k 30s 70m \
     ctest --test-dir build-roundtrip --no-tests=error -R "^$test$" -V \
     > "records/$test.log" 2>&1
