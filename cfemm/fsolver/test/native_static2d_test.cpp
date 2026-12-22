@@ -254,6 +254,39 @@ bool testCircuitOptions()
             }
         }
     }
+    // Millimetre depth, a stranded wire with nonzero local linkage,
+    // and the parallel case outside the scalar query's supported scope.
+    for (bool series : {true, false}) {
+        auto problem = makeProblem();
+        problem->LengthUnits = LengthMillimeters;
+        problem->Depth = 40.;
+        auto &wire = dynamic_cast<CMMaterialProp &>(*problem->blockproplist[0]);
+        wire.Cduct = 58.;
+        wire.LamType = series ? 3 : 0;
+        wire.WireD = 1.;
+        wire.NStrands = 1;
+        dynamic_cast<CMBlockLabel &>(*problem->labellist[0]).Turns = series ? -20 : 1;
+        dynamic_cast<CMCircuit &>(*problem->circproplist[0]).CircType = series ? 1 : 0;
+        auto solver = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession session(ModelDefinition(std::move(problem)), solver);
+        session.setInstancedMesh(makeRing(6));
+        session.setNativeInstanced(true);
+        session.solve();
+        if (!series) {
+            try {
+                NativeMachineOutputs::evaluate(*solver);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            REQUIRE(!solver->nativeOutputExpansions());
+            continue;
+        }
+        const auto c = NativeMachineOutputs::evaluate(*solver).circuits.at(0);
+        FPProc post;
+        REQUIRE(post.OpenNativeDocument(session.model().problem(), *solver));
+        REQUIRE(post.blocklist.at(0).o.im != 0. && c.voltage != 0.);
+        REQUIRE(abs(c.voltage - post.GetVoltageDrop(0)) < 1.e-10);
+        REQUIRE(abs(c.linkage - post.GetFluxLinkage(0)) < 1.e-10);
+    }
     return true;
 }
 
