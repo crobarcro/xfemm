@@ -96,7 +96,7 @@ def check_work(d, steel, div, plan, mode, i, *, aligned=False):
             raise ValueError("unexpected lagged preconditioner")
 
 
-def series(data, density, div, steel, case, *, counts=None, **options):
+def series(data, density, div, steel, case, *, counts=None, matching_seams=False, **options):
     label, prev, method, plan, mode, petsc = case
     cmd, digest = matched.series_command(data, density, div, steel, case, **options)
     stem = data / label
@@ -121,7 +121,7 @@ def series(data, density, div, steel, case, *, counts=None, **options):
                 or (d["setup_s"] > 0) != (i == 0) or d["setup_s"] < d["mesh_s"]
                 or not 0 < d["solve_s"] + d["post_s"] <= d["point_s"]):
             raise ValueError(f"unexpected measurement {stem} point {i}")
-        check_work(d, steel, div, plan, mode, i, aligned=options.get("sector_reference", False))
+        check_work(d, steel, div, plan, mode, i, aligned=matching_seams or options.get("sector_reference", False))
         total += d["setup_s"] + d["point_s"]
         p.update(density=density, degrees=360 // div, variant=label, previous=prev, sha256=digest,
                  cumulative_s=total, process_s=elapsed, peak_KiB=peak)

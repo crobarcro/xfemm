@@ -99,7 +99,7 @@ def check_pair(native, expanded):
                     raise ValueError(f"different sector {key}")
 
 
-def map_ring(sector, ring, signed, aligned):
+def map_ring(sector, ring, signed, strict):
     tree = cKDTree(ring[:2].T)
     multiplicity = np.zeros(ring.shape[1], dtype=int)
     delta = np.zeros(len(sector)-2)
@@ -114,15 +114,15 @@ def map_ring(sector, ring, signed, aligned):
         multiplicity[idx] += 1
         sign = -1 if signed and copy % 2 else 1
         delta = np.maximum(delta, np.max(np.abs(ring[2:, idx] - sign*sector[2:]), axis=1))
-    if (worst > (1.e-12 if aligned else 1.e-6) or multiplicity.min() != 1 or multiplicity.max() != 2):
+    if (worst > (1.e-12 if strict else 1.e-6) or multiplicity.min() != 1 or multiplicity.max() != 2):
         raise ValueError(f"incomplete ring or cut mismatch {worst}")
     return worst, delta
 
 
-def check_ring(sector, ring, signed, aligned):
+def check_ring(sector, ring, signed, strict, *, extended=True):
     rows, fields = sector
     full, control = ring
-    worst, delta = map_ring(fields, control, signed, aligned)
+    worst, delta = map_ring(fields, control, signed, strict)
     for i, (p, q) in enumerate(zip(rows, full)):
         if any(int(q[k]) != 6*int(p[k]) for k in ("triangles", "air", "steel_elements", "coils", "magnets")):
             raise ValueError("material or triangle mismatch")
@@ -132,7 +132,7 @@ def check_ring(sector, ring, signed, aligned):
         for key, factor in (("current", 1), ("flux", 6), ("voltage", 6)):
             p["ring_"+key+"_error"] = max(abs(factor*float(p[key+str(j)])-float(q[key+str(j)]))
                                           for j in range(3))
-    if aligned:
+    if strict:
         # Apply the unchanged same-mesh gates to every sector copy. Circuit
         # scalars are additive for these six series-connected copies only.
         scaled = [dict(p) for p in rows]
@@ -143,6 +143,8 @@ def check_ring(sector, ring, signed, aligned):
                 for key in ("flux", "voltage"):
                     p[key+str(j)] = 6*float(p[key+str(j)])
         compare_outputs(scaled, full)
+        if not extended:
+            return
         for p, q in zip(rows, full):
             # Each winding resultant rotates by one pitch. For the signed
             # copies both J and B flip, so their cross product does not.
