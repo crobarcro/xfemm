@@ -152,11 +152,10 @@ All 48 aligned comparisons passed. Peak B differed by at most
 ring winding force was at most 5.67e−12 N. On the ordinary cuts some
 torque and force differences exceed same-geometry tolerances. The
 coordinate mismatch persists at the denser resolution. Aligning the
-seams removes most of this discrepancy. Before interpreting small
-residual loads, investigate consistent seam coordinates at meshing
-time and validate on other tile geometries. The diagnostic change
-also moves the solution itself, so these data alone cannot establish
-which geometry is more accurate physically.
+seams removes most of this discrepancy. The [seam investigation](seam-precision.md)
+traces it to input rounding in Tangle's in-memory writer. Preserving
+precision also changes triangulation, so these data alone cannot
+establish which geometry is more accurate physically.
 
 ## Isolated sector timings
 

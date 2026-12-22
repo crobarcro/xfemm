@@ -34,7 +34,9 @@ in LF precedes a uint32 byte count and that many bytes of the canonical
 input key in `TemplateCache.h`. The key includes the backend name, units,
 meshing parameters, boundary definitions, centres, seams and geometry.
 It does not identify the backend binary. Regenerate after a mesher upgrade
-if the new triangulation is desired.
+if the new triangulation is desired. The [seam precision experiment](benchmarks/seam-precision.md)
+confirmed that a cache created with six-digit input still loads after
+switching the writer to round-trip precision and retains the old mesh.
 
 Each tile has four uint32 counts, each immediately followed by its records.
 

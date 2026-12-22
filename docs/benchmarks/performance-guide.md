@@ -223,6 +223,10 @@ solve variation and come from a single pair per case. Across all
 The total rose in four nonlinear cases, including dense GAMG here.
 The [aligned ring checks](sector-outputs.md#measured-agreement) also
 show why sub-micrometre differences at a weld matter for small forces.
+The [input precision study](seam-precision.md) traced the discrepancy
+to Tangle's conversion of in-memory records to text. Conversion took
+about 0.41 ms per pair of templates, once per mesh. Correcting precision
+is more important here than optimising the conversion time.
 
 | Mesh | Untiled nodes | Tiled nodes | Difference | Untiled triangles | Tiled triangles |
 |---|---:|---:|---:|---:|---:|
