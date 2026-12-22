@@ -20,6 +20,7 @@
 #include "fpproc.h"
 #include "FSolverAnalysisBackend.h"
 #include "LocalArchive.h"
+#include "NativeMachineOutputs.h"
 #include "NativeMatrixFieldEquivalence.h"
 #include "NativeTangentCheck.h"
 #include "NativeLocalSchur.h"
@@ -98,7 +99,7 @@ struct Options {
     std::string stiffnessCache;
     bool setAngle = false;
     std::string matched;
-    bool newtonAMD = false, captureLocal = false, localGram = false;
+    bool newtonAMD = false, captureLocal = false, localGram = false, nativeOutputs = false;
     double tileSize = 0.;
     bool qualifyNewton = false;
     bool tooth() const {
@@ -1622,20 +1623,37 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         FPProc post;
         const auto &a = trial.real.value().nodal.magneticVectorPotential;
         const auto &solver = backend.solvedSolver();
-        const bool opened = native ? post.OpenNativeDocument(problem, backend)
-                                   : post.OpenDocument(problem, solver, a);
         MachineLoads load;
-        if (!opened || post.circproplist.size() != 3 || a.size() != post.meshnode.size() ||
-            post.gapDCTorqueIntegral(gap, load.torque) != FPProcError::NoError ||
-            (ring && post.gapDCForceIntegral(gap, load.fx, load.fy) != FPProcError::NoError))
-            throw std::runtime_error("cannot postprocess matched field");
-        double flux[3], voltage[3];
-        for (std::size_t j = 0; j < 3; ++j) {
-            const auto &c = post.circproplist[j];
-            if (c.CircName != std::to_string(j+1) || abs(c.Amps-CComplex(currents[j])) >= 1.e-12)
-                throw std::runtime_error("unexpected matched circuit");
-            flux[j] = post.GetFluxLinkage(j).re;
-            voltage[j] = post.GetVoltageDrop(j).re;
+        double flux[3], voltage[3], measured[3];
+        femm::NativeMachineOutputs scalar;
+        if (options.nativeOutputs) {
+            scalar = femm::NativeMachineOutputs::evaluate(backend, gap);
+            if (scalar.circuits.size() != 3 || backend.nativeOutputExpansions())
+                throw std::runtime_error("unexpected native output state");
+            load = {scalar.torque, scalar.fx, scalar.fy};
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto &c = scalar.circuits[j];
+                if (c.name != std::to_string(j+1) || std::abs(c.current-currents[j]) >= 1.e-12)
+                    throw std::runtime_error("unexpected native output circuit");
+                measured[j] = c.current;
+                flux[j] = c.linkage;
+                voltage[j] = c.voltage;
+            }
+        } else {
+            const bool opened = native ? post.OpenNativeDocument(problem, backend)
+                                       : post.OpenDocument(problem, solver, a);
+            if (!opened || post.circproplist.size() != 3 || a.size() != post.meshnode.size() ||
+                post.gapDCTorqueIntegral(gap, load.torque) != FPProcError::NoError ||
+                (ring && post.gapDCForceIntegral(gap, load.fx, load.fy) != FPProcError::NoError))
+                throw std::runtime_error("cannot postprocess matched field");
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto &c = post.circproplist[j];
+                if (c.CircName != std::to_string(j+1) || abs(c.Amps-CComplex(currents[j])) >= 1.e-12)
+                    throw std::runtime_error("unexpected matched circuit");
+                measured[j] = c.Amps.re;
+                flux[j] = post.GetFluxLinkage(j).re;
+                voltage[j] = post.GetVoltageDrop(j).re;
+            }
         }
         const auto postTime = elapsed(postStart);
         const auto pointTime = elapsed(begin);
@@ -1657,13 +1675,19 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
             throw std::runtime_error("unexpected matched session or convergence state");
         const auto d = session.diagnostics(true);
         if (!i) {
-            for (const auto &e : post.meshelem) {
-                const auto &name = post.blockproplist.at(e.blk).BlockName;
-                if (name == "Air") ++air;
-                else if (name == "1117 Steel") ++steel;
-                else if (name == "36 AWG") ++copper;
-                else if (name == "NdFeB 40 MGOe") ++magnets;
-                else throw std::runtime_error("unknown material on matched mesh");
+            const auto count = [&](const std::string &name, std::size_t n) {
+                if (name == "Air") air += n;
+                else if (name == "1117 Steel") steel += n;
+                else if (name == "36 AWG") copper += n;
+                else if (name == "NdFeB 40 MGOe") magnets += n;
+                else if (n) throw std::runtime_error("unknown material on matched mesh");
+            };
+            if (options.nativeOutputs) {
+                for (std::size_t k = 0; k < scalar.materialElements.size(); ++k)
+                    count(solver.blockproplist.at(k).BlockName, scalar.materialElements[k]);
+            } else {
+                for (const auto &e : post.meshelem)
+                    count(post.blockproplist.at(e.blk).BlockName, 1);
             }
             for (const auto *axis : {&trial.real->nodal.x, &trial.real->nodal.y}) {
                 if (axis->size() != a.size())
@@ -1678,7 +1702,8 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                   << " steel=" << options.matched
                   << " petsc=" << (femm::default_backend_kind() == femm::BackendKind::Petsc)
                   << " template=" << options.templateOrdering << " gamg_reuse=" << options.multigrid
-                  << " nodes=" << a.size() << " triangles=" << post.meshelem.size()
+                  << " nodes=" << a.size() << " triangles=" << air+steel+copper+magnets
+                  << " native_outputs=" << options.nativeOutputs << " expansions=" << backend.nativeOutputExpansions()
                   << " air=" << air << " steel_elements=" << steel << " coils=" << copper << " magnets=" << magnets
                   << " angle_deg=" << step.angle << " rows=" << (r.retainedDofs ? r.retainedDofs : a.size())
                   << " mesh_s=" << (i ? 0. : report.meshSeconds) << " setup_s=" << (i ? 0. : setup)
@@ -1706,7 +1731,7 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         }
         for (int j = 0; j < 3; ++j)
             std::cout << " name" << j << "=" << j+1 << " " << "ABC"[j] << "=" << currents[j]
-                      << " current" << j << "=" << post.circproplist[j].Amps.re
+                      << " current" << j << "=" << measured[j]
                       << " flux" << j << "=" << flux[j] << " voltage" << j << "=" << voltage[j];
         std::cout << std::endl;
         ++i;
@@ -1982,7 +2007,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--newton-amd [--capture-local | --local-gram]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--newton-amd [--capture-local | --local-gram [--native-outputs]]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -2011,6 +2036,8 @@ int main(int argc, char **argv)
             if (!(size >> options.tileSize) || !size.eof() || !(options.tileSize > 0.))
                 return 2;
         }
+        else if (argument == "--native-outputs")
+            options.nativeOutputs = true;
         else if (argument == "--local-gram")
             options.localGram = true;
         else if (argument == "--capture-local")
@@ -2145,6 +2172,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.nativeOutputs && !options.localGram)
+        return 2;
     if ((options.captureLocal || options.localGram) &&
         (!options.newtonAMD || options.instanceDivisor != 1 || (options.captureLocal && options.localGram)))
         return 2;

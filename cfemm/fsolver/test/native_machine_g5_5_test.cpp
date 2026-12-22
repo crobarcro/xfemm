@@ -1820,7 +1820,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     std::ofstream archive;
     int pose = 0;
     xfemm_test::LocalArchive archiveLocal;
-    if (capture == "--local-gram") {
+    const bool nativeOutputs = capture == "--gram-native-outputs";
+    if (capture == "--local-gram" || nativeOutputs) {
         check(fixed && variant == "amd", "sparse Gram requires the fixed AMD sweep");
         backend->setNativeNewtonLocalGram(true);
     } else if (capture == "--capture-local") {
@@ -1876,9 +1877,22 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         field.trial = session.solve();
         const auto solve = seconds(solveStart);
         const auto postStart = Clock::now();
-        double expansion;
+        double expansion = 0.;
         std::array<double,3> measured;
-        {
+        if (nativeOutputs) {
+            const auto values = NativeMachineOutputs::evaluate(*backend, gap.boundaryName, true);
+            field.load = {values.fx, values.fy, values.torque, 0., 0.};
+            field.peak = values.peakSteel;
+            check(values.circuits.size() == amps.size() && field.peak > 0., "missing coil or steel");
+            for (std::size_t j = 0; j < amps.size(); ++j) {
+                const auto &c = values.circuits[j];
+                check(c.name == std::to_string(j+1) && std::abs(c.current-amps[j]) < 1.e-12,
+                      "incorrect winding order or drive");
+                measured[j] = c.current;
+                field.flux.push_back(c.linkage);
+                field.voltage.push_back(c.voltage);
+            }
+        } else {
             FPProc post;
             check(post.OpenNativeDocument(session.model().problem(),*backend),"cannot open ring");
             expansion = seconds(postStart);
@@ -1949,10 +1963,12 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         double reject = 0.;
         if (i+1 == angles.size()) {
             const auto before = Clock::now();
-            xfemm_test::rejectMotion(session,*backend,gap.boundaryName,oval,field);
+            xfemm_test::rejectMotion(session,*backend,gap.boundaryName,oval,field,nativeOutputs);
             reject = seconds(before);
         }
-        std::cout << "qualification variant=" << variant << " gram_patterns=" << backend->nativeGramPatterns()
+        check(!nativeOutputs || !backend->nativeOutputExpansions(), "unexpected native expansion");
+        std::cout << "qualification variant=" << variant << " native_outputs=" << nativeOutputs
+                  << " expansions=" << backend->nativeOutputExpansions() << " gram_patterns=" << backend->nativeGramPatterns()
                   << " point=" << i << " angle_deg=" << angle
                   << " repeat=" << repeat << " petsc=" << petsc << " seed=" << r.seedUsed
                   << " retries=" << (attempt.coldRetry.status != Status::NotRun)
@@ -3368,6 +3384,7 @@ int main(int argc, char **argv)
         }
     }
     if ((argc == 5 || (argc == 6 && (std::string(argv[5]) == "--capture-trace" ||
+                                    std::string(argv[5]) == "--gram-native-outputs" ||
                                     std::string(argv[5]) == "--local-gram" ||
                                     std::string(argv[5]) == "--capture-local"))) &&
         (std::string(argv[2]) == "--motion-cost" || std::string(argv[2]) == "--fixed-cost" ||

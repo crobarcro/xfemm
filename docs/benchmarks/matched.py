@@ -176,10 +176,12 @@ def series_command(data, density, div, steel, case):
             flags += ["--stiffness-cache", "on", "--batch-volume"]
     if petsc:
         flags += ["--multigrid"]
-    if label in ("tiles-amd", "tiles-gram"):
+    if label in ("tiles-amd", "tiles-gram", "tiles-outputs"):
         flags.append("--newton-amd")
-    if label == "tiles-gram":
+    if label in ("tiles-gram", "tiles-outputs"):
         flags.append("--local-gram")
+    if label == "tiles-outputs":
+        flags.append("--native-outputs")
     cmd = [i1.BENCH, "--method", method, "--instance-divisor", str(div), *flags,
            "--matched", steel, plan, mode, str(data / (label + ".bin"))]
     return cmd, hashlib.sha256(path.read_bytes()).hexdigest()

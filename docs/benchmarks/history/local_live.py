@@ -9,7 +9,7 @@ from fixed_motion import COARSE, DENSE, compare_fixed, read_fixed, recipe
 from native_qualification import compare
 
 
-def motion(folder, mesh, run, gram, report_only):
+def motion(folder, mesh, run, gram, report_only, *, native_outputs=False):
     folder.mkdir(parents=True, exist_ok=True)
     model = folder / "stator.json"
     stem = folder / f"{run}-amd"
@@ -22,8 +22,10 @@ def motion(folder, mesh, run, gram, report_only):
                model, "--coarse-fixed-cost" if mesh == "coarse" else "--fixed-cost", "amd",
                stem.with_suffix(".bin")]
         print(stem, flush=True)
+        if gram:
+            cmd.append("--gram-native-outputs" if native_outputs else "--local-gram")
         with stem.with_suffix(".log").open("w") as log:
-            subprocess.run(cmd + (["--local-gram"] if gram else []), env=env, stdout=log,
+            subprocess.run(cmd, env=env, stdout=log,
                            stderr=subprocess.STDOUT, check=True)
     if model.read_bytes() != recipe():
         raise ValueError("changed machine")
