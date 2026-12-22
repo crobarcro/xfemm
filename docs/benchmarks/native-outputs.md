@@ -135,9 +135,10 @@ document.
 Use the C++ query for repeated DC full-ring evaluations where the
 listed outputs suffice. Continue using expanded FPProc for plots,
 arbitrary point queries, block integrals, energy and general circuit
-handling. The prototype covers series labels and periodic full-ring
-loads. It does not qualify sector force, parallel windings, harmonic
-or axisymmetric analyses, other mesh densities or language bindings.
+handling. This study covered series labels and periodic full-ring
+loads. The [sector follow-up](sector-outputs.md) checks periodic and
+antiperiodic cuts and adds optional winding forces. Parallel windings,
+AC, axisymmetry and language bindings remain outside this query.
 Solver defaults and the regular FPProc entry points are unchanged.
 
 The remaining output clock is below 1.5% of each measured total.

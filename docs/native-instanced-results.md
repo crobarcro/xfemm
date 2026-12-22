@@ -41,27 +41,50 @@ an arbitrary trial or retain pointers to solver data.
 
 ```cpp
 auto trial = session.solve();
-const auto values = femm::NativeMachineOutputs::evaluate(*backend, gapName, true);
+const auto values = femm::NativeMachineOutputs::evaluate(
+    *backend, gapName, /*peak=*/true, /*windingForce=*/true);
 const auto &phase = values.circuits.at(0);
 double torque = values.torque;          // N m
 double fx = values.fx, fy = values.fy;  // N, world axes
+double coilFx = values.windingFx;        // N, modelled winding labels
+double coilFy = values.windingFy;
 double peak = values.peakSteel;         // T, elements with a B-H curve
 double current = phase.current;         // A
 double linkage = phase.linkage;         // Wb-turn
 double voltage = phase.voltage;         // V
 ```
 
-Pass the name of a periodic 360° air gap for loads. Omit the gap
-for circuits only. The optional third argument requests the peak
-of the unsmoothed element field in materials with B-H data. Unrequested
-loads and peaks, or a peak over no B-H elements, are zero. Circuit
-results follow original circuit order and names. `materialElements`
-counts logical triangles by solver material index.
+Pass a circular air-gap name for loads or omit it to skip the gap.
+The optional third argument requests peak unsmoothed element B in
+materials with B-H data. The fourth requests the Lorentz force on all
+modelled winding labels together, equivalent to selecting those labels
+for planar DC block integrals 11 and 12. The query accumulates the two
+components of integrated B per label and applies the solved signed
+current density and depth. Unrequested outputs and a peak over no
+B-H elements are zero. `materialElements` counts logical triangles
+by solver material index.
+
+### Sector conventions
+
+* `gapCopies` is zero without a gap, one for a full circle and six
+  for a 60° gap. The arc must repeat an integer number of times and
+  `antiperiodic` requires an even count so the field closes.
+* FPProc harmonic torque already covers **the full repeated machine**.
+  Divide by `gapCopies` for one equal share. For a sector `fx` and `fy`
+  are zero by rotational symmetry. They cannot measure the local force
+  on a rotor slice or predict unbalanced pull from a broken symmetry.
+* `windingFx` and `windingFy` apply to the actual modelled coils, in
+  world axes. To combine copies, rotate each vector before adding.
+  Antiperiodicity reverses both current density and B, leaving their
+  cross product unchanged in the rotated frame.
+* Circuit values use the modelled labels in original circuit order.
+  Only for equivalent copies connected in series do linkage and
+  voltage add directly with unchanged current. No multiplier is applied
+  automatically. Use a full ring for a local fault or unequal copies.
 
 Use the query before the next solve replaces the backend field.
 A pending geometry change or absent native solution raises an error.
-An invalid gap, a sector or antiperiodic gap for loads, and connected
-parallel winding labels are rejected. There is no automatic expansion.
+Invalid gap requests and connected parallel winding labels are rejected. There is no automatic expansion.
 For general post-processing continue to use `OpenNativeDocument`.
 This query does not change the trial linkage placeholders or add
 language bindings.
@@ -77,8 +100,8 @@ turns times mean A in each region, multiplied by depth. Voltage uses
 the solved gradient for solid drive and the fill-adjusted resistivity
 for stranded conductors. No quantity is inferred by dividing by zero.
 
-The [paired study](benchmarks/native-outputs.md) gives the numerical
-checks, timing boundaries, memory and reproduction commands.
+The [full-ring](benchmarks/native-outputs.md) and [sector](benchmarks/sector-outputs.md)
+studies give the numerical checks, timings, memory and reproduction commands.
 
 ## Memory and export
 

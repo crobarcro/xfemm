@@ -4,7 +4,7 @@
 23.95 s coarse and 52.13 s dense** using one worker. These are 55.9×
 and 80.9× faster than [corrected pre-instancing xfemm](#six-point-scalar-outputs)
 at comparable resolution. They include all preceding solver changes.
-The latest [native output query](native-outputs.md) removed about
+The [native output query](native-outputs.md) removed about
 17–19% of full-ring time on the output clock and reduced peak process
 memory by 30–39%. It leaves the default solver and expanded FPProc
 available.
@@ -201,6 +201,28 @@ These are direct sector timings. The same six drives are applied to the
 untiled sector and to the tiled one, so the unbalanced phase excitation
 also repeats every 60°. A local fault that breaks periodicity needs the
 full ring.
+
+The [sector output study](sector-outputs.md) compares native queries
+with expanded FPProc on both resolutions and both seam signs. The
+historical comparison further below retains its original post-processing path.
+The new query reports whole-machine torque and modelled winding
+quantities separately. The following periodic results isolate the
+output change on two useful solver paths. Each arrow runs from
+expanded FPProc to native outputs in a fresh six-point study.
+
+| Steel and solver | Sector | Post-processing s | Total s | Peak MiB | Post saving / original total |
+|---|---|---:|---:|---:|---:|
+| Linear implicit tiles | Coarse | 0.99 → 0.020 | 2.94 → 1.62 | 63.6 → 41.1 | 32.9% |
+| Linear implicit tiles | Dense | 2.21 → 0.050 | 8.45 → 5.85 | 121.8 → 70.6 | 25.6% |
+| Nonlinear GAMG | Coarse | 1.33 → 0.020 | 20.83 → 18.66 | 76.2 → 53.0 | 6.3% |
+| Nonlinear GAMG | Dense | 1.73 → 0.046 | 33.75 → 37.55 | 134.1 → 86.4 | 5.0% |
+
+The last column holds solver time fixed. The observed totals include
+solve variation and come from a single pair per case. Across all
+28 pairs the post-processing clock and peak memory fell every time.
+The total rose in four nonlinear cases, including dense GAMG here.
+The [aligned ring checks](sector-outputs.md#measured-agreement) also
+show why sub-micrometre differences at a weld matter for small forces.
 
 | Mesh | Untiled nodes | Tiled nodes | Difference | Untiled triangles | Tiled triangles |
 |---|---:|---:|---:|---:|---:|
