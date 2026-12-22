@@ -35,6 +35,7 @@ def motion(folder, mesh, run, gram, report_only):
 
 def live(root, history, output, report_only):
     details, summaries = [], []
+    trajectories = {}
     for run, order in enumerate(("forward", "reverse"), 1):
         for mesh in (("coarse", "dense") if run == 1 else ("dense", "coarse")):
             group = mesh, 1, "nonlinear"
@@ -55,11 +56,18 @@ def live(root, history, output, report_only):
                     if any(int(p["gram_patterns"]) != (42 if gram else 0) or int(p["iterations"])
                            or int(p.get("rejected_assemblies", 0)) for p in result[0]):
                         raise ValueError("unexpected factorization or retry")
+                    # Changing the factorization changes rounding. Let Newton
+                    # converge independently but require reproducible counts.
+                    trajectory = [int(p["assemblies"]) for p in result[0]]
+                    key = mesh, path, kind
+                    if trajectories.setdefault(key, trajectory) != trajectory:
+                        raise ValueError("non-repeatable Newton counts")
                     results[kind] = result
                 (compare_fixed if moving else compare)(results["gram"], results["native"])
                 for a, b in zip(results["gram"][0], results["native"][0]):
-                    if any(a[k] != b[k] for k in ("sha256", "nodes", "rows", "assemblies", "seed")):
+                    if any(a[k] != b[k] for k in ("sha256", "nodes", "rows", "seed")):
                         raise ValueError("changed Newton workload")
+                    a["extra_steps"] = int(a["assemblies"]) - int(b["assemblies"])
                 if not moving:
                     data = matched.directory(history / order, *group)
                     old = ordinary(history, data, group, "baseline")[0]

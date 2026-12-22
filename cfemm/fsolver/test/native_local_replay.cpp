@@ -229,6 +229,30 @@ void selfTest() {
     // columns reach the second pivot. The trace principal block is global.
     NativeLocalBlock block{2, {2, 5, 0, 4}, {
         {2., {{0,4.},{1,-1.},{2,-2.}}}, {1., {{1,3.},{3,-1.}}}, {}, {}}};
+    // Live Newton creates a separate numerical factor on each visit.
+    // Keep the old factor alive while making and rejecting trial changes.
+    std::shared_ptr<const Analysis> cache;
+    NativeLocalCholesky first(CHOLMOD_AMD, true);
+    NativeLocalTimings times;
+    Values schur, g;
+    require(first.condense(block, 0, schur, g, times, &cache).analyses == 1,
+            "missing first analysis");
+    auto b2 = block;
+    for (int step = 0; step < 3; ++step) {
+        NativeLocalCholesky next(CHOLMOD_AMD, true);
+        auto trial = cache;
+        if (step == 0) b2.rows[0].upper[0].second += 2.;
+        if (step == 1) b2.nodes[0] = 1;
+        if (step == 2) {
+            b2.nodes[0] = 2;
+            b2.rows[0].upper.erase(b2.rows[0].upper.begin()+1);
+        }
+        NativeLocalTimings tick;
+        const auto r = next.condense(b2, 0, schur, g, tick, &trial);
+        require(r.analyses == (step != 0) && (trial == cache) == (step == 0),
+                "wrong symbolic copy or invalidation");
+        require(relative(first.solve({2., 5.}), {1., 2.}) < 1.e-12, "modified old factor");
+    }
     for (auto width : {0u, 1u, 32u}) {
         NativeLocalCholesky solver(CHOLMOD_AMD, !width);
         auto b = block;

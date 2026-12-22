@@ -1774,6 +1774,7 @@ bool testCondensedWarmStart()
         // Reinstalling a plan must restore the iterative solver, even on
         // the same partition with a previously accepted direct solution.
         REQUIRE(report.first.newtonSteps.at(0).direct.factors == 0);
+        REQUIRE(!backend->nativeGramPatterns());
         REQUIRE(report.first.linearIterations > 0);
         REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
         if (lagged) {
