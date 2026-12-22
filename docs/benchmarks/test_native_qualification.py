@@ -160,6 +160,14 @@ class QualificationTests(unittest.TestCase):
 
         moved = dict(row, angle_deg=3.75, views=3, seed=0)
         check_point(moved, "exact", 1, angles=ANGLES, moving=True)
+        amd = dict(moved, variant="amd", iterations=0, trace_factors=5, trace_analyses=1,
+                   corrections=1, trace_slots=20000, trace_convert_s=.01, trace_analyse_s=.02,
+                   trace_factor_s=.1, trace_solve_s=.01, trace_s=.15)
+        check_point(amd, "amd", 1, angles=ANGLES, moving=True)
+        for bad in (dict(trace_factors=4), dict(trace_analyses=2), dict(iterations=1),
+                    dict(corrections=0), dict(trace_s=.12), dict(trace_slots=0)):
+            with self.assertRaises(ValueError):
+                check_point(dict(amd, **bad), "amd", 1, angles=ANGLES, moving=True)
         coarse = dict(moved, nodes=101784, rows=5340)
         check_point(coarse, "exact", 1, angles=ANGLES, moving=True, mesh=COARSE)
         with self.assertRaises(ValueError):

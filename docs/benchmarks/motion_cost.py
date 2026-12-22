@@ -23,7 +23,8 @@ def check_point(p, variant, i, *, angles=ANGLES, moving=False, mesh=DENSE):
     d = {k: float(v) for k, v in p.items() if k != "variant"}
     repeat = i == len(angles)
     paired = moving and variant == "paired"
-    exact = variant == "exact" or paired
+    direct = moving and variant == "amd"
+    exact = variant == "exact" or paired or direct
     steps = d["assemblies"] - 1
     blocks = 42 * steps if exact else 0
     builds = 42 if exact and not i else 0
@@ -38,8 +39,15 @@ def check_point(p, variant, i, *, angles=ANGLES, moving=False, mesh=DENSE):
             or d["views"] != 2 + (min(i, len(angles)-1) if moving else 0)
             or d["stored_bytes"] <= 0 or d["peak_T"] <= 0):
         raise ValueError("unexpected motion or session state")
-    if (steps < 0 or (steps == 0) != repeat or d["iterations"] < steps
-            or (d["iterations"] == 0) != repeat
+    if direct:
+        parts = sum(d[key] for key in ("trace_convert_s", "trace_analyse_s", "trace_factor_s", "trace_solve_s"))
+        if (d["iterations"] or d["trace_factors"] != steps or d["trace_analyses"] != int(not repeat)
+                or d["corrections"] != int(not repeat) or (d["trace_slots"] > 0) == repeat
+                or (parts > 0) == repeat or parts > d["trace_s"] + 1e-9):
+            raise ValueError("incorrect Cholesky work")
+    elif d["iterations"] < steps or (d["iterations"] == 0) != repeat:
+        raise ValueError("incorrect iterative work")
+    if (steps < 0 or (steps == 0) != repeat
             or d["hits"] or d["factors"] != blocks or d["schur"] != blocks
             or d["loads"] != blocks or d["symbolic_builds"] != builds
             or d["symbolic"] != blocks - builds
@@ -114,12 +122,12 @@ def summarize(series, *, controls=CONTROLS, moving=False):
                       repeat_s=points[-1]["point_s"])
         for key in ("assemblies", "iterations", "factors", "symbolic"):
             result[key] = sum(int(p[key]) for p in points[:-1])
-        if name in ("exact", "paired"):
+        if name in ("exact", "paired", "amd"):
             for control in controls:
                 result["vs_" + control] = sustained(costs[name], costs[control]) or "none"
             result["vs_best"] = sustained(costs[name], best) or "none"
             result["ratio_to_best"] = costs[name][-1] / best[-1]
-        if name == "paired":
+        if name in ("paired", "amd"):
             result["vs_serial"] = sustained(costs[name], costs["exact"]) or "none"
             result["ratio_to_serial"] = costs[name][-1] / costs["exact"][-1]
         yield result

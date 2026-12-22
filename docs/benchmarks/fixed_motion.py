@@ -213,12 +213,15 @@ def report(root, output, *, paired=False, mesh=DENSE, profile=None):
     previous = {}
     for run in (1, 2):
         series = {name: read_fixed(root, run, name, mesh=mesh) for name in (*CONTROLS, "exact")}
-        if paired or profile:
+        if profile == "amd":
+            series["amd"] = read_fixed(root, run, "amd", mesh=mesh)
+            compare_fixed(series["amd"], series["exact"])
+        elif paired or profile:
             series["paired"] = read_fixed(root, run, "paired", mesh=mesh)
             check_pairs(series["paired"], series["exact"])
             if previous:
                 check_pairs(series["paired"], previous["paired"])
-        if profile:
+        if profile in ("assembly", "boundary"):
             names = ("gamg", "global") if profile == "assembly" else ("packed", "exact", "paired")
             for name in names:
                 before = read_fixed(root / "before", run, name, mesh=mesh)
@@ -242,6 +245,12 @@ def report(root, output, *, paired=False, mesh=DENSE, profile=None):
             for key in ("edit_s", "solve_s", "assembly_s", "volume_s", "linear_s", "local_s",
                         "factor_s", "trace_assembly_s", "trace_s", "recovery_s", "post_s"):
                 result[key] = sum(float(p[key]) for p in points)
+            if result["variant"] == "amd":
+                for key in ("trace_analyses", "trace_factors", "corrections"):
+                    result[key] = sum(int(p[key]) for p in points)
+                result["trace_slots"] = max(int(p["trace_slots"]) for p in points)
+                for key in ("trace_convert_s", "trace_analyse_s", "trace_factor_s", "trace_solve_s"):
+                    result[key] = sum(float(p[key]) for p in points)
             if profile:
                 for key in PROFILE_TIMES:
                     result[key] = sum(float(p[key]) for p in points)
@@ -261,14 +270,15 @@ def report(root, output, *, paired=False, mesh=DENSE, profile=None):
         previous = series
     prefix = ("coarse-paired-motion" if paired else "coarse-motion") if mesh == COARSE else (
         "paired-motion" if paired else "fixed-motion")
-    prefixes = {"assembly": "petsc-assembly",
+    prefixes = {"amd": "coarse-newton-amd" if mesh == COARSE else "newton-amd",
+                "assembly": "petsc-assembly",
                 "boundary": "coarse-packed-boundary" if mesh == COARSE else "packed-boundary"}
     write_tables(output, prefixes.get(profile, prefix), rows, totals)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "report", "o2", "assembly", "boundary"])
+    parser.add_argument("mode", choices=["prepare", "report", "o2", "assembly", "boundary", "amd"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--coarse", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -278,7 +288,7 @@ if __name__ == "__main__":
         print("stator.json SHA-256", hashlib.sha256(data).hexdigest())
         (args.root / "stator.json").write_bytes(data)
     else:
-        profile = args.mode if args.mode in ("assembly", "boundary") else None
+        profile = args.mode if args.mode in ("assembly", "boundary", "amd") else None
         if profile == "assembly" and args.coarse:
             parser.error("the PETSc assembly comparison uses the dense ring")
         report(args.root, args.output or args.root, paired=args.mode == "o2",

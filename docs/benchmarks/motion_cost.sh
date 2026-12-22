@@ -11,7 +11,7 @@ forward=(exact gamg packed)
 reverse=(packed gamg exact)
 case ${2:-rotor} in
     rotor) ;;
-    stator|coarse|o2|coarse-o2|assembly|boundary|coarse-boundary)
+    stator|coarse|o2|coarse-o2|assembly|boundary|coarse-boundary|amd|coarse-amd)
         input="$root/stator.json"
         python3 -B docs/benchmarks/fixed_motion.py prepare "$root"
         mode=--fixed-cost
@@ -29,12 +29,15 @@ case ${2:-rotor} in
                 forward=(before-gamg gamg before-global global exact paired packed)
                 reverse=(packed paired exact global before-global gamg before-gamg)
             fi
+        elif [[ $2 == *amd ]]; then
+            forward=(amd "${forward[@]}")
+            reverse+=(amd)
         elif [[ $2 == *o2 ]]; then
             forward=(paired "${forward[@]}")
             reverse+=(paired)
         fi
         ;;
-    *) echo "Expected rotor, stator, coarse, o2, coarse-o2, assembly, boundary or coarse-boundary" >&2; exit 2 ;;
+    *) echo "Expected rotor, stator, coarse, o2, coarse-o2, assembly, boundary, coarse-boundary, amd or coarse-amd" >&2; exit 2 ;;
 esac
 for run in 1 2; do
     variants=("${forward[@]}")

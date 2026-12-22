@@ -1784,7 +1784,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         return std::chrono::duration<double>(Clock::now()-start).count();
     };
     const bool paired = fixed && variant == "paired";
-    const bool exact = variant == "exact" || paired;
+    const bool amd = fixed && variant == "amd";
+    const bool exact = variant == "exact" || paired || amd;
     const bool petsc = default_backend_kind() == BackendKind::Petsc;
     const bool global = fixed && variant == "global";
     check((exact || variant == "packed" || variant == "gamg" || global) &&
@@ -1812,6 +1813,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     session.setNativeSolver(exact ? "newton" : "ordinary");
     if (paired)
         backend->setNativeNewtonTwoWorkers(true);
+    if (amd)
+        backend->setNativeNewtonCholesky(true);
     std::ofstream archive;
     int pose = 0;
     if (capture) {
@@ -1891,7 +1894,20 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         double local = 0., traceAssembly = 0., traceSolve = 0., traceResidual = 0.;
         std::size_t symbolic = 0, schur = 0, loads = 0;
         NativePairStatistics workers;
+        NativeTraceStatistics direct;
+        std::size_t corrections = 0;
         for (const auto &step : r.newtonSteps) {
+            const auto &stats = step.direct;
+            check(stats.factors == (amd ? 1u : 0u) && (!amd || (!step.iterations && stats.slots)),
+                  "unexpected interface solver");
+            corrections += step.correction;
+            direct.analyses += stats.analyses;
+            direct.factors += stats.factors;
+            direct.slots = std::max(direct.slots, stats.slots);
+            direct.conversionSeconds += stats.conversionSeconds;
+            direct.analysisSeconds += stats.analysisSeconds;
+            direct.factorSeconds += stats.factorSeconds;
+            direct.solveSeconds += stats.solveSeconds;
             check(step.workers.pairs == (paired ? 21u : 0u), "unexpected worker count");
             workers.pairs += step.workers.pairs;
             workers.callerSeconds += step.workers.callerSeconds;
@@ -1946,6 +1962,13 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                   << " expand_s=" << expansion << " post_s=" << post << " point_s=" << point
                   << " reject_check_s=" << reject << " peak_T=" << field.peak
                   << " fx=" << field.load.fx << " fy=" << field.load.fy << " torque=" << field.load.torque;
+        if (amd)
+            std::cout << " trace_analyses=" << direct.analyses << " trace_factors=" << direct.factors
+                      << " trace_slots=" << direct.slots << " corrections=" << corrections
+                      << " trace_convert_s=" << direct.conversionSeconds
+                      << " trace_analyse_s=" << direct.analysisSeconds
+                      << " trace_factor_s=" << direct.factorSeconds
+                      << " trace_solve_s=" << direct.solveSeconds;
         for (std::size_t j = 0; j < amps.size(); ++j)
             std::cout << " name" << j << "=" << j+1 << " " << "ABC"[j] << "=" << amps[j]
                       << " current" << j << "=" << measured[j] << " flux" << j << "=" << field.flux[j]
