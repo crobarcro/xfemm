@@ -94,6 +94,7 @@ struct Options {
     bool templateOrdering = false;
     int instanceDivisor = 1;
     bool sectorReference = false;
+    bool torqueRefinement = false;
     double innerAngle = 0.0;
     double outerAngle = 0.0;
     bool batchVolume = false;
@@ -1598,9 +1599,15 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
     if (options.captureLocal)
         archiveLocal.install(backend, options.fieldFile);
     const double setup = elapsed(start);
-    const Step steps[] = {{5.,1.25,-.625,-.625,0.}, {5.25,1.25,-.625,-.625,0.},
+    const Step standard[] = {{5.,1.25,-.625,-.625,0.}, {5.25,1.25,-.625,-.625,0.},
                           {11.25,1.25,-.625,-.625,0.}, {11.25,5.,-2.5,-2.5,0.},
                           {11.25,-1.25,.5,.25,0.}, {11.25,0.,0.,0.,0.}};
+    // Bracket the near-zero torque at 5 degrees on independently
+    // triangulated sectors. Keep identical excitations at each position.
+    const Step refinement[] = {{4.75,0.,0.,0.,0.}, {5.,0.,0.,0.,0.}, {5.25,0.,0.,0.,0.},
+                               {4.75,1.25,-.625,-.625,0.}, {5.,1.25,-.625,-.625,0.},
+                               {5.25,1.25,-.625,-.625,0.}};
+    const auto &steps = options.torqueRefinement ? refinement : standard;
     std::ofstream out(options.fieldFile, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     std::size_t air = 0, steel = 0, copper = 0, magnets = 0;
@@ -1732,6 +1739,8 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                   << " stored_bytes=" << d.storedBytes
                   << " expanded_bytes=" << d.expandedBytes << " torque=" << load.torque
                   << " fx=" << load.fx.re << " fy=" << load.fy.re;
+        if (options.torqueRefinement)
+            std::cout << " age_intervals=" << post.agelist.at(0).totalArcElements;
         if (options.sectorReference)
             std::cout << " winding_fx=" << windingFx << " winding_fy=" << windingFy << " peak_T=" << peak;
         if (native && !linear) {
@@ -2060,7 +2069,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--native-outputs] [--sector-reference] [--newton-amd [--capture-local | --local-gram]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--native-outputs] [--sector-reference] [--torque-refinement] [--newton-amd [--capture-local | --local-gram]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -2089,6 +2098,8 @@ int main(int argc, char **argv)
             if (!(size >> options.tileSize) || !size.eof() || !(options.tileSize > 0.))
                 return 2;
         }
+        else if (argument == "--torque-refinement")
+            options.torqueRefinement = true;
         else if (argument == "--sector-reference")
             options.sectorReference = true;
         else if (argument == "--native-outputs")
@@ -2227,6 +2238,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.torqueRefinement && (options.matched != "nonlinear" ||
+        options.instanceDivisor != 6 || options.qualification != "cold" ||
+        options.reusePartition != "ordinary" || options.sectorReference || options.nativeOutputs))
+        return 2;
     if ((options.nativeOutputs || options.sectorReference) && (options.matched.empty() || options.method != "native"))
         return 2;
     if ((options.captureLocal || options.localGram) &&
