@@ -1,10 +1,11 @@
 # Machine performance at comparable mesh sizes
 
-**The six-point nonlinear full ring ran 38.9× faster coarse and 33.5×
-faster dense with opt-in AMD Cholesky** than the corrected pre-instancing
-build. The [six-point follow-up](#six-point-amd-follow-up) uses the
-same drives and comparable resolutions. Peak process memory increased
-by about 16–17%. The default solver is unchanged.
+**The six-point nonlinear full ring now takes 31.31 s coarse and
+63.07 s dense** with an experimental single-worker solver. That is
+42.8× and 66.9× faster than [corrected pre-instancing xfemm](#six-point-local-elimination)
+at comparable resolution. The latest change, sparse elimination
+inside each tile, saved 24.6% and 62.6% against new controls on
+identical triangles. The default solver is unchanged.
 
 **On the 60° sector**, the best six-point nonlinear times came from warm
 GAMG, with gains of 5.44× coarse and 5.66× dense over historical xfemm.
@@ -145,6 +146,30 @@ dense. Similar node counts leave a measurable discretisation error.
 
 [All 24 points](history/amd.csv) · [Run summaries](history/amd-summary.csv) ·
 [Reproduction](history/README.md#six-point-amd-follow-up)
+
+### Six-point local elimination
+
+The [private factor experiment](local-replay.md) changes the way each
+tile forms its contribution to the interface equations. It keeps the
+AMD interface solver, H1, H2, warm-start policy, post-processing and
+one worker. These are means of two complete runs in opposite method
+orders. The native column repeats the AMD control for this comparison.
+
+| Ring | Corrected historical s | AMD with native tiles s | AMD with sparse Gram s | Gain vs historical | Gain vs native tiles | Peak MiB historical / native / Gram |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse | 1,338.77 | 41.51 | 31.31 | 42.76× | 1.33× | 252 / 278 / 283 |
+| Dense | 4,217.50 | 168.66 | 63.07 | 66.87× | 2.67× | 529 / 591 / 587 |
+
+The [historical times](history/history-summary.csv) come from the
+earlier matched untiled runs. These cumulative gains include the
+whole project and host variability. The dense control moved from
+125.79 to 168.66 s between studies despite reproducing the same
+field exports. Do not multiply speed ratios from separate studies.
+Even including two extra dense Newton steps, the new method led at
+every cumulative point. The [point records](local-live.csv) include
+the independent untiled physical differences as well as the errors
+on identical meshes. Different triangulations still limit agreement
+with the untiled drawing.
 
 ### Sector over six points
 
@@ -679,6 +704,19 @@ Both direct runs led from the first position on each mesh.
 | Coarse | 218.07 | 138.08 | 150.21 | 128.04 | 68.78 | 46.3% |
 | Dense | 788.93 | 398.68 | 378.28 | 330.06 | 215.77 | 34.6% |
 
+### Live local elimination comparison
+
+With the same AMD interface and new matched controls, [sparse Gram
+updates](local-replay.md) also paid back at the first eccentric
+position. Time includes editing and validating the moving coordinates.
+The two orders use the same nine positions. There is no corresponding
+pre-project eccentric simulation.
+
+| Mesh | Mean native tiles s | Mean sparse Gram s | Saving | Peak MiB native → Gram |
+|---|---:|---:|---:|---:|
+| Coarse | 69.56 | 52.89 | 24.0% | 287.8 → 292.6 |
+| Dense | 239.90 | 108.08 | 54.9% | 591.2 → 584.9 |
+
 ### Earlier stator-fixed comparison
 
 Use the matched controls within each study. The older measurements
@@ -834,6 +872,7 @@ that each technique extends. A simulation can combine several rows.
 | [Packed PCG](packed-pcg.md) | Linked sparse rows and SSOR | Pack the assembled sparse rows for repeated real PCG passes. This trades conversion and extra memory for more sequential access, while preserving the iteration sequence within one ordering. |
 | [Sparse segment elimination](packed-boundary.md) | Scalar band scans for fixed endpoints | Index the earlier rows for fixed columns in one traversal of the assembled upper triangle. Replay endpoints in order, preserving repeated values, diagonal entries and RHS shifts. The temporary index is released before PCG. |
 | [AMD Cholesky](newton-amd.md) | Packed PCG on the exact Newton interface | Pack the constrained interface in sparse column form, order it by approximate minimum degree and reuse the symbolic factor within one attempt. Numerically refactor each tangent before recovering and checking the full field. |
+| [Local sparse Gram](local-replay.md) | Native LDL and both triangular solves for each boundary column | Order each tile with METIS, refactor with simplicial LDL and form the Schur contribution from sparse forward solves. Keep a full triangular solve for the load and for recovery. Reuse only the symbolic analysis between Newton steps. |
 | [Template ordering](../template-ordering.md) | Global Cuthill–McKee (CM) or reversed CM | Traverse each template with reverse CM once. Replay the order, numbering each weld on first visit. This saves setup work but the closing seam can span much of the matrix. |
 | [PETSc CG and GAMG](../native-multigrid.md) | Packed PCG or PETSc incomplete LU (ILU) | Use a multilevel preconditioner on the assembled graph. Reusable GAMG can keep interpolation across Newton updates within an attempt. An entire hierarchy is not carried across moving geometries. |
 | [Native PETSc air-gap preallocation](petsc-assembly.md) | Uniform 16-entry sparse row allowance | Reserve additional space on air-gap rows in solver order for overlapping five-node windows on both rings. The allocation changes before assembly. The graph, arithmetic and iteration history stay the same. |

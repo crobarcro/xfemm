@@ -68,11 +68,12 @@ def live(root, history, output, report_only):
                     if any(a[k] != b[k] for k in ("sha256", "nodes", "rows", "seed")):
                         raise ValueError("changed Newton workload")
                     a["extra_steps"] = int(a["assemblies"]) - int(b["assemblies"])
-                if not moving:
+                old = None
+                if history is not None and not moving:
                     data = matched.directory(history / order, *group)
                     old = ordinary(history, data, group, "baseline")[0]
                 for kind, (points, _) in results.items():
-                    if not moving:
+                    if old is not None:
                         physical(points, old)
                     labels = dict(mesh=mesh, motion=path, order=order, elimination=kind)
                     details.extend(dict(labels, **p) for p in points)
@@ -82,7 +83,7 @@ def live(root, history, output, report_only):
                     times = {k: sum(float(p[k]) for p in accepted) for k in clocks}
                     summaries.append(dict(labels, nodes=points[0]["nodes"], steps=sum(
                         int(p["assemblies"])-1 for p in accepted), total_s=accepted[-1]["cumulative_s"],
-                        baseline_s="" if moving else old[-1]["cumulative_s"],
+                        baseline_s="" if old is None else old[-1]["cumulative_s"],
                         process_s=points[0]["process_s"], peak_KiB=points[0]["peak_KiB"], **times))
                 write_tables(output, "local-live", details, summaries)
 
@@ -90,7 +91,7 @@ def live(root, history, output, report_only):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("history", type=Path)
+    parser.add_argument("history", type=Path, nargs="?", help="optional completed history bank")
     parser.add_argument("--output", type=Path, default=Path("docs/benchmarks"))
     parser.add_argument("--report-only", action="store_true")
     live(**vars(parser.parse_args()))

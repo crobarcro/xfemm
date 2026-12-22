@@ -809,11 +809,15 @@ a named workload, comparator and stop condition before implementation.
   found a large gain from supernodal Cholesky on the current 5,340 and
   6,120 row systems. [Live AMD Cholesky](benchmarks/newton-amd.md)
   saved 46.3% coarse and 34.6% dense against serial exact packed Newton.
-  It remains an opt-in C++ option. Local elimination now accounts for
-  43% and 64% of wall time. Profile private factors and Schur formation
-  separately before changing local execution. The small PETSc screen
-  covered fresh ICC and GAMG
-  only. MATIS, BDDC and FETI-DP remain unevaluated.
+  It remains an opt-in C++ option. Local elimination accounted for
+  43% and 64% of wall time in that study. The [local replay and
+  live experiment](benchmarks/local-replay.md) then isolated private
+  factors and Schur formation on 9,996 tile systems. Serial METIS LDL
+  and sparse Gram updates saved another 24.0% coarse and 54.9% dense
+  on the eccentric workloads against newly timed AMD controls. Keep
+  this opt-in. Verify forward fill on other tile geometries and
+  profile native output costs before adding workers. The small PETSc
+  screen covered fresh ICC and GAMG only. MATIS, BDDC and FETI-DP remain unevaluated.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.
   The [nine-position stator-fixed study](benchmarks/fixed-motion.md)
