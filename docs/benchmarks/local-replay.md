@@ -84,10 +84,10 @@ large nonlinear sweeps and leaves outer-loop parallelism available.
 The local share with Gram is now 26–34% of the total. Post-processing
 alone costs another 17–21%. On dense eccentric motion, the local,
 assembly and post-processing clocks are 30.81, 14.86 and 19.88 s.
-Before adding more workers, measure the cost of producing just the
-requested physical outputs directly from the native field, checking
-torque, force and circuit results against FPProc. Preserve full export
-when needed. For further local work, split insertion and extraction
+The [next experiment](native-outputs.md) measured the cost of producing
+the requested physical outputs directly from the native field and
+checked torque, force and circuits against expanded FPProc. Full
+post-processing remains available. For further local work, split insertion and extraction
 from the Gram update and measure ordering by forward fill as well as
 factor fill. A different tile topology may have a different winner.
 

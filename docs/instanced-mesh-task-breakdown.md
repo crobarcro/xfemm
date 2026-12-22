@@ -815,8 +815,11 @@ a named workload, comparator and stop condition before implementation.
   factors and Schur formation on 9,996 tile systems. Serial METIS LDL
   and sparse Gram updates saved another 24.0% coarse and 54.9% dense
   on the eccentric workloads against newly timed AMD controls. Keep
-  this opt-in. Verify forward fill on other tile geometries and
-  profile native output costs before adding workers. The small PETSc
+  this opt-in. The [scalar output study](benchmarks/native-outputs.md)
+  subsequently verified full-ring loads and series windings without
+  FPProc mesh expansion on both resolutions. Post-processing took
+  under 1.5% of total time with the new query. Verify forward fill on
+  other tile geometries before adding workers. The small PETSc
   screen covered fresh ICC and GAMG only. MATIS, BDDC and FETI-DP remain unevaluated.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.

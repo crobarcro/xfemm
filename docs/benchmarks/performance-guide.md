@@ -1,11 +1,13 @@
 # Machine performance at comparable mesh sizes
 
-**The six-point nonlinear full ring now takes 31.31 s coarse and
-63.07 s dense** with an experimental single-worker solver. That is
-42.8× and 66.9× faster than [corrected pre-instancing xfemm](#six-point-local-elimination)
-at comparable resolution. The latest change, sparse elimination
-inside each tile, saved 24.6% and 62.6% against new controls on
-identical triangles. The default solver is unchanged.
+**With scalar machine outputs, the six-point nonlinear full ring took
+23.95 s coarse and 52.13 s dense** using one worker. These are 55.9×
+and 80.9× faster than [corrected pre-instancing xfemm](#six-point-scalar-outputs)
+at comparable resolution. They include all preceding solver changes.
+The latest [native output query](native-outputs.md) removed about
+17–19% of full-ring time on the output clock and reduced peak process
+memory by 30–39%. It leaves the default solver and expanded FPProc
+available.
 
 **On the 60° sector**, the best six-point nonlinear times came from warm
 GAMG, with gains of 5.44× coarse and 5.66× dense over historical xfemm.
@@ -170,6 +172,27 @@ every cumulative point. The [point records](local-live.csv) include
 the independent untiled physical differences as well as the errors
 on identical meshes. Different triangulations still limit agreement
 with the untiled drawing.
+
+### Six-point scalar outputs
+
+The same AMD interface and sparse Gram solver ran with either
+expanded FPProc or a native query for torque, both force components,
+currents, linkage and voltages. Each method used identical fields and
+triangles. Reported times include all six solutions and their outputs.
+The historical column uses the matched untiled controls above.
+
+| Ring | Historical s | New FPProc control s | Native outputs s | Gain vs historical | Gain vs FPProc | Peak MiB historical / FPProc / native |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse | 1,338.77 | 30.27 | 23.95 | 55.90× | 1.26× | 252 / 283 / 194 |
+| Dense | 4,217.50 | 70.94 | 52.13 | 80.90× | 1.36× | 529 / 587 / 361 |
+
+On dense meshes, output time fell from 14.02 to 0.33 s. The solve
+clock also varied between processes, so only 13.69 s of the observed
+18.81 s saving is directly attributable to output time. The historical
+ratios compare measurements taken at different times. See the
+[paired passes and errors](native-outputs.md) for the narrower claim
+supported by the new experiment. Requests requiring full FPProc
+geometry still incur its cost.
 
 ### Sector over six points
 
@@ -717,6 +740,19 @@ pre-project eccentric simulation.
 | Coarse | 69.56 | 52.89 | 24.0% | 287.8 → 292.6 |
 | Dense | 239.90 | 108.08 | 54.9% | 591.2 → 584.9 |
 
+### Native output comparison
+
+The [output-only change](native-outputs.md) retained peak steel B
+as well as torque, forces and the circuit quantities. The control
+and candidate used the same sparse Gram solver. All moved positions
+started cold. The separate rejection check and unchanged warm repeat
+are excluded from total time.
+
+| Ring | Output time s, expanded → native | Complete time s, expanded → native | Peak MiB, expanded → native |
+|---|---:|---:|---:|
+| Coarse | 9.257 → 0.564 | 52.17 → 38.17 | 292.8 → 203.5 |
+| Dense | 19.767 → 1.190 | 106.21 → 87.66 | 584.9 → 358.9 |
+
 ### Earlier stator-fixed comparison
 
 Use the matched controls within each study. The older measurements
@@ -873,6 +909,7 @@ that each technique extends. A simulation can combine several rows.
 | [Sparse segment elimination](packed-boundary.md) | Scalar band scans for fixed endpoints | Index the earlier rows for fixed columns in one traversal of the assembled upper triangle. Replay endpoints in order, preserving repeated values, diagonal entries and RHS shifts. The temporary index is released before PCG. |
 | [AMD Cholesky](newton-amd.md) | Packed PCG on the exact Newton interface | Pack the constrained interface in sparse column form, order it by approximate minimum degree and reuse the symbolic factor within one attempt. Numerically refactor each tangent before recovering and checking the full field. |
 | [Local sparse Gram](local-replay.md) | Native LDL and both triangular solves for each boundary column | Order each tile with METIS, refactor with simplicial LDL and form the Schur contribution from sparse forward solves. Keep a full triangular solve for the load and for recovery. Reuse only the symbolic analysis between Newton steps. |
+| [Native scalar outputs](native-outputs.md) | Open an expanded FPProc document at every point | Read the positioned air-gap stencil and sum winding moments directly on the logical mesh. This keeps the same harmonic, wire and fill calculations and avoids allocating post-processing nodes, elements and smoothing caches for these outputs. |
 | [Template ordering](../template-ordering.md) | Global Cuthill–McKee (CM) or reversed CM | Traverse each template with reverse CM once. Replay the order, numbering each weld on first visit. This saves setup work but the closing seam can span much of the matrix. |
 | [PETSc CG and GAMG](../native-multigrid.md) | Packed PCG or PETSc incomplete LU (ILU) | Use a multilevel preconditioner on the assembled graph. Reusable GAMG can keep interpolation across Newton updates within an attempt. An entire hierarchy is not carried across moving geometries. |
 | [Native PETSc air-gap preallocation](petsc-assembly.md) | Uniform 16-entry sparse row allowance | Reserve additional space on air-gap rows in solver order for overlapping five-node windows on both rings. The allocation changes before assembly. The graph, arithmetic and iteration history stay the same. |

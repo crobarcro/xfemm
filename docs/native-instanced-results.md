@@ -12,7 +12,8 @@ This does not change the scope of the conventional/materialized solvers.
 and the prescribed circuit currents. The `TrialSolution` circuit linkage
 fields returned by `FSolverAnalysisBackend` remain placeholders, not
 measured zero linkage. For physical output after a successful native
-solve, use the C++ compatibility adapter:
+solve, choose the [scalar query](#scalar-machine-outputs) below or the
+full C++ compatibility adapter.
 
 ```cpp
 auto trial = session.solve();
@@ -31,9 +32,58 @@ retains the current density and voltage-gradient metadata of each solver
 label. The adapter uses the native fields and applied AGE positions. It
 does not run a second solve or require a materialized reference solution.
 
+## Scalar machine outputs
+
+For a completed native planar DC session with series windings, link
+`fpproc` and include `NativeMachineOutputs.h`. This experimental C++
+query reads the latest completed backend solution. It does not accept
+an arbitrary trial or retain pointers to solver data.
+
+```cpp
+auto trial = session.solve();
+const auto values = femm::NativeMachineOutputs::evaluate(*backend, gapName, true);
+const auto &phase = values.circuits.at(0);
+double torque = values.torque;          // N m
+double fx = values.fx, fy = values.fy;  // N, world axes
+double peak = values.peakSteel;         // T, elements with a B-H curve
+double current = phase.current;         // A
+double linkage = phase.linkage;         // Wb-turn
+double voltage = phase.voltage;         // V
+```
+
+Pass the name of a periodic 360° air gap for loads. Omit the gap
+for circuits only. The optional third argument requests the peak
+of the unsmoothed element field in materials with B-H data. Unrequested
+loads and peaks, or a peak over no B-H elements, are zero. Circuit
+results follow original circuit order and names. `materialElements`
+counts logical triangles by solver material index.
+
+Use the query before the next solve replaces the backend field.
+A pending geometry change or absent native solution raises an error.
+An invalid gap, a sector or antiperiodic gap for loads, and connected
+parallel winding labels are rejected. There is no automatic expansion.
+For general post-processing continue to use `OpenNativeDocument`.
+This query does not change the trial linkage placeholders or add
+language bindings.
+
+The query resolves each label through the solved instance, including
+its signed turns and solver-specific subcircuit. It reads the already
+normalised drive. At DC the label's current density is constant.
+One pass sums area and the integral of A on the canonical welded
+coordinates, including any displacement. For a driven winding the
+linkage uses the integral of A times J divided by current, including
+FPProc's local wire correction. At zero current it uses the signed
+turns times mean A in each region, multiplied by depth. Voltage uses
+the solved gradient for solid drive and the fill-adjusted resistivity
+for stranded conductors. No quantity is inferred by dividing by zero.
+
+The [paired study](benchmarks/native-outputs.md) gives the numerical
+checks, timing boundaries, memory and reproduction commands.
+
 ## Memory and export
 
-The solve remains compressed. Opening the result **explicitly expands
+The scalar query uses the compressed view. Opening FPProc via
+`OpenNativeDocument` **explicitly expands
 post-processing geometry** in solver DOF order. The adapter uses
 transient expanded geometry while opening FPProc. The final FPProc object
 retains expanded nodes, elements and its caches. This memory is in addition
@@ -48,7 +98,7 @@ starts. A post-processing request or a result query that computes physical
 circuit linkage can open the expanded view. Account for this when comparing
 memory across interfaces.
 
-The proposed [subdomain solver](instanced-mesh-condensation.md) must
-recover the full field before using this adapter. The proposed
-[geometry updates](instanced-mesh-distortion.md) must supply the matching
-coordinates, frames and AGE positions for that same solve.
+Both paths use the full recovered field from a
+[subdomain solve](instanced-mesh-condensation.md) and the coordinates,
+frames and air-gap positions for that same solution after
+[geometry changes](instanced-mesh-distortion.md).
