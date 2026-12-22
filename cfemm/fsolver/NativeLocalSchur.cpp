@@ -217,8 +217,9 @@ std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) con
 }
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                                   std::size_t panelWidth, bool implicit, NativeSymbolicCache *symbolic)
-    : NativeLocalSchur(domain, block, panelWidth, nullptr, implicit, symbolic)
+                                   std::size_t panelWidth, bool implicit, NativeSymbolicCache *symbolic,
+                                   NativeLocalTimings *timings)
+    : NativeLocalSchur(domain, block, panelWidth, nullptr, implicit, symbolic, timings)
 {}
 
 std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block) const
@@ -245,7 +246,8 @@ std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                                    std::size_t panelWidth, std::shared_ptr<const Factor> existing,
-                                   bool implicit, NativeSymbolicCache *symbolic)
+                                   bool implicit, NativeSymbolicCache *symbolic,
+                                   NativeLocalTimings *timings)
     : numeric(std::move(existing))
 {
     const auto n = block.interior;
@@ -305,7 +307,11 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         }
         factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     }
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start;
+    if (timings) start = Clock::now();
     reduced = condenseLoad(block);
+    if (timings) timings->load = std::chrono::duration<double>(Clock::now() - start).count();
     if (implicit || !n || !b)
         return;
 
@@ -321,11 +327,18 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         for (std::size_t c = 0; c < width; ++c)
             for (const auto &entry : coupling[first + c])
                 work[entry.first * width + c] = entry.second;
+        if (timings) start = Clock::now();
         solvePanel(work, width);
+        if (timings) {
+            const auto now = Clock::now();
+            timings->panel += std::chrono::duration<double>(now - start).count();
+            start = now;
+        }
         for (std::size_t c = 0; c < width; ++c)
             for (std::size_t i = 0; i <= first + c; ++i)
                 for (const auto &entry : coupling[i])
                     packed[offset(first + c) + i] -= entry.second * work[entry.first * width + c];
+        if (timings) timings->update += std::chrono::duration<double>(Clock::now() - start).count();
         first += width;
     }
     checkFinite(packed);

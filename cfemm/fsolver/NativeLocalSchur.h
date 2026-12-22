@@ -25,13 +25,21 @@ class NativeSymbolicCache {
     std::map<std::size_t, std::shared_ptr<const Pattern>> domains;
 };
 
+// Optional replay breakdown. Panel solve excludes scattering the sparse
+// coupling, and update includes only the packed Schur subtraction.
+struct NativeLocalTimings {
+    double load = 0., panel = 0., update = 0.;
+    double conversion = 0., gram = 0.;
+    std::size_t forwardEntries = 0;
+};
+
 // Diagnostic real SPD interior factorisation. All indices presented to the
 // caller stay in the original local order, independent of pivot order.
 class NativeLocalSchur {
 public:
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                      std::size_t panelWidth = 32, bool implicit = false,
-                     NativeSymbolicCache *symbolic = nullptr);
+                     NativeSymbolicCache *symbolic = nullptr, NativeLocalTimings *timings = nullptr);
 
     double coefficient(std::size_t i, std::size_t j) const;
     const std::vector<double> &load() const { return reduced; }
@@ -78,7 +86,7 @@ private:
     friend class NativeBlockCache;
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                      std::size_t panelWidth, std::shared_ptr<const Factor> existing, bool implicit,
-                     NativeSymbolicCache *symbolic = nullptr);
+                     NativeSymbolicCache *symbolic = nullptr, NativeLocalTimings *timings = nullptr);
     std::vector<double> condenseLoad(const NativeLocalBlock &block) const;
     void solvePanel(std::vector<double> &values, std::size_t width) const;
 };

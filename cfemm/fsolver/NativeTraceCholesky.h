@@ -4,7 +4,10 @@
 // Internal to CHOLMOD-enabled builds and the standalone replay. One
 // context per Newton attempt. Never share a mutable factor across solves.
 #include <cholmod.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -62,6 +65,28 @@ public:
         cholmod_finish(&common);
     }
 
+    // Internal access for the local LDLᵀ Schur experiment only.
+    const cholmod_factor &numeric() const { return *factor; }
+
+    Values apply(double *rhs, std::size_t width = 1) {
+        require(factor && width && factor->n && width <= Values{}.max_size() / factor->n,
+                "invalid triangular solve size");
+        cholmod_dense b{};
+        b.nrow = b.d = factor->n;
+        b.ncol = width;
+        b.nzmax = b.d * width;
+        b.x = rhs;
+        b.xtype = CHOLMOD_REAL;
+        b.dtype = CHOLMOD_DOUBLE;
+        Values answer(b.nzmax);
+        cholmod_dense *x = cholmod_solve(CHOLMOD_A, factor, &b, &common);
+        require(x != nullptr, "CHOLMOD solve failed");
+        const auto *solution = static_cast<const double *>(x->x);
+        std::copy_n(solution, answer.size(), answer.begin());
+        cholmod_free_dense(&x, &common);
+        return answer;
+    }
+
     Result solve(Pattern &pattern, Values &values, double *rhs) {
         Result r;
         const auto start = Clock::now();
@@ -94,21 +119,25 @@ public:
         require(bool(factor->is_ll) == bool(common.final_ll) &&
                 bool(factor->is_super) == (common.supernodal == CHOLMOD_SUPERNODAL),
                 "unexpected CHOLMOD factor type");
+        // Simplicial LDL can succeed on an indefinite matrix. Apply the
+        // native private-factor test to D in the original diagonal scale.
+        if (!factor->is_ll) {
+            const auto *permutation = static_cast<const int *>(factor->Perm);
+            const auto *offsets = static_cast<const int *>(factor->p);
+            const auto *lower = static_cast<const double *>(factor->x);
+            for (std::size_t k = 0; k < factor->n; ++k) {
+                const double d = lower[offsets[k]];
+                const double original = values[pattern.offsets[permutation[k]]];
+                require(std::isfinite(d) &&
+                        d > 64.*std::numeric_limits<double>::epsilon()*std::abs(original),
+                        "CHOLMOD factorization failed");
+            }
+        }
         r.factor = seconds(numeric);
         r.factorEntries = entries;
         r.factorSlots = factor->is_super ? factor->xsize : factor->nzmax;
         const auto solveStart = Clock::now();
-        cholmod_dense b{};
-        b.nrow = b.d = b.nzmax = pattern.rows.size();
-        b.ncol = 1;
-        b.x = rhs;
-        b.xtype = CHOLMOD_REAL;
-        b.dtype = CHOLMOD_DOUBLE;
-        cholmod_dense *x = cholmod_solve(CHOLMOD_A, factor, &b, &common);
-        require(x != nullptr, "CHOLMOD solve failed");
-        const auto *solution = static_cast<const double *>(x->x);
-        r.x.assign(solution, solution + pattern.rows.size());
-        cholmod_free_dense(&x, &common);
+        r.x = apply(rhs);
         r.solve = seconds(solveStart);
         r.total = seconds(start);
         return r;
