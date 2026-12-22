@@ -53,7 +53,7 @@ def cold_rows(root):
                         yield p
 
 
-def check_work(d, steel, div, plan, mode, i):
+def check_work(d, steel, div, plan, mode, i, *, aligned=False):
     if plan == "ordinary":
         if d["builds"] or d["hits"] or d["domains"]:
             raise ValueError("ordinary control used subdomains")
@@ -63,6 +63,14 @@ def check_work(d, steel, div, plan, mode, i):
             or d["inner_residual"] > 1e-5 or d["private_residual"] > 1e-8):
         raise ValueError("partition or recovery mismatch")
     if steel == "linear":
+        if aligned and not i and plan == "tiles":
+            # Matching seam coordinates can make some first-point blocks
+            # exactly equal. Factor and Schur sharing are separate decisions.
+            if (not 0 < d["builds"] <= d["schur_builds"] <= domains or
+                    d["builds"] + d["hits"] != domains or d["applications"] or
+                    d["schur_builds"] + d["schur_hits"] != domains):
+                raise ValueError("unexpected aligned tile reuse")
+            return
         implicit = plan == "implicit"
         if (not 0 <= d["residual"] <= 1e-5 or d["builds"] + d["hits"] != domains
                 or d["builds"] != (domains if not i or mode == "fresh" else 0)
@@ -88,17 +96,18 @@ def check_work(d, steel, div, plan, mode, i):
             raise ValueError("unexpected lagged preconditioner")
 
 
-def series(data, density, div, steel, case):
+def series(data, density, div, steel, case, *, counts=None, **options):
     label, prev, method, plan, mode, petsc = case
-    cmd, digest = matched.series_command(data, density, div, steel, case)
+    cmd, digest = matched.series_command(data, density, div, steel, case, **options)
     stem = data / label
     if stem.with_suffix(".ok").read_text() != json.dumps([digest, cmd]):
         raise ValueError(f"unexpected inputs {stem}")
-    n = matched.COUNTS[density, div][method != "conventional"][0]
+    n, triangles = counts or matched.COUNTS[density, div][method != "conventional"]
     points, arrays, elapsed, peak = load_export(stem, len(DRIVES), n)
     total = 0.
     for i, p in enumerate(points):
-        matched.check_size(p, density, div, method)
+        if (int(p["nodes"]), int(p["triangles"])) != (n, triangles):
+            raise ValueError(f"incorrect mesh {stem}")
         d = {k: float(v) for k, v in p.items() if k not in ("method", "plan", "mode", "steel")}
         if (not all(math.isfinite(v) for v in d.values())
                 or (p["method"], p["plan"], p["mode"], p["steel"]) != (method, plan, mode, steel)
@@ -112,7 +121,7 @@ def series(data, density, div, steel, case):
                 or (d["setup_s"] > 0) != (i == 0) or d["setup_s"] < d["mesh_s"]
                 or not 0 < d["solve_s"] + d["post_s"] <= d["point_s"]):
             raise ValueError(f"unexpected measurement {stem} point {i}")
-        check_work(d, steel, div, plan, mode, i)
+        check_work(d, steel, div, plan, mode, i, aligned=options.get("sector_reference", False))
         total += d["setup_s"] + d["point_s"]
         p.update(density=density, degrees=360 // div, variant=label, previous=prev, sha256=digest,
                  cumulative_s=total, process_s=elapsed, peak_KiB=peak)
