@@ -191,14 +191,15 @@ def check_preallocation(trial, before):
             raise ValueError("no reduction in matrix reallocations")
 
 
-def check_boundary(trial, before):
+def check_boundary(trial, before, *, mesh=DENSE):
     check_trajectory(trial, before)
+    bandwidth = {DENSE: 212476, COARSE: 91665}[mesh]
     for p, ref in zip(trial[0], before[0]):
         for key in ("full_R", "private_R", "trace_R", "bandwidth", "segment_values"):
             if p[key] != ref[key]:
                 raise ValueError(f"segment elimination changed {key}")
         for q in (p, ref):
-            if (int(q["bandwidth"]) != 212476 or int(q["periodic_pairs"])
+            if (int(q["bandwidth"]) != bandwidth or int(q["periodic_pairs"])
                     or int(q["segment_values"]) != 720 * int(q["assemblies"])
                     or q["segment_values"] != q["prescribed"]
                     or not 0 < float(q["segment_s"]) <= float(q["prescribed_s"]) <= float(q["assembly_s"])):
@@ -224,7 +225,7 @@ def report(root, output, *, paired=False, mesh=DENSE, profile=None):
                 if profile == "assembly":
                     check_preallocation(series[name], before)
                 else:
-                    check_boundary(series[name], before)
+                    check_boundary(series[name], before, mesh=mesh)
                     if name == "paired":
                         check_pairs(before, series["before-exact"])
                 for p in before[0]:
@@ -260,7 +261,8 @@ def report(root, output, *, paired=False, mesh=DENSE, profile=None):
         previous = series
     prefix = ("coarse-paired-motion" if paired else "coarse-motion") if mesh == COARSE else (
         "paired-motion" if paired else "fixed-motion")
-    prefixes = {"assembly": "petsc-assembly", "boundary": "packed-boundary"}
+    prefixes = {"assembly": "petsc-assembly",
+                "boundary": "coarse-packed-boundary" if mesh == COARSE else "packed-boundary"}
     write_tables(output, prefixes.get(profile, prefix), rows, totals)
 
 
@@ -277,7 +279,7 @@ if __name__ == "__main__":
         (args.root / "stator.json").write_bytes(data)
     else:
         profile = args.mode if args.mode in ("assembly", "boundary") else None
-        if profile and args.coarse:
-            parser.error("the assembly comparisons use the dense ring")
+        if profile == "assembly" and args.coarse:
+            parser.error("the PETSc assembly comparison uses the dense ring")
         report(args.root, args.output or args.root, paired=args.mode == "o2",
                mesh=COARSE if args.coarse else DENSE, profile=profile)

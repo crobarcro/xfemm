@@ -1402,6 +1402,7 @@ bool testSymbolicNewton(bool paired)
             for (std::size_t i = 0; i < steps.size(); ++i) {
                 const auto &s = steps[i];
                 const auto &ref = expected[i];
+                REQUIRE(ref.workers.pairs == 0);
                 REQUIRE(s.workers.pairs == (paired ? domains / 2 : 0));
                 REQUIRE(ref.symbolicBuilds == domains && !ref.symbolicHits && !ref.symbolicBytes);
                 REQUIRE(ref.factorBuilds == domains && s.factorBuilds == domains && s.symbolicBytes);
@@ -1411,6 +1412,27 @@ bool testSymbolicNewton(bool paired)
                 REQUIRE(s.correction == ref.correction && s.iterations == ref.iterations);
                 REQUIRE(std::abs(s.nonlinearResidual - ref.nonlinearResidual) < 1.e-12);
             }
+        }
+    }
+    if (paired) {
+        // A caller may switch from a single simulation to an outer pool.
+        // Disabling the helper and replacing the plan must both restore serial work.
+        for (const bool replacePlan : {false, true}) {
+            if (replacePlan) {
+                cached->setNativeNewtonTwoWorkers(true);
+                cached->setNativeNewtonPartition(a, true);
+            } else {
+                cached->setNativeNewtonTwoWorkers(false);
+            }
+            for (auto *session : {&control, &candidate})
+                session->setCircuitCurrent(session->model().circuit("phase"), replacePlan ? 5. : 2.);
+            const auto reference = control.solve();
+            const auto actual = candidate.solve();
+            REQUIRE(xfemm_test::compareNodalSolutions(reference, actual).passed);
+            const auto &steps = cached->nativeSolveReport().first.newtonSteps;
+            REQUIRE(!steps.empty());
+            for (const auto &step : steps)
+                REQUIRE(step.workers.pairs == 0);
         }
     }
     REQUIRE(cached->nativeOrderingBuildCount() == 1 && candidate.logicalView() == view);

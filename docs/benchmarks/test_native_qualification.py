@@ -12,9 +12,24 @@ from linear_sweep import sustained
 from matched import COUNTS, COLD_ORDERS, check_size, cold_cases, series_cases
 from matched_report import compare_mesh, check_work as check_matched_work
 from motion_cost import COARSE, check_point, summarize, check_anchor
+from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_outer_pool(self):
+        cases = [(variant, slots) for _, variant, slots, _ in pool_schedule()]
+        self.assertEqual(cases[:3], [("exact", 4), ("paired", 2), ("paired", 4)])
+        self.assertEqual(cases[:3], cases[:2:-1])
+        clocks = dict(wall_s=20., cpu_s=60., cpus=[0, 1, 2, 3])
+        result = pool_totals(1, "paired", 2, clocks, [10.] * 4)
+        self.assertEqual(result["max_solver_workers"], 4)
+        self.assertEqual(result["sweeps_per_hour"], 720.)
+        self.assertEqual(result["mean_busy_cpus"], 3.)
+        self.assertEqual(result["cpu_s_per_sweep"], 15.)
+        for durations in ([10.] * 3, [11.] * 4, [2., 2., 2., 21.]):
+            with self.assertRaises(ValueError):
+                pool_totals(1, "paired", 2, clocks, durations)
+
     def test_drive(self):
         self.assertEqual(len(schedule(6, "loads")), 6)
         self.assertEqual(len(schedule(1, "loads")), 7)
@@ -179,6 +194,12 @@ class QualificationTests(unittest.TestCase):
         fields = np.zeros((1, 3, 2))
         before = ([dict(p, segment_s=.09)], fields)
         check_boundary(([p], fields), before)
+        coarse = dict(p, bandwidth="91665")
+        check_boundary(([coarse], fields), ([dict(coarse, segment_s=.09)], fields), mesh=COARSE)
+        with self.assertRaises(ValueError):
+            check_boundary(([p], fields), before, mesh=COARSE)
+        with self.assertRaises(ValueError):
+            check_boundary(([coarse], fields), ([coarse], fields))
         for key, value in (("bandwidth", "0"), ("segment_values", "719"), ("prescribed", "719"),
                            ("segment_s", .2), ("residual", "1e-16"), ("full_R", "1e-16")):
             with self.subTest(key=key), self.assertRaises(ValueError):
