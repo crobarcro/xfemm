@@ -145,6 +145,7 @@ public:
         m_condenseNewton = false;
         m_twoWorkers = false;
         m_newtonCholesky = false;
+        m_newtonGram = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
@@ -229,6 +230,13 @@ public:
      * plan restores the default iterative interface solve. */
     void setNativeNewtonCholesky(bool enabled);
 
+    /** Serial experiment for exact Newton with symbolic reuse. Request
+     * METIS-ordered simplicial LDL and sparse forward Schur updates. */
+    void setNativeNewtonLocalGram(bool enabled);
+    std::size_t nativeGramPatterns() const {
+        return m_symbolicCache ? m_symbolicCache->analyses.size() : 0;
+    }
+
     /** Diagnostic only. Install after the exact Newton plan. */
     void setNativeNewtonTraceObserver(NativeTraceObserver observer, NativeSchurObserver local = {}) {
         if (local && !observer)
@@ -242,8 +250,8 @@ public:
     /** O2 experiment. Install after the exact Newton plan. A new plan
      * restores serial execution, including switching to hybrid or lagged. */
     void setNativeNewtonTwoWorkers(bool enabled) {
-        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
-            throw std::invalid_argument("paired local work requires exact Newton");
+        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton || m_newtonGram))
+            throw std::invalid_argument("paired local work requires native exact Newton elimination");
         m_twoWorkers = enabled;
     }
 
@@ -317,7 +325,7 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
-    bool m_twoWorkers = false, m_newtonCholesky = false;
+    bool m_twoWorkers = false, m_newtonCholesky = false, m_newtonGram = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;

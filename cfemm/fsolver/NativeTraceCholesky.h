@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -41,6 +42,17 @@ struct Result {
     double setup = 0., factor = 0., solve = 0., total = 0.;
 };
 
+// Only the simplicial symbolic pattern may cross a Newton step. A
+// numeric solve always owns an independent copy and its own workspace.
+struct Analysis {
+    Pattern key;
+    std::shared_ptr<cholmod_factor> plan;
+    std::size_t bytes() const {
+        return (key.rows.size() + key.columns.size() + key.offsets.size() +
+                2 * plan->n) * sizeof(int);
+    }
+};
+
 class Direct {
     cholmod_common common{};
     cholmod_factor *factor = nullptr;
@@ -66,7 +78,10 @@ public:
     }
 
     // Internal access for the local LDLᵀ Schur experiment only.
-    const cholmod_factor &numeric() const { return *factor; }
+    const cholmod_factor &numeric() const {
+        require(factor && factor->xtype == CHOLMOD_REAL, "missing numerical factor");
+        return *factor;
+    }
 
     Values apply(double *rhs, std::size_t width = 1) {
         require(factor && width && factor->n && width <= Values{}.max_size() / factor->n,
@@ -82,12 +97,14 @@ public:
         cholmod_dense *x = cholmod_solve(CHOLMOD_A, factor, &b, &common);
         require(x != nullptr, "CHOLMOD solve failed");
         const auto *solution = static_cast<const double *>(x->x);
-        std::copy_n(solution, answer.size(), answer.begin());
+        for (std::size_t j = 0; j < width; ++j)
+            std::copy_n(solution + j*x->d, b.nrow, answer.begin() + j*b.nrow);
         cholmod_free_dense(&x, &common);
         return answer;
     }
 
-    Result solve(Pattern &pattern, Values &values, double *rhs) {
+    Result solve(Pattern &pattern, Values &values, double *rhs,
+                 std::shared_ptr<const Analysis> *cache = nullptr) {
         Result r;
         const auto start = Clock::now();
         // The captured upper triangle by row is lower CSC without a copy.
@@ -102,15 +119,33 @@ public:
         a.itype = CHOLMOD_INT;
         a.xtype = CHOLMOD_REAL;
         a.dtype = CHOLMOD_DOUBLE;
-        if (!reuse || !factor || !(previous == pattern)) {
+        if (cache || !reuse || !factor || !(previous == pattern)) {
             cholmod_free_factor(&factor, &common);
-            factor = cholmod_analyze(&a, &common);
-            require(factor && common.status == CHOLMOD_OK && factor->ordering == order,
-                    "requested symbolic ordering unavailable");
-            if (reuse) previous = pattern;
+            if (cache && *cache && (*cache)->plan->ordering == order && (*cache)->key == pattern) {
+                factor = cholmod_copy_factor((*cache)->plan.get(), &common);
+                require(factor && common.status == CHOLMOD_OK, "symbolic copy failed");
+            } else {
+                factor = cholmod_analyze(&a, &common);
+                require(factor && common.status == CHOLMOD_OK && factor->ordering == order,
+                        "requested symbolic ordering unavailable");
+                if (cache) {
+                    require(!factor->is_super && factor->xtype == CHOLMOD_PATTERN,
+                            "expected simplicial symbolic factor");
+                    auto analysis = std::make_shared<Analysis>();
+                    analysis->key = pattern;
+                    analysis->plan.reset(cholmod_copy_factor(factor, &common), [](cholmod_factor *p) {
+                        cholmod_common workspace{};
+                        cholmod_start(&workspace);
+                        cholmod_free_factor(&p, &workspace);
+                        cholmod_finish(&workspace);
+                    });
+                    require(analysis->plan && common.status == CHOLMOD_OK, "symbolic copy failed");
+                    *cache = std::move(analysis);
+                } else if (reuse) previous = pattern;
+                r.analyses = 1;
+            }
             const auto *counts = static_cast<const int *>(factor->ColCount);
             entries = std::accumulate(counts, counts + pattern.rows.size(), std::size_t{});
-            r.analyses = 1;
         }
         r.setup = seconds(start);
         const auto numeric = Clock::now();

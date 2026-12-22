@@ -98,7 +98,7 @@ struct Options {
     std::string stiffnessCache;
     bool setAngle = false;
     std::string matched;
-    bool newtonAMD = false, captureLocal = false;
+    bool newtonAMD = false, captureLocal = false, localGram = false;
     double tileSize = 0.;
     bool qualifyNewton = false;
     bool tooth() const {
@@ -1585,6 +1585,8 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 backend.setNativeNewtonPartition(partition, false, {}, true);
                 if (options.newtonAMD)
                     backend.setNativeNewtonCholesky(true);
+                if (options.localGram)
+                    backend.setNativeNewtonLocalGram(true);
             } else {
                 backend.setNativeLaggedPartition(partition);
                 backend.setNativeLaggedTrialLimit(limit);
@@ -1672,6 +1674,7 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         out.write(reinterpret_cast<const char *>(a.data()), a.size()*sizeof(double));
         std::cout << std::setprecision(17) << "qualification point=" << i
                   << " method=" << options.method << " plan=" << plan << " mode=" << options.qualification
+                  << " gram_patterns=" << backend.nativeGramPatterns()
                   << " steel=" << options.matched
                   << " petsc=" << (femm::default_backend_kind() == femm::BackendKind::Petsc)
                   << " template=" << options.templateOrdering << " gamg_reuse=" << options.multigrid
@@ -1979,7 +1982,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--newton-amd [--capture-local]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--newton-amd [--capture-local | --local-gram]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -2008,6 +2011,8 @@ int main(int argc, char **argv)
             if (!(size >> options.tileSize) || !size.eof() || !(options.tileSize > 0.))
                 return 2;
         }
+        else if (argument == "--local-gram")
+            options.localGram = true;
         else if (argument == "--capture-local")
             options.captureLocal = true;
         else if (argument == "--newton-amd")
@@ -2140,7 +2145,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (options.captureLocal && (!options.newtonAMD || options.instanceDivisor != 1))
+    if ((options.captureLocal || options.localGram) &&
+        (!options.newtonAMD || options.instanceDivisor != 1 || (options.captureLocal && options.localGram)))
         return 2;
     if (options.newtonAMD && (options.matched != "nonlinear" || options.method != "native" ||
                               options.reusePartition != "tiles" || options.multigrid))

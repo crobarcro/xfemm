@@ -1,4 +1,7 @@
 #include "NativeLocalSchur.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeLocalCholesky.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -210,6 +213,9 @@ void NativeLocalSchur::solvePanel(std::vector<double> &values, std::size_t width
 
 std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) const
 {
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (local) return local->solve(std::move(rhs));
+#endif
     if (rhs.size() != numeric->pivots.size())
         throw std::invalid_argument("wrong local interior RHS size");
     solvePanel(rhs, 1);
@@ -258,6 +264,23 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
     if (!implicit && b && b >= std::numeric_limits<std::size_t>::max() / b)
         throw std::length_error("local Schur block too large");
     traceSize = implicit ? 0 : b;
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (symbolic && symbolic->gram) {
+        if (implicit || numeric)
+            throw std::logic_error("sparse Gram requires explicit Newton elimination");
+        NativeLocalTimings elapsed;
+        local = std::make_shared<NativeLocalCholesky>(CHOLMOD_METIS, true);
+        auto &analysis = symbolic->analyses[domain];
+        auto result = local->condense(block, 0, packed, reduced, elapsed, &analysis);
+        reusedPattern = !result.analyses;
+        patternBytes = analysis->bytes();
+        factorTime = result.setup + result.factor;
+        localEntries = result.factorEntries;
+        // Stored simplicial values, row indices and column metadata.
+        localBytes = result.factorSlots * (sizeof(double) + sizeof(int)) + (6*n + 5)*sizeof(int);
+        return;
+    }
+#endif
     packed.resize(offset(traceSize));
     std::vector<std::vector<Entry>> coupling(traceSize);
     for (std::size_t i = 0; i < count; ++i) {

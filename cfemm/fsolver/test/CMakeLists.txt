@@ -650,6 +650,7 @@ set_tests_properties(instanced_linear_capture PROPERTIES
 if(XFEMM_ENABLE_NEWTON_CHOLMOD)
     target_include_directories(native_retained_system_test SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
     target_compile_definitions(native_retained_system_test PRIVATE XFEMM_ENABLE_NEWTON_CHOLMOD)
+    target_include_directories(native_static2d_test SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
     target_compile_definitions(native_static2d_test PRIVATE XFEMM_ENABLE_NEWTON_CHOLMOD)
 endif()
 if(XFEMM_ENABLE_TRACE_REPLAY)

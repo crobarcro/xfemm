@@ -69,13 +69,14 @@ public:
 
     // A zero panel width requests the sparse Gram update.
     trace::Result condense(const NativeLocalBlock &block, std::size_t width, Values &packed,
-                           Values &load, NativeLocalTimings &times) {
+                           Values &load, NativeLocalTimings &times,
+                           std::shared_ptr<const trace::Analysis> *cache = nullptr) {
         using namespace trace;
         const auto start = Clock::now();
         const auto n = block.interior;
         const auto b = block.rows.size() - n;
-        require(n && b && n < block.rows.size() && block.nodes.size() == block.rows.size() &&
-                n <= INT_MAX && b <= INT_MAX && b < packed.max_size() / b,
+        require(n && n <= block.rows.size() && block.nodes.size() == block.rows.size() &&
+                n <= INT_MAX && b <= INT_MAX && (!b || b < packed.max_size() / b),
                 "invalid private block size");
         Pattern pattern;
         pattern.rows.assign(block.nodes.begin(), block.nodes.begin() + n);
@@ -84,6 +85,7 @@ public:
         Columns coupling(b);
         for (std::size_t i = 0; i < n; ++i) {
             rhs[i] = block.rows[i].rhs;
+            require(std::isfinite(rhs[i]), "invalid private load");
             for (const auto &entry : block.rows[i].upper) {
                 const auto col = entry.first;
                 require(i <= col && col < n+b && std::isfinite(entry.second), "invalid private entry");
@@ -93,6 +95,8 @@ public:
                     pattern.columns.push_back(static_cast<int>(col));
                     values.push_back(entry.second);
                 } else {
+                    require(coupling[col-n].empty() || coupling[col-n].back().first != int(i),
+                            "duplicate coupling");
                     coupling[col-n].emplace_back(static_cast<int>(i), entry.second);
                 }
             }
@@ -103,7 +107,7 @@ public:
         for (std::size_t i = n; i < n+b; ++i)
             require(block.rows[i].upper.empty() && block.rows[i].rhs == 0., "trace must be global");
         times.conversion = seconds(start);
-        auto r = solver.solve(pattern, values, rhs.data());
+        auto r = solver.solve(pattern, values, rhs.data(), cache);
         auto clock = Clock::now();
         load.assign(b, 0.);
         for (std::size_t j = 0; j < b; ++j)

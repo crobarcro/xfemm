@@ -6,6 +6,9 @@
 #include "NativeEquivalence.h"
 #include "NativeTangentCheck.h"
 #include "TraceArchive.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include <cholmod.h>
+#endif
 #include <sstream>
 #include "NativeMatrixFieldEquivalence.h"
 
@@ -1572,13 +1575,16 @@ bool testHybridNewton()
 bool testCondensedWarmStart()
 {
     using Status = NativeStaticSolveReport::Status;
-    enum class Mode { Full, Hybrid, Lagged, Direct };
+    enum class Mode { Full, Hybrid, Lagged, Direct, Gram };
     std::vector<Mode> modes{Mode::Full, Mode::Hybrid, Mode::Lagged};
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
     modes.push_back(Mode::Direct);
+#ifdef CHOLMOD_HAS_PARTITION
+    modes.push_back(Mode::Gram);
+#endif
 #endif
     for (const auto mode : modes) {
-        const bool direct = mode == Mode::Direct;
+        const bool direct = mode == Mode::Direct || mode == Mode::Gram;
         const bool lagged = mode == Mode::Lagged;
         auto backend = std::make_shared<FSolverAnalysisBackend>();
         auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1617,6 +1623,10 @@ bool testCondensedWarmStart()
         install(*fresh, {});
         if (lagged || mode == Mode::Hybrid) {
             try {
+                backend->setNativeNewtonLocalGram(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            try {
                 backend->setNativeNewtonCholesky(true);
                 REQUIRE(false);
             } catch (const std::invalid_argument &) {}
@@ -1624,8 +1634,25 @@ bool testCondensedWarmStart()
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
         if (direct)
             backend->setNativeNewtonCholesky(true);
+        if (mode == Mode::Gram) {
+            backend->setNativeNewtonTwoWorkers(true);
+            try {
+                backend->setNativeNewtonLocalGram(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            backend->setNativeNewtonTwoWorkers(false);
+            backend->setNativeNewtonLocalGram(true);
+            try {
+                backend->setNativeNewtonTwoWorkers(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+        }
 #else
         if (mode == Mode::Full) {
+            try {
+                backend->setNativeNewtonLocalGram(true);
+                REQUIRE(false);
+            } catch (const std::runtime_error &) {}
             try {
                 backend->setNativeNewtonCholesky(true);
                 REQUIRE(false);
@@ -1678,6 +1705,12 @@ bool testCondensedWarmStart()
             const auto &step = report.first.newtonSteps[i];
             REQUIRE(step.traceSeedUsed == (!direct && !lagged && i == 0));
             REQUIRE(step.direct.factors == (direct ? 1u : 0u));
+            if (mode == Mode::Gram) {
+                REQUIRE(backend->nativeGramPatterns() == 2);
+                REQUIRE(step.symbolicHits == 2 && step.factorBuilds == 2 && !step.factorHits);
+            } else {
+                REQUIRE(!backend->nativeGramPatterns());
+            }
             REQUIRE(step.direct.analyses == (direct && i == 0 ? 1u : 0u));
             REQUIRE(step.fieldSeedUsed == (lagged && i == 0));
             if (lagged) {

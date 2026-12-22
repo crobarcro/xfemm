@@ -1820,7 +1820,10 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     std::ofstream archive;
     int pose = 0;
     xfemm_test::LocalArchive archiveLocal;
-    if (capture == "--capture-local") {
+    if (capture == "--local-gram") {
+        check(fixed && variant == "amd", "sparse Gram requires the fixed AMD sweep");
+        backend->setNativeNewtonLocalGram(true);
+    } else if (capture == "--capture-local") {
         check(variant == "amd", "local capture requires the AMD sweep");
         archiveLocal.install(*backend, file);
     } else if (capture == "--capture-trace") {
@@ -1949,7 +1952,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
             xfemm_test::rejectMotion(session,*backend,gap.boundaryName,oval,field);
             reject = seconds(before);
         }
-        std::cout << "qualification variant=" << variant << " point=" << i << " angle_deg=" << angle
+        std::cout << "qualification variant=" << variant << " gram_patterns=" << backend->nativeGramPatterns()
+                  << " point=" << i << " angle_deg=" << angle
                   << " repeat=" << repeat << " petsc=" << petsc << " seed=" << r.seedUsed
                   << " retries=" << (attempt.coldRetry.status != Status::NotRun)
                   << " nodes=" << nodal.x.size() << " rows=" << (exact ? r.retainedDofs : nodal.x.size())
@@ -3364,6 +3368,7 @@ int main(int argc, char **argv)
         }
     }
     if ((argc == 5 || (argc == 6 && (std::string(argv[5]) == "--capture-trace" ||
+                                    std::string(argv[5]) == "--local-gram" ||
                                     std::string(argv[5]) == "--capture-local"))) &&
         (std::string(argv[2]) == "--motion-cost" || std::string(argv[2]) == "--fixed-cost" ||
          std::string(argv[2]) == "--coarse-fixed-cost")) {
