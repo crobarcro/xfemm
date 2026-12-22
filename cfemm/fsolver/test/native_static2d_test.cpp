@@ -1721,6 +1721,10 @@ bool testCondensedWarmStart()
         install(*backend, observe);
         session.solve();
         REQUIRE(!report.first.seedUsed && report.coldRetry.status == Status::NotRun);
+        // Reinstalling a plan must restore the iterative solver, even on
+        // the same partition with a previously accepted direct solution.
+        REQUIRE(report.first.newtonSteps.at(0).direct.factors == 0);
+        REQUIRE(report.first.linearIterations > 0);
         REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
         if (lagged) {
             backend->setNativeLaggedTrialLimit(1);

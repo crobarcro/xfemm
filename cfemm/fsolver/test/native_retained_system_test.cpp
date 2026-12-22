@@ -29,13 +29,15 @@ void close(double a, double b)
     check(std::abs(a - b) < 1.e-11);
 }
 
-NativeRetainedResult solve(NativeRetainedSystem &system, std::vector<double> &x, int dimension)
+NativeRetainedResult solve(NativeRetainedSystem &system, std::vector<double> &x, int dimension,
+                           trace::Direct *direct = nullptr)
 {
     auto backend = create_backend<double>(default_backend_kind());
     check(bool(backend));
     auto field = create_backend<double>(default_backend_kind());
     check(field && field->create(dimension, 0));
-    auto result = system.solve(*backend, 1.e-13, field.get());
+    auto result = system.solve(*backend, 1.e-13, field.get(), nullptr, direct);
+    check(result.direct.factors == (direct ? 1u : 0u));
     x.assign(field->solution().begin(), field->solution().end());
     check(result.recovered && result.residual < 1.e-11);
     return result;
@@ -56,7 +58,7 @@ void shared(bool swap, NativeRecovery policy)
     close(result.values.at(0), 1. / 3.);
 }
 
-void signedPair(bool anti, NativeRecovery policy)
+void signedPair(bool anti, NativeRecovery policy, trace::Direct *direct = nullptr)
 {
     NativeRetainedSystem system(5, {3, 0, 2}, policy);
     system.addBlock(5, tile(2.), {3}, {4});
@@ -74,7 +76,7 @@ void signedPair(bool anti, NativeRecovery policy)
     system.prescribe(2, 2.);
     system.constrain(3, 0, anti);
     std::vector<double> x;
-    const auto result = solve(system, x, 5);
+    const auto result = solve(system, x, 5, direct);
     close(x[4], anti ? 1.2 : 1.5);
     close(x[1], anti ? -.2 : .5);
     close(x[2], 2.);
@@ -506,6 +508,11 @@ int main()
     try {
         reuseOperators();
         analyticalNewton();
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+        trace::Direct direct;
+        signedPair(false, NativeRecovery::KeepFactors, &direct);
+        signedPair(true, NativeRecovery::KeepFactors, &direct);
+#endif
         pairedNewton();
         poorLaggedFactors();
         analyticalHybrid();
