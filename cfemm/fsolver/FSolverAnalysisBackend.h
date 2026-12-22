@@ -148,6 +148,7 @@ public:
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
         m_observeTangent = {};
+        m_observeTrace = {};
         setNativePartitionTracing(false);
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -220,6 +221,13 @@ public:
         if (!m_laggedNewton || limit < 1 || limit >= 4000)
             throw std::invalid_argument("invalid lagged PCG trial budget");
         m_laggedTrialLimit = limit;
+    }
+
+    /** Diagnostic only. Install after the exact Newton plan. */
+    void setNativeNewtonTraceObserver(NativeTraceObserver observer) {
+        if (observer && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+            throw std::invalid_argument("trace capture requires exact Newton");
+        m_observeTrace = std::move(observer);
     }
 
     /** O2 experiment. Install after the exact Newton plan. A new plan
@@ -305,6 +313,7 @@ private:
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
     NativeTangentObserver m_observeTangent;
+    NativeTraceObserver m_observeTrace;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;

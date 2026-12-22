@@ -12,6 +12,7 @@
 #include "FemmReader.h"
 #include "NativeForceTorqueEquivalence.h"
 #include "NonlinearMotionCheck.h"
+#include "TraceArchive.h"
 #include "linsolve/backend_factory.h"
 #include "LinearMotionCheck.h"
 #include "FullRingTraction.h"
@@ -1774,7 +1775,7 @@ void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
 // Run each candidate in its own process. N6 exports one coordinate
 // pair. A stator-fixed offset needs a new pair at every position.
 void motionCost(const std::string &path, const std::string &variant, const std::string &file,
-                bool fixed, bool coarse)
+                bool fixed, bool coarse, bool capture = false)
 {
     using Clock = std::chrono::steady_clock;
     using Status = NativeStaticSolveReport::Status;
@@ -1811,6 +1812,16 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     session.setNativeSolver(exact ? "newton" : "ordinary");
     if (paired)
         backend->setNativeNewtonTwoWorkers(true);
+    std::ofstream archive;
+    int pose = 0;
+    if (capture) {
+        check(fixed && variant == "exact", "trace capture requires a serial exact sweep");
+        archive.exceptions(std::ios::failbit | std::ios::badbit);
+        archive.open(file + ".trace", std::ios::binary);
+        backend->setNativeNewtonTraceObserver([&](const NativeTraceSample &sample) {
+            xfemm_test::writeTrace(archive, pose, sample);
+        });
+    }
     session.prepareMesh();
     const auto id = session.model().airGap(gap.boundaryName);
     const std::vector<double> amps{5.,-2.5,-2.5};
@@ -1840,6 +1851,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         }
     };
     for (std::size_t i = 0; i <= angles.size(); ++i) {
+        pose = static_cast<int>(i);
         const bool repeat = i == angles.size();
         const double angle = repeat ? angles.back() : angles[i];
         const auto begin = Clock::now();
@@ -3320,13 +3332,13 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc == 5 && (std::string(argv[2]) == "--motion-cost" ||
-                      std::string(argv[2]) == "--fixed-cost" ||
-                      std::string(argv[2]) == "--coarse-fixed-cost")) {
+    if ((argc == 5 || (argc == 6 && std::string(argv[5]) == "--capture-trace")) &&
+        (std::string(argv[2]) == "--motion-cost" || std::string(argv[2]) == "--fixed-cost" ||
+         std::string(argv[2]) == "--coarse-fixed-cost")) {
         try {
             std::cout << std::setprecision(17);
             motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) != "--motion-cost",
-                       std::string(argv[2]) == "--coarse-fixed-cost");
+                       std::string(argv[2]) == "--coarse-fixed-cost", argc == 6);
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "N6 benchmark failed: " << e.what() << '\n';

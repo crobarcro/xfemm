@@ -1546,6 +1546,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (newton->verifySteps)
                 step.equationError = checkNewtonSolution(L, reference);
             linear.converged = true;
+            if (newton->observeTrace && trace) {
+                femm::NativeTraceSample sample{iteration, solveCorrection, options.tolerance,
+                                               recovered, trace->rhs(), {}};
+                sample.upper.reserve(recovered.upperEntries);
+                trace->for_each_matrix_entry([&](int row, int column, double value) {
+                    sample.upper.push_back({row, column, value});
+                });
+                newton->observeTrace(sample);
+            }
             linear.iterations = step.iterations;
         } else {
             linear = L.solve(options);
