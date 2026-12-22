@@ -150,6 +150,14 @@ addpath(fullfile(pwd, 'mfemm', 'examples'))
 
 ### C++
 
+The C++ backend has an optional [AMD Cholesky interface solver](benchmarks/newton-amd.md#opt-in-from-c)
+for exact Newton. Build with `-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON` and
+call `backend->setNativeNewtonCholesky(true)` after selecting
+`s->setNativeSolver("newton")`. Installing a plan resets the option.
+The measured configuration uses tiles, one worker and one BLAS thread.
+Review the Supernodal and fsolver licenses before redistributing an
+enabled build. All existing solver selections keep their defaults.
+
 Use `AnalysisSession.h`, `FSolverAnalysisBackend.h` and `fpproc.h`.
 C++ takes a typed motion before the angle and a resolved gap identifier.
 

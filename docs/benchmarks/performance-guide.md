@@ -37,7 +37,7 @@ ring method by 19% coarse and 16% dense. Warm GAMG won both nonlinear
 sectors. The eccentric ring results below show why resolution and the
 choice of control matter.
 
-**On the dense eccentric ring**, the [latest nine-position comparison](packed-boundary.md)
+**On the dense eccentric ring**, the [packed nine-position comparison](packed-boundary.md)
 includes both PETSc air-gap preallocation and sparse fixed-boundary
 elimination. Serial exact Newton finished 14–22% sooner than the fastest
 ordinary solver. The two-worker experiment saved another 15–16% against
@@ -45,12 +45,11 @@ serial exact. On the [coarse ring](coarse-packed-boundary.md) the helper
 took 5.7% longer / 2.8% less. Keep it opt-in, particularly where an
 outer optimisation already runs simulations in parallel.
 
-[Standalone replay of the Newton interface](trace-replay.md) measured
-a further opportunity on these same sweeps. Replacing packed PCG with
-single-threaded AMD-ordered Cholesky reduced **interface time alone**
-from 71.24 to 3.43 s coarse and 93.46 to 5.80 s dense. The full-machine
-tables above and below still use the existing solver. Live field recovery
-and end-to-end gains with Cholesky remain unverified.
+**With optional AMD Cholesky**, the [live nine-position study](newton-amd.md)
+reduced the mean end-to-end time of serial exact Newton from 128.04 to
+68.78 s coarse and from 330.06 to 215.77 s dense. These are savings of
+46.3% and 34.6% on matched meshes. The [earlier replay](trace-replay.md)
+timed only the reduced equations. The default solver is unchanged.
 
 [5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
@@ -637,6 +636,25 @@ as validated material predictions.
 
 ## Eccentric ring over nine positions
 
+### Live reduced-interface comparison
+
+Each column below uses its own two-pass mean from the same
+[single-worker comparison](newton-amd.md). It includes the prescribed
+boundary and PETSc assembly improvements. The last column compares
+identical exact Newton partitions with a different interface solver.
+Both direct runs led from the first position on each mesh.
+
+| Mesh | Ordinary packed s | Global GAMG s | Template GAMG s | Exact packed s | Exact AMD s | Saving vs exact packed |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse | 218.07 | 138.08 | 150.21 | 128.04 | 68.78 | 46.3% |
+| Dense | 788.93 | 398.68 | 378.28 | 330.06 | 215.77 | 34.6% |
+
+### Earlier stator-fixed comparison
+
+Use the matched controls within each study. The older measurements
+below predate the current assembly improvements and use a different
+BLAS configuration.
+
 The [coarse runs](coarse-motion-summary.csv) backfill the [dense
 stator-fixed study](fixed-motion.md). Both use annealed carbon steel
 forgings, a bonded NdFeB magnet, 5 A balanced drive, 50 µm world-fixed
@@ -785,6 +803,7 @@ that each technique extends. A simulation can combine several rows.
 | [Native results](../native-instanced-results.md) | Expanding before obtaining any result | Read solver-order fields through the logical mapping. Detailed FPProc measurements can still expand the field and geometry. Including this cost changes the economics of short sweeps. |
 | [Packed PCG](packed-pcg.md) | Linked sparse rows and SSOR | Pack the assembled sparse rows for repeated real PCG passes. This trades conversion and extra memory for more sequential access, while preserving the iteration sequence within one ordering. |
 | [Sparse segment elimination](packed-boundary.md) | Scalar band scans for fixed endpoints | Index the earlier rows for fixed columns in one traversal of the assembled upper triangle. Replay endpoints in order, preserving repeated values, diagonal entries and RHS shifts. The temporary index is released before PCG. |
+| [AMD Cholesky](newton-amd.md) | Packed PCG on the exact Newton interface | Pack the constrained interface in sparse column form, order it by approximate minimum degree and reuse the symbolic factor within one attempt. Numerically refactor each tangent before recovering and checking the full field. |
 | [Template ordering](../template-ordering.md) | Global Cuthill–McKee (CM) or reversed CM | Traverse each template with reverse CM once. Replay the order, numbering each weld on first visit. This saves setup work but the closing seam can span much of the matrix. |
 | [PETSc CG and GAMG](../native-multigrid.md) | Packed PCG or PETSc incomplete LU (ILU) | Use a multilevel preconditioner on the assembled graph. Reusable GAMG can keep interpolation across Newton updates within an attempt. An entire hierarchy is not carried across moving geometries. |
 | [Native PETSc air-gap preallocation](petsc-assembly.md) | Uniform 16-entry sparse row allowance | Reserve additional space on air-gap rows in solver order for overlapping five-node windows on both rings. The allocation changes before assembly. The graph, arithmetic and iteration history stay the same. |

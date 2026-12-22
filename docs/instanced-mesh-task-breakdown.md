@@ -807,9 +807,12 @@ a named workload, comparator and stop condition before implementation.
   retained solve dominates. Measure convergence and coarse problem size.
   [Standalone Newton interface replay](benchmarks/trace-replay.md)
   found a large gain from supernodal Cholesky on the current 5,340 and
-  6,120 row systems. Test opt-in AMD ordering with symbolic reuse and
-  fresh numerical factors in the live solver before more complex
-  preconditioners. The small PETSc screen covered fresh ICC and GAMG
+  6,120 row systems. [Live AMD Cholesky](benchmarks/newton-amd.md)
+  saved 46.3% coarse and 34.6% dense against serial exact packed Newton.
+  It remains an opt-in C++ option. Local elimination now accounts for
+  43% and 64% of wall time. Profile private factors and Schur formation
+  separately before changing local execution. The small PETSc screen
+  covered fresh ICC and GAMG
   only. MATIS, BDDC and FETI-DP remain unevaluated.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.
