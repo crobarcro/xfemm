@@ -5,6 +5,7 @@
 #include "NativePartitionChanges.h"
 #include "fsolver.h"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -92,7 +93,9 @@ public:
     const femm::LinearSystemBackend<double> &nativeSystem() const;
     bool hasNativeSessionResult() const { return !m_geometryPending && m_hasNativeSessionResult; }
     /** Count explicit FPProc expansions separately from session materializations. */
-    std::size_t nativeOutputExpansions() const { return m_outputExpansions; }
+    std::size_t nativeOutputExpansions() const {
+        return m_outputExpansions.load(std::memory_order_relaxed);
+    }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
     /** Opt into PETSc GAMG for native solves. Explicit PETSc options win. */
     void setNativeMultigrid(bool enabled) { m_nativeMultigrid = enabled; }
@@ -362,7 +365,7 @@ private:
     std::size_t m_rightHandSideAssemblies = 0;
     std::size_t m_solves = 0;
     std::size_t m_nativeSolves = 0;
-    mutable std::size_t m_outputExpansions = 0;
+    mutable std::atomic<std::size_t> m_outputExpansions{0};
     // The session path is in-memory. These counters make accidental legacy
     // mesh-file I/O observable to callers and regression tests.
     std::size_t m_meshFileReads = 0;
