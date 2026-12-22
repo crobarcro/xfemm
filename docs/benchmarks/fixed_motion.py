@@ -268,6 +268,18 @@ def report(root, output, *, paired=False, mesh=DENSE, profile=None):
                                                result["ratio_to_best"] < 1.)
             totals.append(result)
         previous = series
+    if profile == "amd":
+        # The runner ends with a fresh process at 30 degrees and its
+        # unchanged repeat. Keep these out of all timed sweep summaries.
+        fresh = read_series(root, 2, "amd-fresh", angles=(ANGLES[-1],), moving=True, mesh=mesh)
+        for point in fresh[0]:
+            check_settings(point)
+        for name in ("amd", "exact", *CONTROLS):
+            points, fields = previous[name]
+            compare_fixed(fresh, (points[-2:], fields[-2:]))
+        if not np.array_equal(fresh[1], previous["amd"][1][-2:]):
+            raise ValueError("AMD endpoint depends on previous positions")
+        rows.extend(fresh[0])
     prefix = ("coarse-paired-motion" if paired else "coarse-motion") if mesh == COARSE else (
         "paired-motion" if paired else "fixed-motion")
     prefixes = {"amd": "coarse-newton-amd" if mesh == COARSE else "newton-amd",

@@ -31,7 +31,7 @@ case ${2:-rotor} in
             fi
         elif [[ $2 == *amd ]]; then
             forward=(amd "${forward[@]}")
-            reverse+=(amd)
+            reverse+=(amd amd-fresh)
         elif [[ $2 == *o2 ]]; then
             forward=(paired "${forward[@]}")
             reverse+=(paired)

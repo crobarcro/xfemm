@@ -23,7 +23,7 @@ def check_point(p, variant, i, *, angles=ANGLES, moving=False, mesh=DENSE):
     d = {k: float(v) for k, v in p.items() if k != "variant"}
     repeat = i == len(angles)
     paired = moving and variant == "paired"
-    direct = moving and variant == "amd"
+    direct = moving and variant in ("amd", "amd-fresh")
     exact = variant == "exact" or paired or direct
     steps = d["assemblies"] - 1
     blocks = 42 * steps if exact else 0

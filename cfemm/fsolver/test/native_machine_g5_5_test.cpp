@@ -1784,7 +1784,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         return std::chrono::duration<double>(Clock::now()-start).count();
     };
     const bool paired = fixed && variant == "paired";
-    const bool amd = fixed && variant == "amd";
+    const bool fresh = fixed && variant == "amd-fresh";
+    const bool amd = (fixed && variant == "amd") || fresh;
     const bool exact = variant == "exact" || paired || amd;
     const bool petsc = default_backend_kind() == BackendKind::Petsc;
     const bool global = fixed && variant == "global";
@@ -1837,7 +1838,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     oval.phaseDegrees = 22.5;
     const double setup = seconds(start);
 
-    const std::vector<double> angles = fixed
+    // An independent process at the endpoint checks for history dependence.
+    const std::vector<double> angles = fresh ? std::vector<double>{30.} : fixed
         ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
         : std::vector<double>{5.25,5.5,5.75};
     const auto write = [&](const std::vector<double> &v) {
