@@ -41,7 +41,9 @@ choice of control matter.
 includes both PETSc air-gap preallocation and sparse fixed-boundary
 elimination. Serial exact Newton finished 14–22% sooner than the fastest
 ordinary solver. The two-worker experiment saved another 15–16% against
-serial exact. Other workloads retain the timings of their original builds.
+serial exact. On the [coarse ring](coarse-packed-boundary.md) the helper
+took 5.7% longer / 2.8% less. Keep it opt-in, particularly where an
+outer optimisation already runs simulations in parallel.
 
 [5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
@@ -716,8 +718,31 @@ pass and applies the same ordered RHS shifts.
 All six scalar/sparse pairs saved over 99% of segment elimination time.
 Serial exact beat the fastest ordinary cumulative time from position
 two in the first run and position one in reverse. The two-worker
-prototype met the original target in both orders here. The matched
-coarse ring still needs the same rerun before generalising this finding.
+prototype met the original target in both orders here.
+
+The [matched coarse rerun](coarse-packed-boundary.md) used the same
+two boundary implementations on 101,784 nodes. These totals cover the
+same nine positions as the dense runs above.
+
+| Coarse native path | Total s before → after, run 1 | Total s before → after, reverse | Peak MiB after, maximum |
+|---|---:|---:|---:|
+| Ordinary packed | 263.31 → 275.71 | 261.76 → 235.54 | 204.4 |
+| Serial exact | 152.46 → 122.11 | 147.26 → 118.33 | 264.8 |
+| Two-worker exact | 167.16 → 129.13 | 153.47 → 114.97 | 265.4 |
+| Template GAMG control | 160.80 | 134.43 | 302.6 |
+| Global GAMG control | 151.50 | 132.30 | 300.7 |
+
+Sparse serial exact saved 19.4% / 10.6% against the best ordinary
+solver. The helper missed the 10% target against serial in both
+orders. Ordinary packed assembly improved twice, but linear time
+varied enough to cancel that gain in run 1.
+
+For a genetic algorithm, start with one worker per simulation. The
+[four-CPU pool test](coarse-packed-boundary.md#four-independent-jobs-on-four-cpus)
+completed 91–93 sweeps/hour with four serial jobs and 94–95 with four
+jobs using helpers. Restricting the pool to two jobs with helpers
+reduced throughput to 61–65 sweeps/hour. Compare whole batches on
+the intended host before choosing how to distribute CPUs.
 
 ### Two-worker experiment
 

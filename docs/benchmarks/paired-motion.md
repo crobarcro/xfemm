@@ -5,6 +5,8 @@ repeated the dense comparison against faster ordinary PETSc controls.
 O2 beat serial exact twice but beat the best ordinary total only once.
 The [subsequent boundary study](packed-boundary.md) accelerated both
 exact paths. O2 then passed the joint target in both dense runs.
+The [matched coarse repeat](coarse-packed-boundary.md) missed it twice
+and also measured throughput for concurrent simulations.
 
 **Keep serial exact Newton as the supported option.** On the dense ring, paired elimination
 saved 8.69% in one order and cost 1.67% in reverse. Both missed the

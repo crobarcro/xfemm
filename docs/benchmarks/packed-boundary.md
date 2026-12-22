@@ -68,9 +68,9 @@ sparse elimination on both sides**. Local work fell from 115.27 /
 change is independent of parallelism.
 
 Use serial exact as a candidate for this dense eccentric sweep.
-Before promoting the two-worker prototype, repeat the comparison at
-the matched coarse resolution and on a second host with controlled
-CPU placement. Earlier O2 runs were sensitive to execution order.
+The [coarse repeat and four-CPU pool study](coarse-packed-boundary.md)
+found no consistent isolated benefit from the helper on that mesh.
+Keep it opt-in. A comparison on a second host remains outstanding.
 This measurement does not establish a win for a sector, a different
 steel curve, an untiled redraw or a different number of workers.
 

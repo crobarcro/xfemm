@@ -815,7 +815,12 @@ a named workload, comparator and stop condition before implementation.
   [Bounded O2 results](benchmarks/paired-motion.md) show bitwise field
   agreement and low RSS. End-to-end savings of 8.69% and −1.67%
   missed the dense target in both orders. The coarse mesh saved
-  4.84% and 10.92%, meeting the target only once. Stop without promotion.
+  4.84% and 10.92%, meeting the target only once. After both assembly
+  improvements, [dense](benchmarks/packed-boundary.md) passed twice and
+  [coarse](benchmarks/coarse-packed-boundary.md) missed twice. The
+  four-CPU outer pool also showed the cost of reducing job concurrency.
+  Keep the helper experimental, explicitly opt-in and off by default.
+  Preserve serial operation for callers that parallelise evaluations.
 - [ ] **O3** Try hierarchical condensation for large interfaces. Measure
   additional fill and recovery cost against one level.
 - [ ] **O4** Differentiate condensed operators with respect to shape.
