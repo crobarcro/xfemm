@@ -1852,7 +1852,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
         : std::vector<double>{5.25,5.5,5.75};
     const auto write = [&](const std::vector<double> &v) {
-        check(v.size() == (coarse ? 101784u : 240906u),"unexpected ring size");
+        check(v.size() == (coarse ? 102462u : 243108u),"unexpected ring size");
         if (fixed) {
             // Compare displaced coordinates and A in logical order, including
             // welded nodes, regardless of global vs template ordering.

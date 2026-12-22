@@ -26,7 +26,7 @@ function sourcedir = locate_sources ()
     end
     revision = getenv ('XFEMM_TANGLE_REVISION');
     if isempty (revision)
-        revision = 'b5d51ad8639526a83576b42aee5ce1ef82d96e9b';
+        revision = '9e22684246e7e5b7998bf5b11b4bd6d56bfda5bc';
     end
     sourcedir = getenv ('TANGLE_SOURCE_DIR');
     configured = ~isempty (sourcedir);

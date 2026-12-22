@@ -65,7 +65,7 @@ set_tests_properties(fmesher_template_request PROPERTIES
 add_executable(tiled_seam_probe tiled_seam_probe.cpp)
 target_link_libraries(tiled_seam_probe PRIVATE fmesher Tangle::tangle)
 add_test(NAME fmesher_tiled_seam_coordinates COMMAND tiled_seam_probe
-    "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json" 0)
+    "${CMAKE_CURRENT_LIST_DIR}/../../../mfemm/testing/radial_machine/data/radial_machine_tiled.json" 0 --strict)
 set_tests_properties(fmesher_tiled_seam_coordinates PROPERTIES
     LABELS "mesher;Tangle;tiled;instanced;regression")
 

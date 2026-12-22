@@ -227,6 +227,9 @@ The [input precision study](seam-precision.md) traced the discrepancy
 to Tangle's conversion of in-memory records to text. Conversion took
 about 0.41 ms per pair of templates, once per mesh. Correcting precision
 is more important here than optimising the conversion time.
+The [subsequent Tangle upgrade](tangle-roundtrip.md) changes the mesh.
+These timings and the historical count checks below describe the
+six-digit build. Recalibrate the controls before timing the new meshes.
 
 | Mesh | Untiled nodes | Tiled nodes | Difference | Untiled triangles | Tiled triangles |
 |---|---:|---:|---:|---:|---:|
@@ -1070,6 +1073,7 @@ The model precision for the original cold workload is 10⁻⁸.
 ```bash
 cmake -G Ninja -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
   -DXFEMM_USE_PETSc=ON -DXFEMM_MESHER_BACKEND=Tangle \
+  -DXFEMM_TANGLE_REVISION=b5d51ad8639526a83576b42aee5ce1ef82d96e9b \
   -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
 cmake --build build --target instanced_solver_benchmark native_machine_g5_5_test
 python3 -B docs/benchmarks/test_native_qualification.py

@@ -481,7 +481,7 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
         const auto &report = backend.nativeSolveReport().first;
         const auto &actual = backend.staticAssemblySnapshot();
         const auto x = backend.solvedSystem().solution();
-        const auto retained = grouped ? (ring ? 3504u : 762u) : (ring ? 6120u : 1198u);
+        const auto retained = grouped ? (ring ? 3480u : 756u) : (ring ? 6048u : 1184u);
         if (report.domains != (grouped ? view->instanceCount() * 3 / 7 : view->instanceCount()) ||
             report.retainedDofs != retained || report.localElements != view->elementCount() ||
             report.globalElements || !report.iiEntries || !report.ibEntries || !report.bbEntries ||

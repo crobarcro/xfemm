@@ -315,7 +315,7 @@ struct InstancedMesh {
 
 /**
  * Metre-scale tolerance used only to reject an inconsistent seam weld. It must
- * accommodate existing templates meshed through Tangle's six-digit
+ * accommodate legacy templates meshed through Tangle's six-digit
  * in-memory writer. A passing weld does not prove rotational equivalence.
  * See docs/benchmarks/seam-precision.md.
  */

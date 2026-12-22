@@ -1,5 +1,9 @@
 # Why the tiled seams differ
 
+This investigation uses the former six-digit pin. The
+[follow-up validation and upgrade](tangle-roundtrip.md) covers the
+merged fix, independent redraws, mesh refinement and cache migration.
+
 **The in-memory Tangle reader rounds the input before triangulation.**
 Preserving double precision removed the measured seam mismatch on
 both machine meshes. The text conversion took about 0.41 ms for the two
