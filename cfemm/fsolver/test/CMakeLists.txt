@@ -646,3 +646,18 @@ set_tests_properties(instanced_linear_capture PROPERTIES
     FAIL_REGULAR_EXPRESSION "benchmark failed"
     PASS_REGULAR_EXPRESSION "linear_experiment current_A=1.25 inner_deg=5.25 nodes=40329")
 # vi:expandtab:tabstop=4 shiftwidth=4:
+
+# Optional, standalone replay only. No SuiteSparse dependency in xfemm.
+option(XFEMM_ENABLE_TRACE_REPLAY "Build the Newton interface replay benchmark" OFF)
+if(XFEMM_ENABLE_TRACE_REPLAY)
+    find_path(CHOLMOD_INCLUDE_DIR cholmod.h PATH_SUFFIXES suitesparse)
+    find_library(CHOLMOD_LIBRARY cholmod)
+    if(NOT CHOLMOD_INCLUDE_DIR OR NOT CHOLMOD_LIBRARY)
+        message(FATAL_ERROR "Trace replay requires SuiteSparse CHOLMOD")
+    endif()
+    add_executable(native_trace_replay native_trace_replay.cpp)
+    target_include_directories(native_trace_replay SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
+    target_link_libraries(native_trace_replay PRIVATE femm ${CHOLMOD_LIBRARY})
+    add_test(NAME native_trace_replay_small COMMAND native_trace_replay --self-test)
+    set_tests_properties(native_trace_replay_small PROPERTIES LABELS "solver;native;unit")
+endif()

@@ -1,5 +1,7 @@
 """Run with python3 -B docs/benchmarks/test_native_qualification.py."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
@@ -7,6 +9,7 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+from trace_replay import report_case, write_csv
 from native_newton_qualification import check_work
 from linear_sweep import sustained
 from matched import COUNTS, COLD_ORDERS, check_size, cold_cases, series_cases
@@ -16,6 +19,25 @@ from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_trace_replay(self):
+        identity = (1, 0, 1, 3, 5, 9)
+        expected = [(identity, True, True)]
+        record = dict(pose=1, step=0, correction=1, rows=3, upper=5, reference_its=9,
+                      iterations=0, analyses=1, factor_entries=5, factor_slots=6,
+                      setup_s=.01, factor_s=.02, solve_s=.01, total_s=.04,
+                      reference_residual=1e-12, residual=1e-14, max_scaled=1e-13, relative_l2=1e-10)
+        with TemporaryDirectory() as root:
+            prefix = Path(root) / "replay"
+            prefix.with_suffix(".time").write_text("0.12 12000")
+            write_csv(prefix.with_suffix(".csv"), [record])
+            self.assertEqual(report_case(prefix, "amd", expected)[1]["analyses"], 1)
+            # A tiny correction can pass an absolute test and still be wrong.
+            for edit in (dict(relative_l2=1e-4), dict(residual=float("nan")), dict(analyses=0),
+                         dict(correction=0), dict(reference_its=10)):
+                write_csv(prefix.with_suffix(".csv"), [dict(record, **edit)])
+                with self.assertRaises(ValueError):
+                    report_case(prefix, "amd", expected)
+
     def test_outer_pool(self):
         cases = [(variant, slots) for _, variant, slots, _ in pool_schedule()]
         self.assertEqual(cases[:3], [("exact", 4), ("paired", 2), ("paired", 4)])

@@ -5,6 +5,8 @@
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
 #include "NativeTangentCheck.h"
+#include "TraceArchive.h"
+#include <sstream>
 #include "NativeMatrixFieldEquivalence.h"
 
 #include "CBlockLabel.h"
@@ -1370,6 +1372,18 @@ bool testSymbolicNewton(bool paired)
         *view, {0,0,0, 1,1,1, 2,2,2, 3,3,3}));
     const auto b = std::make_shared<ElementPartition>(ElementPartition::byInstance(
         *view, {0,0,0, 1,1,1, 1,1,1, 2,2,2}));
+    std::vector<int> observed;
+    const auto capture = [&](const NativeTraceSample &sample) {
+        std::ostringstream out;
+        xfemm_test::writeTrace(out, 0, sample);
+        if (sample.iteration != static_cast<int>(observed.size()) || out.str().empty())
+            throw std::runtime_error("invalid Newton sample");
+        observed.push_back(sample.result.iterations);
+    };
+    try {
+        cached->setNativeNewtonTraceObserver(capture);
+        REQUIRE(false);
+    } catch (const std::invalid_argument &) {}
     bool reject = true;
     for (const auto &plan : {a, b, a}) {
         const std::size_t domains = plan == a ? 4 : 3;
@@ -1378,9 +1392,11 @@ bool testSymbolicNewton(bool paired)
             if (reject)
                 throw std::runtime_error("reject after first factorisation");
         }, true);
+        cached->setNativeNewtonTraceObserver(capture);
         if (paired)
             cached->setNativeNewtonTwoWorkers(true);
         for (double drive : {1., 20.}) {
+            observed.clear();
             for (auto *session : {&control, &candidate})
                 session->setCircuitCurrent(session->model().circuit("phase"), drive);
             if (reject) {
@@ -1391,6 +1407,7 @@ bool testSymbolicNewton(bool paired)
                     REQUIRE(std::string(error.what()) == "reject after first factorisation");
                 }
                 REQUIRE(!cached->hasNativeSessionResult());
+                REQUIRE(observed.empty());
                 reject = false;
             }
             const auto reference = control.solve();
@@ -1398,10 +1415,12 @@ bool testSymbolicNewton(bool paired)
             REQUIRE(xfemm_test::compareNodalSolutions(reference, actual).passed);
             const auto &expected = fresh->nativeSolveReport().first.newtonSteps;
             const auto &steps = cached->nativeSolveReport().first.newtonSteps;
+            REQUIRE(observed.size() == steps.size());
             REQUIRE(steps.size() == expected.size() && steps.size() > 1);
             for (std::size_t i = 0; i < steps.size(); ++i) {
                 const auto &s = steps[i];
                 const auto &ref = expected[i];
+                REQUIRE(observed.at(i) == s.iterations);
                 REQUIRE(ref.workers.pairs == 0);
                 REQUIRE(s.workers.pairs == (paired ? domains / 2 : 0));
                 REQUIRE(ref.symbolicBuilds == domains && !ref.symbolicHits && !ref.symbolicBytes);
@@ -1418,6 +1437,7 @@ bool testSymbolicNewton(bool paired)
         // A caller may switch from a single simulation to an outer pool.
         // Disabling the helper and replacing the plan must both restore serial work.
         for (const bool replacePlan : {false, true}) {
+            observed.clear();
             if (replacePlan) {
                 cached->setNativeNewtonTwoWorkers(true);
                 cached->setNativeNewtonPartition(a, true);
@@ -1431,6 +1451,7 @@ bool testSymbolicNewton(bool paired)
             REQUIRE(xfemm_test::compareNodalSolutions(reference, actual).passed);
             const auto &steps = cached->nativeSolveReport().first.newtonSteps;
             REQUIRE(!steps.empty());
+            REQUIRE(observed.size() == (replacePlan ? 0 : steps.size()));
             for (const auto &step : steps)
                 REQUIRE(step.workers.pairs == 0);
         }
