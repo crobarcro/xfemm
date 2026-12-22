@@ -1,10 +1,10 @@
 # Machine performance at comparable mesh sizes
 
-**Since before instancing, the six-point nonlinear full-ring workflow
-has sped up 12.4× coarse and 14.6× dense** against a corrected historical
-build. Today's untiled solver alone was 3.2× and 3.4× faster.
-See the [historical comparison](#from-pre-instancing-xfemm-to-the-current-solver)
-for the intermediate stages, memory and accuracy.
+**The six-point nonlinear full ring ran 38.9× faster coarse and 33.5×
+faster dense with opt-in AMD Cholesky** than the corrected pre-instancing
+build. The [six-point follow-up](#six-point-amd-follow-up) uses the
+same drives and comparable resolutions. Peak process memory increased
+by about 16–17%. The default solver is unchanged.
 
 **On the 60° sector**, the best six-point nonlinear times came from warm
 GAMG, with gains of 5.44× coarse and 5.66× dense over historical xfemm.
@@ -68,7 +68,7 @@ alone do not guarantee equal accuracy, particularly for torque.
 
 ## From pre-instancing xfemm to the current solver
 
-**On the dense nonlinear ring, six operating points went from 70.3
+**In the original comparison, dense nonlinear runs went from 70.3
 minutes to 4.8 minutes.** On identical untiled triangles, current xfemm took
 20.7 minutes. Warm native GAMG took 6.6
 minutes on the comparable tiled mesh. Warm exact tiles brought that to
@@ -115,6 +115,36 @@ storage for cached factors and Schur blocks raised the dense peak from
 than warm GAMG, though the dense peak still exceeded the historical
 untiled peak by 81 MiB. The memory reduction reported for a single
 cold native solve does not extend to every repeated workflow.
+
+### Six-point AMD follow-up
+
+With the optional direct interface, the dense workflow went from
+70 min 17 s to 2 min 6 s. These are **complete concentric runs**
+including meshing, preparation, six solutions and post-processing.
+The nine-position eccentric measurements use different steel, motion
+and seed rules and do not enter these ratios.
+
+| Ring | Corrected historical s | Earlier packed exact s | AMD forward / reverse s | AMD mean s | Gain vs historical | Gain vs earlier exact | Peak MiB historical → AMD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Coarse | 1,338.77 | 107.60 | 34.45 / 34.39 | 34.42 | 38.89× | 3.13× | 252 → 293 |
+| Dense | 4,217.50 | 287.90 | 129.14 / 122.44 | 125.79 | 33.53× | 2.29× | 529 → 618 |
+
+We ran the two AMD resolutions in both orders with one worker and
+single-threaded OpenBLAS. The other columns use the [archived controls](history/history-summary.csv)
+above. Ratios divide means. These runs were separated in time on a
+shared host. The improvement over earlier exact includes intervening
+changes such as prescribed-boundary handling. It cannot be attributed
+solely to the interface solver.
+
+The untiled and tiled meshes have 101,773 and 101,784 nodes coarse,
+240,870 and 240,906 dense. Against expanded and earlier packed controls
+on the same triangles, the largest absolute potential difference was
+1.26e−10 and torque differed by at most 2.63e−10 N·m. The independent
+untiled drawings differed by up to 0.1984 N·m coarse and 0.02892 N·m
+dense. Similar node counts leave a measurable discretisation error.
+
+[All 24 points](history/amd.csv) · [Run summaries](history/amd-summary.csv) ·
+[Reproduction](history/README.md#six-point-amd-follow-up)
 
 ### Sector over six points
 

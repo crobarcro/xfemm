@@ -97,6 +97,7 @@ struct Options {
     std::string stiffnessCache;
     bool setAngle = false;
     std::string matched;
+    bool newtonAMD = false;
     double tileSize = 0.;
     bool qualifyNewton = false;
     bool tooth() const {
@@ -1579,9 +1580,11 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 backend.setNativeAssemblyPartition(partition, {}, true,
                     plan == "implicit" ? femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors,
                     options.qualification != "fresh");
-            else if (plan == "tiles" || plan == "triples")
+            else if (plan == "tiles" || plan == "triples") {
                 backend.setNativeNewtonPartition(partition, false, {}, true);
-            else {
+                if (options.newtonAMD)
+                    backend.setNativeNewtonCholesky(true);
+            } else {
                 backend.setNativeLaggedPartition(partition);
                 backend.setNativeLaggedTrialLimit(limit);
             }
@@ -1632,6 +1635,13 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         const auto &stats = solver.planarStatistics;
         const auto &attempt = backend.nativeSolveReport();
         const auto &r = attempt.first;
+        if (options.newtonAMD) {
+            if (r.newtonSteps.empty() || r.linearIterations)
+                throw std::runtime_error("expected direct Newton");
+            for (const auto &step : r.newtonSteps)
+                if (step.direct.factors != 1)
+                    throw std::runtime_error("missing direct factor");
+        }
         if (native && (r.status != femm::NativeStaticSolveReport::Status::Converged ||
             attempt.coldRetry.status != femm::NativeStaticSolveReport::Status::NotRun ||
             r.seedUsed != (warm && i > 0) || session.materializationCount() ||
@@ -1964,7 +1974,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--newton-amd] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1993,6 +2003,8 @@ int main(int argc, char **argv)
             if (!(size >> options.tileSize) || !size.eof() || !(options.tileSize > 0.))
                 return 2;
         }
+        else if (argument == "--newton-amd")
+            options.newtonAMD = true;
         else if (argument == "--matched") {
             if (!options.matched.empty() || i+4 >= argc || !options.reuseSweep.empty())
                 return 2;
@@ -2121,6 +2133,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.newtonAMD && (options.matched != "nonlinear" || options.method != "native" ||
+                              options.reusePartition != "tiles" || options.multigrid))
+        return 2;
     if (options.tileSize && options.method == "conventional")
         return 2;
     if (!options.matched.empty()) {

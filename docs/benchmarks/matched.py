@@ -176,6 +176,8 @@ def series_command(data, density, div, steel, case):
             flags += ["--stiffness-cache", "on", "--batch-volume"]
     if petsc:
         flags += ["--multigrid"]
+    if label == "tiles-amd":
+        flags.append("--newton-amd")
     cmd = [i1.BENCH, "--method", method, "--instance-divisor", str(div), *flags,
            "--matched", steel, plan, mode, str(data / (label + ".bin"))]
     return cmd, hashlib.sha256(path.read_bytes()).hexdigest()
