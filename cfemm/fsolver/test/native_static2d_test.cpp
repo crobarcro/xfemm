@@ -1407,7 +1407,10 @@ bool testSymbolicNewton(bool paired)
                     REQUIRE(std::string(error.what()) == "reject after first factorisation");
                 }
                 REQUIRE(!cached->hasNativeSessionResult());
-                REQUIRE(observed.empty());
+                // The next constitutive evaluation rejects the attempt
+                // after its first recovered step. A retry starts at step 0.
+                REQUIRE(observed.size() == 1);
+                observed.clear();
                 reject = false;
             }
             const auto reference = control.solve();
