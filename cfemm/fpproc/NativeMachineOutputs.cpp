@@ -7,12 +7,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace femm {
 
 NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend &backend,
-                                                    const std::string &name, bool peak)
+                                                    const std::string &name, bool peak,
+                                                    bool windingForce)
 {
     if (!backend.hasNativeSessionResult() || !backend.m_nativeView)
         throw std::logic_error("machine outputs require a current native session solution");
@@ -33,13 +35,24 @@ NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend
         auto gaps = backend.nativeOutputAirGaps();
         const auto it = std::find_if(gaps.begin(), gaps.end(),
                                      [&](const auto &g) { return g.BdryName == name; });
-        if (it == gaps.end() || std::abs(it->totalArcLength - 360.) > 1.e-8 ||
-            it->BdryFormat || it->totalArcElements <= 0)
-            throw std::invalid_argument("machine forces require a named full periodic air gap");
+        if (it == gaps.end() || !(it->totalArcLength > 0.) || it->totalArcElements <= 0 ||
+            (it->BdryFormat != 0 && it->BdryFormat != 1))
+            throw std::invalid_argument("machine loads require a named circular air gap");
+        // FPProc rounds the fundamental harmonic. Require a closed repeat
+        // before using that convention, including the sign at the final cut.
+        const double copies = std::round(360. / it->totalArcLength);
+        if (copies < 1. || copies * it->totalArcElements > std::numeric_limits<int>::max() ||
+            std::abs(copies * it->totalArcLength - 360.) > 1.e-8)
+            throw std::invalid_argument("air gap must repeat around a full circle");
+        result.gapCopies = static_cast<int>(copies);
+        result.antiperiodic = it->BdryFormat == 1;
+        if (result.antiperiodic && result.gapCopies % 2)
+            throw std::invalid_argument("antiperiodic air gap requires an even number of sectors");
         // Only the positioned quadrature points need the logical-to-row map.
         post.agelist.resize(1);
         auto &gap = post.agelist.front();
         gap.BdryName = name;
+        gap.BdryFormat = it->BdryFormat;
         gap.totalArcElements = it->totalArcElements;
         gap.totalArcLength = it->totalArcLength;
         gap.InnerShift = it->InnerShift;
@@ -52,7 +65,7 @@ NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend
                 *n = static_cast<int>(order.at(*n));
         }
         const auto count = gap.totalArcElements;
-        const auto nn = count/2 + 1;
+        const auto nn = result.antiperiodic ? (count+1)/2 : count/2 + 1;
         std::vector<CComplex> br(count), bt(count), brc(nn), brs(nn), btc(nn), bts(nn);
         std::vector<int> nh(nn);
         gap.br = br.data(); gap.bt = bt.data();
@@ -78,10 +91,12 @@ NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend
     }
 
     // At DC the current density is constant on a region. Sum only two
-    // moments per label, then finish all winding integrals in label order.
+    // scalar moments per label, plus integrated B when forces are requested.
     struct Moments { double area = 0., potential = 0.; };
     std::vector<Moments> sums(solver.labellist.size());
     result.materialElements.resize(solver.blockproplist.size());
+    struct FieldIntegral { double bx = 0., by = 0.; };
+    std::vector<FieldIntegral> field(windingForce ? sums.size() : 0);
     int fallback = -1;
     for (int i = 0; i < solver.NumBlockLabels; ++i)
         if (solver.labellist[i].IsDefault) fallback = i;
@@ -109,9 +124,14 @@ NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend
             sums[label].area += det/2.;
             sums[label].potential += (det/2.)*((v[0]+v[1]+v[2])/3.);
         }
-        if (steel) {
+        if (steel || (windingForce && bl.InCircuit >= 0)) {
             const double bx = ((v[2]-v[0])*dx1 - (v[1]-v[0])*dx2)/det;
             const double by = ((v[2]-v[0])*dy1 - (v[1]-v[0])*dy2)/det;
+            if (windingForce && bl.InCircuit >= 0) {
+                field[label].bx += (det/2.)*bx;
+                field[label].by += (det/2.)*by;
+            }
+            if (!steel) continue;
             const double magnitude = std::hypot(bx, by);
             if (!std::isfinite(magnitude)) throw std::runtime_error("invalid native steel field");
             result.peakSteel = std::max(result.peakSteel, magnitude);
@@ -138,6 +158,12 @@ NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend
         const auto j = 1.e6 * (mat.J + (drive.Case == 0 ? -sigma*drive.dV : drive.J));
         if (j.im != 0. || drive.dV.im != 0.)
             throw std::invalid_argument("machine outputs require real DC winding data");
+        // FPProc planar block integrals 11 and 12. J is signed and
+        // constant over the winding region, B is constant per triangle.
+        if (windingForce) {
+            result.windingFx -= post.Depth * j.re * field[i].by;
+            result.windingFy += post.Depth * j.re * field[i].bx;
+        }
         if (drive.Case != 0 && bl.o.re != 0.) c.voltage += length * j.re / (bl.o.re * 1.e6);
         if (c.current == 0.) {
             // Open winding: integrate A per unit area with signed turns.
@@ -150,6 +176,8 @@ NativeMachineOutputs NativeMachineOutputs::evaluate(const FSolverAnalysisBackend
     }
     if (!std::isfinite(result.torque) || !std::isfinite(result.fx) || !std::isfinite(result.fy))
         throw std::runtime_error("non-finite native air gap integral");
+    if (!std::isfinite(result.windingFx) || !std::isfinite(result.windingFy))
+        throw std::runtime_error("non-finite native winding force");
     for (const auto &c : result.circuits)
         if (!std::isfinite(c.current) || !std::isfinite(c.linkage) || !std::isfinite(c.voltage))
             throw std::runtime_error("non-finite native circuit result");

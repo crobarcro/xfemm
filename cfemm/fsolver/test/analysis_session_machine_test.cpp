@@ -244,6 +244,7 @@ void slidingCollar(bool native)
         const std::string gap = "sliding-gap";
         const auto outputs = NativeMachineOutputs::evaluate(*backend, gap);
         assert(backend->nativeOutputExpansions() == count && outputs.circuits.size() == 1);
+        assert(outputs.gapCopies == 1 && !outputs.antiperiodic);
         FPProc reference;
         assert(reference.OpenNativeDocument(session.model().problem(), *backend));
         double torque;
