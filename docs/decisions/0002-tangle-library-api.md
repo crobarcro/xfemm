@@ -24,7 +24,7 @@ upstream at any revision, so xfemm cannot simply move the pin.
 ## Decision
 
 The required capability is added to the Tangle fork at
-`https://github.com/crobarcro/tangle` on branch `xfemm-library-api` (current
+`https://github.com/crobarcro/tangle` on branch `xfemm-library-api` (original API
 commit `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`):
 
 - `MeshOptions` and an overload
@@ -43,9 +43,12 @@ commit `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`):
   shares the exact file parser (arc discretization, LFS, PBC and AGE handling)
   and emits the same `boundary_matches`. The file overloads are unchanged.
 
-xfemm temporarily pins `XFEMM_TANGLE_REPOSITORY` and the MEX
-`gettanglesourcedir` helper to that fork commit. Both are documented as
-temporary; when the changes are merged upstream, the repository returns to
+The CMake, CI and MEX pins now use fork merge
+`9e22684246e7e5b7998bf5b11b4bd6d56bfda5bc`. The internal stream preserves
+double precision across the conversion to text. See the
+[independent validation](../benchmarks/tangle-roundtrip.md) and
+[version 2 template cache](../meshed-template-cache.md).
+When the changes are merged upstream, the repository returns to
 `dcm3c/tangle` and the revision to the merged commit. No Tangle source is copied
 or patched at configure time, and `TANGLE_PROVIDER=fetch` still exercises the
 exact pinned revision.

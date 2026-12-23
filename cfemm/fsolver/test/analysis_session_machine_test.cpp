@@ -517,7 +517,7 @@ void checkMachinePartitions(const AnalysisSession &session)
             owners.push_back(!triples || i < 6 ? i : 6 + (i - 6) / 3);
         const auto plan = ElementPartition::byInstance(view, owners);
         const NativeDofPartition dofs(view, plan, points, lines);
-        assert(dofs.retainedCount() == (triples ? 3504 : 6120));
+        assert(dofs.retainedCount() == (triples ? 3480 : 6048));
         std::size_t age = 0, fixed = 0;
         for (MeshIndex i = 0; i < view.nodeCount(); ++i) {
             age += (dofs.reasons(i) & NativeDofPartition::AirGap) != 0;

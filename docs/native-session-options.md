@@ -265,7 +265,7 @@ build recompiles it.
 Use the [fixture generator](../mfemm/testing/radial_machine/generate_tiled_machine_fixture.m)
 in an initialized RNFoundry environment. Write to a new path. For
 the N5 check use RNFoundry `f4d428055cc1b9f4e121a0c2761c819c8dd5fe7f`
-and pinned Tangle `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`.
+and the historical Tangle pin `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`.
 
 ```matlab
 addpath(fullfile(pwd, 'mfemm', 'testing', 'radial_machine'))

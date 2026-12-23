@@ -164,7 +164,8 @@ def series_cases(steel, div):
             yield "tiles-gamg", "tiles-seed", "native", "tiles", "warm", True
 
 
-def series_command(data, density, div, steel, case, *, size_divisor=None, sector_reference=False):
+def series_command(data, density, div, steel, case, *, size_divisor=None, sector_reference=False,
+                   benchmark=None):
     label, _, method, plan, mode, petsc = case
     if method == "conventional":
         path, = data.glob("*.fem")
@@ -186,16 +187,15 @@ def series_command(data, density, div, steel, case, *, size_divisor=None, sector
         flags.append("--sector-reference")
     if label.endswith("-outputs"):
         flags.append("--native-outputs")
-    cmd = [i1.BENCH, "--method", method, "--instance-divisor", str(div), *flags,
+    cmd = [benchmark or i1.BENCH, "--method", method, "--instance-divisor", str(div), *flags,
            "--matched", steel, plan, mode, str(data / (label + ".bin"))]
     return cmd, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_series(root, density, div, steel, case, *, tiled_input=None, size_divisor=None, sector_reference=False):
+def run_series(root, density, div, steel, case, *, tiled_input=None, **options):
     label, _, method, plan, mode, petsc = case
     data = directory(root, density, div, steel, tiled_input=tiled_input)
-    cmd, digest = series_command(data, density, div, steel, case, size_divisor=size_divisor,
-                                 sector_reference=sector_reference)
+    cmd, digest = series_command(data, density, div, steel, case, **options)
     stem = data / label
     marker = stem.with_suffix(".ok")
     identity = json.dumps([digest, cmd])
