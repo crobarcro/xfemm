@@ -260,8 +260,36 @@ of the full scan while preserving all 2.32 billion scalar products.
 Grouping consecutive products and reusing row destinations together
 with reach reduced extraction and Gram time but did not consistently
 reduce total time. The row plan alone held 4.93 MiB per dense concentric
-simulation. Test a fused traversal next. Keep these experiments opt-in
-and inner parallelism optional for optimisation pools.
+simulation. The next study expanded this comparison to six method orders.
+
+### Fused sparse traversal
+
+**Keep the existing Gram default.** In the [six-order comparison](gram-fused.md),
+the fused traversal visited only the rows needed by each coupling column
+and applied its products immediately. It won 8 of 24 paired sweep comparisons
+against the full scan. The two-pass version, which separates propagation
+and products, had lower average total times than fusion on all four workloads.
+
+Mean end-to-end seconds for fresh runs on the same triangles follow.
+The final column measures the change from scan to fused traversal.
+A negative number means less time.
+
+| Nonlinear ring | Original scan | Two-pass traversal | Fused traversal | Fused vs scan |
+|---|---:|---:|---:|---:|
+| Coarse, six points | 27.36 | 26.72 | 26.89 | −1.75% |
+| Dense, six points | 64.06 | 65.95 | 68.52 | +6.98% |
+| Coarse, nine positions | 46.34 | 47.09 | 49.65 | +7.14% |
+| Dense, nine positions | 104.57 | 98.82 | 106.75 | +2.09% |
+
+The dense eccentric sweep was the strongest case for two passes. It beat
+the scan in all six orders, averaging 5.50% less time. Other workloads
+were mixed. To separate kernel costs from variation elsewhere in the
+solve, we also replayed 4,368 identical local systems from the concentric
+sweeps. Fused Gram time fell by 8.1% coarse and 11.9% dense against the
+scan, yet exceeded the two-pass time by 6.9% and 8.0%. A useful next
+test is to remove diagnostic clocks from the two-pass implementation
+and measure it again before considering a default change. Keep inner
+parallelism optional for optimisation pools.
 
 ### Checks against identical triangles
 

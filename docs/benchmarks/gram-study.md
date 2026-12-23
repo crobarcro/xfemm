@@ -1,6 +1,10 @@
 # Sparse Gram products and repeated Newton extraction
 
-**Try sparse traversal on its own next.** It shortened seven of eight
+The [six-order fused traversal comparison](gram-fused.md)
+found no consistent benefit from fusion. This page records the initial
+two-order study.
+
+Sparse traversal alone shortened seven of eight
 paired full-ring sweeps. Mean dense totals fell by 4.2% for the six
 concentric points and 4.1% for the nine eccentric positions. The coarse
 moving comparison changed sign when we reversed the order. The row
@@ -185,14 +189,13 @@ and local boundary indexing.
   from 119.35 to 153.68 s. Neither a small change in RSS nor a small
   timing difference here identifies its cause.
 
-## Recommendation
+## Recommendation after the pilot
 
-Keep the current defaults. The strongest candidate is an **opt-in fused
-reach loop**. Retain sorted ancestry traversal but accumulate each pivot
-immediately, eliminating the second pass and per-column diagnostic
-clocks. Compare it against the original fused scan with more alternating
-pairs on a quiet host, including cases with denser coupling. A broad
-reach can make sorting more expensive than scanning. On the dense moving
+Keep the current defaults. We selected an **opt-in fused reach loop**
+for the [follow-up](gram-fused.md). It retained sorted traversal and
+accumulated each pivot immediately, eliminating the second pass and
+per-column diagnostic clocks. A broad reach can make sorting more
+expensive than scanning. On the dense moving
 pair reach alone reduced Gram time from 16.52 to 13.56 s, saving 2.96 s
 out of the observed 4.55 s total reduction. Credit only measured phases.
 
