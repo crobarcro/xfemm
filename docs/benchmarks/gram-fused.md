@@ -125,9 +125,9 @@ S beat F on 47 of 53 coarse and 42 of 51 dense updates. S beat C on 50
 and 51 respectively. F saved time against C on stator tiles in aggregate,
 while rotor Gram time increased at both sizes.
 
-**Recommendation.** Retain F as a benchmark option. If pursuing the
-remaining opportunity, measure S with just the outer Gram timer and
-its per-column diagnostics compiled out. Most of the observed gain
+**Recommendation.** Retain F as a benchmark option. The [two-pass follow-up](gram-two-pass.md)
+measured S with only the outer Gram timer and all internal diagnostics
+compiled out. Most of the observed gain
 came from stator blocks. First test S across all tiles before introducing
 any partition-specific policy. A second pass over a short pivot list
 may let propagation and product updates access memory more efficiently,

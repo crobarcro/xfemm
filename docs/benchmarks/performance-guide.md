@@ -286,10 +286,32 @@ the scan in all six orders, averaging 5.50% less time. Other workloads
 were mixed. To separate kernel costs from variation elsewhere in the
 solve, we also replayed 4,368 identical local systems from the concentric
 sweeps. Fused Gram time fell by 8.1% coarse and 11.9% dense against the
-scan, yet exceeded the two-pass time by 6.9% and 8.0%. A useful next
-test is to remove diagnostic clocks from the two-pass implementation
-and measure it again before considering a default change. Keep inner
-parallelism optional for optimisation pools.
+scan, yet exceeded the two-pass time by 6.9% and 8.0%. The next study isolates the effect of
+those diagnostic clocks.
+
+### Two-pass traversal without internal profiling
+
+The [two-pass comparison](gram-two-pass.md) reran each method in all
+six orders. The new option removes the inner timers and work counters.
+The two sparse methods otherwise use the same implementation. Times
+below are mean end-to-end seconds for fresh processes on the same
+triangles. Negative changes mean less time.
+
+| Nonlinear ring | Scan | Profiled two-pass | Unprofiled two-pass | Unprofiled vs scan | Unprofiled vs profiled |
+|---|---:|---:|---:|---:|---:|
+| Coarse, six points | 27.76 | 26.85 | 28.41 | +2.33% | +5.82% |
+| Dense, six points | 57.82 | 53.99 | 53.64 | −7.23% | −0.65% |
+| Coarse, nine positions | 49.33 | 49.93 | 47.58 | −3.55% | −4.70% |
+| Dense, nine positions | 99.80 | 97.79 | 95.21 | −4.61% | −2.64% |
+
+The unprofiled method beat the scan in 11 of 12 dense sweeps. Removing
+profiling alone won just 11 of 24 comparisons across both resolutions.
+Replaying identical local matrices reduced Gram time against the scan
+by 16.8% coarse and 15.4% dense. Compared with the profiled version,
+the same replay took 4.1% less time coarse and 1.8% more dense.
+The evidence favours sparse traversal for these dense rings. Keep the
+existing default until other geometries have been tested. Both variants
+are opt-in benchmark options and inner parallelism remains optional.
 
 ### Checks against identical triangles
 
