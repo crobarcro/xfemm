@@ -28,6 +28,7 @@
 #include "femmconstants.h"
 #include "femmcomplex.h"
 #include "fsolver.h"
+#include "FSolverAnalysisBackend.h"
 #include "NativeDofPartition.h"
 #include "NativePartitionChanges.h"
 #include "NativeLocalBlock.h"
@@ -367,6 +368,16 @@ double checkNewtonSolution(const femm::LinearSystemBackend<double> &field,
 
 } // namespace
 
+std::vector<femmsolver::CAirGapElement>
+femm::FSolverAnalysisBackend::nativeOutputAirGaps() const
+{
+    auto gaps = buildAirGapElements(*m_nativeView);
+    if (gaps.size() != m_nativeView->airGaps().size())
+        throw std::logic_error("invalid native output air gap");
+    applyAirGapPositions(gaps, m_nativeAirGapPositions);
+    return gaps;
+}
+
 int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const std::vector<std::size_t> &instanceLabelBase,
                             femm::LinearSystemBackend<double> &L,
@@ -386,7 +397,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     if (snapshot && (!partition || newton))
         throw std::invalid_argument("partition trace requires a linear partition");
     if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
-                   (newton->twoWorkers && (newton->hybrid || newton->lagged)) ||
+                   ((newton->twoWorkers || newton->cholesky) && (newton->hybrid || newton->lagged)) ||
                    (newton->lagged && (newton->symbolic || newton->hybrid)) ||
                    blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
                    newton->warmAssemblyLimit < 1 ||
@@ -1504,10 +1515,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     step.pcgResidual = recovered.residual;
                     step.snapshotSeconds = recovered.implicit.snapshotSeconds;
                 } else {
-                    step.traceSeedUsed = guess != nullptr;
+                    // A warm field still seeds Newton. Direct solves need no trace guess.
+                    step.traceSeedUsed = guess != nullptr && !newton->cholesky;
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
                         L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                        newton->hybrid ? &hybridBlocks : nullptr, guess, newton->twoWorkers);
+                        newton->hybrid ? &hybridBlocks : nullptr, step.traceSeedUsed ? guess : nullptr,
+                        newton->twoWorkers, newton->cholesky, newton->observeSchur);
                 }
             } catch (const std::runtime_error &) {
                 if (!seeded)
@@ -1516,6 +1529,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 return 0;
             }
             step.iterations = recovered.iterations;
+            step.direct = recovered.direct;
             step.factorBuilds = recovered.reuse.factorBuilds;
             step.symbolicBuilds = recovered.reuse.symbolicBuilds;
             step.symbolicHits = recovered.reuse.symbolicHits;
@@ -1546,6 +1560,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (newton->verifySteps)
                 step.equationError = checkNewtonSolution(L, reference);
             linear.converged = true;
+            if (newton->observeTrace && trace) {
+                femm::NativeTraceSample sample{iteration, solveCorrection, options.tolerance,
+                                               recovered, trace->rhs(), L.solution(), {}};
+                sample.upper.reserve(recovered.upperEntries);
+                trace->for_each_matrix_entry([&](int row, int column, double value) {
+                    sample.upper.push_back({row, column, value});
+                });
+                newton->observeTrace(sample);
+            }
             linear.iterations = step.iterations;
         } else {
             linear = L.solve(options);

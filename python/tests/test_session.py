@@ -215,8 +215,14 @@ def test_template_cache_across_native_sessions(tmp_path):
 
     expected = solve(None)
     np.testing.assert_allclose(solve(cache), expected)
-    assert cache.read_bytes().startswith(b"XFEMM-TEMPLATE 1\n")
+    saved = cache.read_bytes()
+    assert saved.startswith(b"XFEMM-TEMPLATE 2\n")
     np.testing.assert_allclose(solve(cache), expected)
+    previous = saved.replace(b"XFEMM-TEMPLATE 2", b"XFEMM-TEMPLATE 1", 1)
+    cache.write_bytes(previous)
+    with pytest.raises(XfemmError, match="unsupported template cache version"):
+        solve(cache)
+    assert cache.read_bytes() == previous
     cache.write_bytes(b"truncated")
     with pytest.raises(XfemmError, match="template cache"):
         solve(cache)

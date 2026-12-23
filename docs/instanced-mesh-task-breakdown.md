@@ -805,6 +805,24 @@ a named workload, comparator and stop condition before implementation.
 
 - [ ] **O1** Compare PETSc MATIS with BDDC or a FETI-DP approach if the
   retained solve dominates. Measure convergence and coarse problem size.
+  [Standalone Newton interface replay](benchmarks/trace-replay.md)
+  found a large gain from supernodal Cholesky on the current 5,340 and
+  6,120 row systems. [Live AMD Cholesky](benchmarks/newton-amd.md)
+  saved 46.3% coarse and 34.6% dense against serial exact packed Newton.
+  It remains an opt-in C++ option. Local elimination accounted for
+  43% and 64% of wall time in that study. The [local replay and
+  live experiment](benchmarks/local-replay.md) then isolated private
+  factors and Schur formation on 9,996 tile systems. Serial METIS LDL
+  and sparse Gram updates saved another 24.0% coarse and 54.9% dense
+  on the eccentric workloads against newly timed AMD controls. Keep
+  this opt-in. The [scalar output study](benchmarks/native-outputs.md)
+  subsequently verified full-ring loads and series windings without
+  FPProc mesh expansion on both resolutions. Post-processing took
+  under 1.5% of total time with the new query. The [sector study](benchmarks/sector-outputs.md)
+  extends it to periodic and antiperiodic cuts and checks modelled
+  winding forces separately from repeated-machine loads. Verify forward fill on
+  other tile geometries before adding workers. The small PETSc
+  screen covered fresh ICC and GAMG only. MATIS, BDDC and FETI-DP remain unevaluated.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
   deterministic assembly and peak memory against serial execution.
   The [nine-position stator-fixed study](benchmarks/fixed-motion.md)

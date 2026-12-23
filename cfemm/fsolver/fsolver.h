@@ -73,12 +73,29 @@ struct NativeTangentSample {
 };
 using NativeTangentObserver = std::function<void(const NativeTangentSample &)>;
 
+// Optional, read-only view of one solved, constrained Newton interface.
+// The arrays and row map are valid only during the synchronous callback.
+struct NativeTraceSample {
+    int iteration;
+    bool correction;
+    double precision;
+    const NativeRetainedResult &result;
+    const ScalarView<double> &rhs;
+    const ScalarView<double> &field; // recovered solution or correction in full solver order
+    struct Entry { int row, column; double value; };
+    std::vector<Entry> upper;
+};
+using NativeTraceObserver = std::function<void(const NativeTraceSample &)>;
+
 // Diagnostic only. Exact condensation uses a fresh retained solver per
 // tangent. M6 uses native PCG on the full tangent with a fixed block inverse.
 struct NativeNewtonCondensation {
     std::function<std::unique_ptr<LinearSystemBackend<double>>()> createTrace;
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
+    NativeTraceObserver observeTrace;
+    NativeSchurObserver observeSchur;
+    trace::Direct *cholesky = nullptr;
     NativeSymbolicCache *symbolic = nullptr;
     bool hybrid = false, lagged = false, twoWorkers = false;
     int trialLimit = NativeLaggedNewton::TrialLimit;
@@ -87,6 +104,7 @@ struct NativeNewtonCondensation {
 };
 
 struct NativeNewtonStep {
+    NativeTraceStatistics direct;
     bool correction = false, traceSeedUsed = false;
     // M6 counts preconditioner work separately from exact elimination.
     bool fieldSeedUsed = false;

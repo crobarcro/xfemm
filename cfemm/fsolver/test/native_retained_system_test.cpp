@@ -1,4 +1,7 @@
 #include "NativeRetainedSystem.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeTraceCholesky.h"
+#endif
 #include "mesh/ElementPartition.h"
 #include "linsolve/backend_factory.h"
 
@@ -26,13 +29,15 @@ void close(double a, double b)
     check(std::abs(a - b) < 1.e-11);
 }
 
-NativeRetainedResult solve(NativeRetainedSystem &system, std::vector<double> &x, int dimension)
+NativeRetainedResult solve(NativeRetainedSystem &system, std::vector<double> &x, int dimension,
+                           trace::Direct *direct = nullptr)
 {
     auto backend = create_backend<double>(default_backend_kind());
     check(bool(backend));
     auto field = create_backend<double>(default_backend_kind());
     check(field && field->create(dimension, 0));
-    auto result = system.solve(*backend, 1.e-13, field.get());
+    auto result = system.solve(*backend, 1.e-13, field.get(), nullptr, direct);
+    check(result.direct.factors == (direct ? 1u : 0u));
     x.assign(field->solution().begin(), field->solution().end());
     check(result.recovered && result.residual < 1.e-11);
     return result;
@@ -53,7 +58,7 @@ void shared(bool swap, NativeRecovery policy)
     close(result.values.at(0), 1. / 3.);
 }
 
-void signedPair(bool anti, NativeRecovery policy)
+void signedPair(bool anti, NativeRecovery policy, trace::Direct *direct = nullptr)
 {
     NativeRetainedSystem system(5, {3, 0, 2}, policy);
     system.addBlock(5, tile(2.), {3}, {4});
@@ -71,7 +76,7 @@ void signedPair(bool anti, NativeRecovery policy)
     system.prescribe(2, 2.);
     system.constrain(3, 0, anti);
     std::vector<double> x;
-    const auto result = solve(system, x, 5);
+    const auto result = solve(system, x, 5, direct);
     close(x[4], anti ? 1.2 : 1.5);
     close(x[1], anti ? -.2 : .5);
     close(x[2], 2.);
@@ -157,6 +162,9 @@ void poorLaggedFactors()
 // After imposing d the exact root is (1,1,-1,1.25).
 void analyticalNewton()
 {
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    femm::trace::Direct amd;
+#endif
     NativeSymbolicCache cache;
     const auto global = mesh::ElementPartition::Global;
     std::unique_ptr<NativeLaggedNewton> lagged;
@@ -206,6 +214,18 @@ void analyticalNewton()
             check(result.recovered && result.reuse.factorBuilds == 2 &&
                   !result.reuse.factorHits && result.residual < 1.e-11);
             std::vector<double> recovered(x.begin(), x.end());
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+            auto direct = create_backend<double>(default_backend_kind());
+            const auto chol = NativeRetainedSystem::solveNewtonStep(
+                *field, *direct, {7, global, 9, global}, 1.e-13, nullptr, nullptr, nullptr, false, &amd);
+            check(chol.recovered && chol.direct.factors == 1 && !chol.iterations &&
+                  chol.direct.analyses == (step == 0 && !correction ? 1u : 0u) &&
+                  chol.direct.slots && chol.residual < 1.e-11 && chol.interiorResidual < 1.e-11);
+            for (int j = 0; j < 4; ++j) {
+                close(x[j], expected[j] - (correction ? u[j] : 0.));
+                close(x[j], recovered[j]);
+            }
+#endif
             auto paired = create_backend<double>(default_backend_kind());
             const auto parallel = NativeRetainedSystem::solveNewtonStep(
                 *field, *paired, {7, global, 9, global}, 1.e-13, &cache, nullptr, nullptr, true);
@@ -236,6 +256,20 @@ void analyticalNewton()
     close(u[1], 1.);
     close(u[2], -1.);
     close(u[3], 1.25);
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    // An indefinite trace must fail even if an iterative solve might return
+    // a zero vector for this load. Never substitute PCG or a diagonal shift.
+    NativeRetainedSystem indefinite(2, {0, 1});
+    indefinite.add(0, 0, 1.);
+    indefinite.add(1, 1, -1.);
+    auto invalid = create_backend<double>(default_backend_kind());
+    try {
+        indefinite.solve(*invalid, 1.e-13, nullptr, nullptr, &amd);
+        check(false);
+    } catch (const std::runtime_error &e) {
+        check(std::string(e.what()).find("CHOLMOD factorization failed") != std::string::npos);
+    }
+#endif
 
     auto field = create_backend<double>(default_backend_kind());
     auto trace = create_backend<double>(default_backend_kind());
@@ -474,6 +508,11 @@ int main()
     try {
         reuseOperators();
         analyticalNewton();
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+        trace::Direct direct;
+        signedPair(false, NativeRecovery::KeepFactors, &direct);
+        signedPair(true, NativeRecovery::KeepFactors, &direct);
+#endif
         pairedNewton();
         poorLaggedFactors();
         analyticalHybrid();
