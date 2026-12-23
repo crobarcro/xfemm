@@ -167,27 +167,35 @@ by 6.34 s. This illustrates the size of the timing uncertainty.
 
 ### Eccentric ring, nine positions
 
-| Mesh | Path | Setup | Edit | Solve | Outputs | Total | Peak MiB | vs GAMG | Mean incl setup |
+| Mesh | Path | Setup | Edit | Solve | Outputs | Total | Peak MiB | vs best GAMG | Mean incl setup |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Coarse | GAMG | 0.15 | 9.89 | 375.85 | 21.91 | 407.81 | 314.5 | 1.00× | 45.31 |
+| Coarse | Template GAMG | 0.15 | 9.89 | 375.85 | 21.91 | 407.81 | 314.5 | 1.00× | 45.31 |
+| Coarse | Global GAMG | 0.12 | 9.38 | 377.21 | 20.84 | 407.55 | 313.0 | 1.00× | 45.28 |
 | Coarse | AMD | 0.11 | 8.77 | 105.15 | 15.30 | 129.32 | 301.7 | 3.15× | 14.37 |
 | Coarse | Gram | 0.09 | 11.37 | 113.21 | 21.27 | 145.94 | 295.4 | 2.79× | 16.22 |
 | Coarse | Gram + scalar | 0.14 | 10.39 | 83.58 | 1.19 | 95.30 | 206.2 | 4.28× | 10.59 |
-| Dense | GAMG | 0.25 | 37.94 | 3427.50 | 65.74 | 3531.43 | 685.7 | 1.00× | 392.38 |
-| Dense | AMD | 0.25 | 35.44 | 546.07 | 58.35 | 640.10 | 595.2 | 5.52× | 71.12 |
-| Dense | Gram | 0.21 | 32.88 | 205.71 | 51.34 | 290.14 | 597.6 | 12.17× | 32.24 |
-| Dense | Gram + scalar | 0.22 | 30.98 | 151.80 | 2.27 | 185.28 | 350.8 | 19.06× | 20.59 |
+| Dense | Template GAMG | 0.25 | 37.94 | 3427.50 | 65.74 | 3531.43 | 685.7 | 0.61× | 392.38 |
+| Dense | Global GAMG | 0.19 | 23.36 | 2071.23 | 42.52 | 2137.30 | 652.7 | 1.00× | 237.48 |
+| Dense | AMD | 0.25 | 35.44 | 546.07 | 58.35 | 640.10 | 595.2 | 3.34× | 71.12 |
+| Dense | Gram | 0.21 | 32.88 | 205.71 | 51.34 | 290.14 | 597.6 | 7.37× | 32.24 |
+| Dense | Gram + scalar | 0.22 | 30.98 | 151.80 | 2.27 | 185.28 | 350.8 | 11.54× | 20.59 |
 
-The dense template GAMG run took 15,896 Krylov iterations over
-79 assemblies, compared with 4,033 over 79 in the [archived
-study](newton-amd-summary.csv). Its linear clock alone was 3,318.85 s.
-This makes it a particularly expensive control. The ratio measures
-this configuration only. The direct solutions took 80 assemblies.
-On the same dense field the native query cost 2.27 s against 51.34 s
-in FPProc. The solver clocks also differed by almost 54 s.
+The denominator uses the faster GAMG ordering at each size. On the
+dense ring template GAMG needed 15,896 linear iterations across 79
+assemblies, versus 4,033 across 79 in the [archived study](newton-amd-summary.csv).
+Global ordering still needed 14,499 iterations on these same new
+triangles. This merits a separate multigrid investigation. The counts
+alone cannot identify a cause. The global control ran later under
+lighter load. Its 8.8% reduction in iterations cannot explain its
+entire 39.5% wall-time improvement. Coarse counts were 3,945 template
+and 3,878 global. The direct methods used 81 assemblies coarse and 80
+dense. Dense Gram local work fell to 85.67 s from 423.11 s with
+panels, while assembly stayed near 42 s. With the same Gram field
+the native output query cost 2.27 s against 51.34 s in FPProc.
+The two solve clocks also differed by almost 54 s.
 
 Use the [fixed-offset recipe](fixed-motion.md) on a separate mesh
-shared by all four paths at each resolution. The coarse ring has
+shared by all five paths at each resolution. The coarse ring has
 102,462 nodes and 5,430 retained rows, the dense ring 243,108 and
 6,048. There is no untiled timing for this distorted geometry.
 The stator-fixed offset is +50 µm in x with 50 µm two-lobed rotor
@@ -248,12 +256,12 @@ time. Keep inner parallelism optional for optimisation pools.
 | Dense 60° nonlinear | 1.38e-12 | 6.66e-12 | 0.00e+00 | 0.00e+00 | 8.45e-15 | 3.41e-13 |
 | Coarse 360° nonlinear | 5.07e-13 | 1.92e-12 | 9.05e-11 | 9.16e-11 | 1.42e-14 | 9.09e-13 |
 | Dense 360° nonlinear | 6.94e-13 | 3.81e-12 | 9.30e-11 | 1.11e-10 | 3.31e-14 | 9.09e-13 |
-| Coarse moving | 6.48e-14 | 3.14e-13 | 1.78e-11 | 1.28e-11 | 1.09e-14 | 4.55e-13 |
-| Dense moving | 9.42e-14 | 9.25e-13 | 2.54e-11 | 2.26e-11 | 1.68e-14 | 2.27e-12 |
+| Coarse moving | 7.48e-14 | 3.14e-13 | 2.28e-11 | 2.97e-11 | 1.09e-14 | 4.55e-13 |
+| Dense moving | 1.01e-13 | 9.25e-13 | 2.54e-11 | 2.93e-11 | 1.68e-14 | 2.27e-12 |
 
 These are maximum absolute differences across points and compared
 methods. The control is the warm packed field on concentric meshes
-and GAMG for motion. Units are Wb/m for planar A, N m for torque, N
+and template GAMG for motion. Units are Wb/m for planar A, N m for torque, N
 for force, Wb turns for linkage and V for voltage. The existing
 [acceptance checks](native_qualification.py) apply after matching the
 node sets bijectively. For each scalar/FPProc pair we also require
@@ -297,7 +305,7 @@ field hashes against the archive, actual mesh counts, operating points,
 solver status, warm seed use, material counts, numerical equivalence and
 the nesting of the local clocks. Preserve the results directory and
 relative path for validation. The six-point lanes resume from matching
-command and input markers. The motion lane reruns all eight processes.
+command and input markers. The motion lane reruns all ten processes.
 Use a fresh directory after changing binaries. The report reads raw files
 without regenerating inputs.
 
@@ -336,7 +344,8 @@ GNU time peak RSS, including verification and exports. The 70-minute
 limit applies per process. Low-priority binding builds and tests ran
 during parts of the dense controls. No affinity was set. Run each lane
 once in separate shells for concurrent throughput. The extra AMD
-sector pairs were run after the other condensed cases. This is one
+sector pairs were run after the other condensed cases. The two global-ordering
+motion controls ran together after the original four lanes. This is one
 observation per configuration. For close calls, repeat in both orders
 on an idle machine.
 

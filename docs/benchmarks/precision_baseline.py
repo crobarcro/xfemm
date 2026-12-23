@@ -68,8 +68,9 @@ def motion(root, mesh, variant, run):
     folder = root / "motion" / mesh / variant
     source = folder / "stator.json"
     model = fixed_motion.recipe()
-    backend = "petsc" if variant == "gamg" else "legacy"
-    method = "gamg" if variant == "gamg" else "amd"
+    petsc = variant in ("gamg", "global")
+    backend = "petsc" if petsc else "legacy"
+    method = variant if petsc else "amd"
     stem = folder / ("1-" + method)
     mode = "--coarse-fixed-cost" if mesh == "coarse" else "--fixed-cost"
     if run:
@@ -96,7 +97,7 @@ def motion(root, mesh, variant, run):
     return result
 
 
-MOTION_CASES = ("gamg", "amd", "gram", "outputs")
+MOTION_CASES = ("gamg", "global", "amd", "gram", "outputs")
 
 
 # These clocks sit inside local_s except extraction. Analysis and numeric
@@ -221,11 +222,12 @@ def moving(root, mesh):
             summary[k] = sum(float(p[k]) for p in measured)
         for k in ("peak_T", "trial_peak_T"):
             summary[k] = max(float(p[k]) for p in measured)
-        if variant != "gamg":
+        if variant not in ("gamg", "global"):
             profile(measured, summary, variant != "amd")
             for k in ("trace_convert_s", "trace_analyse_s", "trace_factor_s", "trace_solve_s",
                       "trace_analyses", "trace_factors"):
                 summary[k] = sum(float(p[k]) for p in measured)
+        if variant != "gamg":
             for k in ("max_A", "torque_error", "fx_error", "fy_error", "max_flux", "max_voltage"):
                 summary[k] = max(p[k] for p in measured)
         yield points, summary
