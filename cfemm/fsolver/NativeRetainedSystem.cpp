@@ -309,6 +309,37 @@ void NativeRetainedSystem::reserveSignedEdges()
     }
 }
 
+// Experimental immutable row indexing. Only ownership is reused, never
+// the sparsity, constraints, coefficients, boundary list or RHS. In
+// particular, a newly active AGE entry still takes the normal trace path.
+struct NewtonRowPlan {
+    std::vector<std::size_t> owners;
+    std::vector<int> retained;
+    std::vector<std::size_t> local;
+    std::map<std::size_t, std::vector<int>> rows;
+
+    explicit NewtonRowPlan(const std::vector<std::size_t> &key)
+        : owners(key), local(key.size())
+    {
+        for (std::size_t i = 0; i < key.size(); ++i) {
+            if (key[i] == mesh::ElementPartition::Global) {
+                retained.push_back(static_cast<int>(i));
+            } else {
+                auto &domain = rows[key[i]];
+                local[i] = domain.size();
+                domain.push_back(static_cast<int>(i));
+            }
+        }
+    }
+
+    std::size_t payload() const {
+        std::size_t bytes = (owners.capacity()+local.capacity())*sizeof(std::size_t) +
+                            retained.capacity()*sizeof(int);
+        for (const auto &d : rows) bytes += d.second.capacity()*sizeof(int);
+        return bytes;
+    }
+};
+
 // Split the *current constrained equations*, including the actual RHS chosen
 // by Newton. All fixed, signed and AGE support rows are retained. The full
 // trace principal block and trace RHS enter once, globally. Local blocks
@@ -333,23 +364,61 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
         std::vector<std::tuple<std::size_t, int, double>> coupling;
     };
     std::map<std::size_t, Domain> domains;
-    std::vector<std::size_t> local(owners.size());
+    const auto study = symbolic ? symbolic->study : GramStudy::Off;
+    const bool indexed = study == GramStudy::Indexed || study == GramStudy::Combined;
+    bool rebuilt = false;
+    std::vector<Domain *> destinations;
     std::vector<int> retained;
-    for (int row = 0; row < field.dimension(); ++row) {
-        if (owners[row] == global) {
-            retained.push_back(row);
-        } else {
-            auto &d = domains[owners[row]];
-            local[row] = d.rows.size();
-            d.rows.push_back(row);
-            d.block.rows.push_back({field.rhs()[row], {}});
+    std::vector<std::size_t> localRows;
+    if (indexed) {
+        auto &plan = symbolic->rowPlan;
+        if (!plan || plan->owners != owners) {
+            plan = std::make_shared<const NewtonRowPlan>(owners);
+            rebuilt = true;
+        }
+        retained = plan->retained;
+        destinations.resize(owners.size());
+        for (const auto &entry : plan->rows) {
+            auto &d = domains[entry.first];
+            d.rows = entry.second;
+            d.block.rows.resize(d.rows.size());
+            for (int row : d.rows) {
+                destinations[row] = &d;
+                auto &r = d.block.rows[plan->local[row]];
+                r.rhs = field.rhs()[row];
+                // A planar triangular mesh averages three upper neighbours.
+                // This is a capacity hint. Rows may grow without limit.
+                r.upper.reserve(4);
+            }
+        }
+    } else {
+        localRows.resize(owners.size());
+        for (int row = 0; row < field.dimension(); ++row) {
+            if (owners[row] == global) {
+                retained.push_back(row);
+            } else {
+                auto &d = domains[owners[row]];
+                localRows[row] = d.rows.size();
+                d.rows.push_back(row);
+                d.block.rows.push_back({field.rhs()[row], {}});
+                if (study == GramStudy::Reserve) d.block.rows.back().upper.reserve(4);
+            }
         }
     }
+    const auto &local = indexed ? symbolic->rowPlan->local : localRows;
     NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors, linear);
     system.symbolicCache = symbolic;
     system.observeSchur = observe;
     for (int row : system.full)
         system.addLoad(row, field.rhs()[row]);
+    auto &phases = system.reuse.phases;
+    if (indexed) {
+        phases.layoutBuilds = rebuilt;
+        phases.layoutHits = !rebuilt;
+        phases.layoutBytes = symbolic->rowPlan->payload();
+    }
+    const auto scatter = RetainedClock::now();
+    phases.layout = std::chrono::duration<double>(scatter - extraction).count();
     // Constrained trace entries and loads are already complete. Leave
     // local trace blocks and loads zero so addBlock contributes only
     // the elimination terms. Resolve the actual post-constraint stencil.
@@ -363,7 +432,7 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
         }
         if (owners[i] == global)
             std::swap(i, j);
-        auto &d = domains.at(owners[i]);
+        auto &d = indexed ? *destinations[i] : domains.at(owners[i]);
         if (owners[j] == global) {
             d.boundary.push_back(j);
             d.coupling.emplace_back(local[i], j, value);
@@ -378,8 +447,8 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
         throw std::invalid_argument("Newton edge joins two private domains");
     // Extraction precedes the existing local clock. Include constrained
     // trace entries, private blocks and per-domain boundary indexing.
-    system.reuse.phases.extraction = std::chrono::duration<double>(
-        RetainedClock::now() - extraction).count();
+    phases.scatter = std::chrono::duration<double>(RetainedClock::now() - scatter).count();
+    phases.extraction = phases.layout + phases.scatter;
     const auto prepare = [&](Domain &d) {
         const auto begin = RetainedClock::now();
         auto &b = d.block;
@@ -392,8 +461,9 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
         for (const auto &entry : d.coupling)
             b.rows[std::get<0>(entry)].upper.emplace_back(
                 b.index(std::get<1>(entry), true), std::get<2>(entry));
-        system.reuse.phases.extraction += std::chrono::duration<double>(
-            RetainedClock::now() - begin).count();
+        const double elapsed = std::chrono::duration<double>(RetainedClock::now() - begin).count();
+        phases.boundary += elapsed;
+        phases.extraction += elapsed;
     };
 
     // Each lane owns its map of immutable pattern handles. Only the caller

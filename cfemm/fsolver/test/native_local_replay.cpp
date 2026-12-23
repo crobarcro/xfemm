@@ -239,6 +239,48 @@ void selfTest() {
     Values schur, g;
     require(first.condense(block, 0, schur, g, times, &cache).analyses == 1,
             "missing first analysis");
+    // Recompute symbolic reach when Kib changes with Kii fixed. Include
+    // a vanishing column and exact cancellation in the forward solve.
+    for (auto mode : {GramStudy::Split, GramStudy::Reach}) {
+        for (double extra : {0., .5, -.75}) {
+            auto test = block;
+            test.rows[1].upper = {{1,3.}, {2,extra}, {3,0.}};
+            NativeLocalCholesky original(CHOLMOD_NATURAL, true), probe(CHOLMOD_NATURAL, true);
+            NativeLocalTimings standard, measured;
+            Values expected, received, load, rhs;
+            original.condense(test, 0, expected, load, standard);
+            probe.condense(test, 0, received, rhs, measured, nullptr, mode);
+            require(expected == received && load == rhs && measured.forwardEntries == standard.forwardEntries,
+                    "changed Gram product or load");
+            require(measured.visits == (mode == GramStudy::Split ? 4u : 3u) &&
+                    measured.products == (extra == .5 ? 1u : 2u), "incorrect Gram work");
+        }
+    }
+    // Noncontiguous support with multiple gaps and a second connected
+    // component. Matching a dense scan also checks the root termination.
+    NativeLocalBlock gaps;
+    gaps.interior = 7;
+    gaps.rows.resize(20);
+    for (int i = 0; i < 20; ++i) gaps.nodes.push_back(i);
+    for (int k = 0; k < 7; ++k) {
+        auto &row = gaps.rows[k].upper;
+        row.emplace_back(k, 8.);
+        if (k < 5) row.emplace_back(k+1, -1.);
+        if (k < 4) row.emplace_back(k+2, -.5);
+        for (int j : {1,2,5,8,9,10})
+            if (k == 0 || k == 6 || j % 2) row.emplace_back(7+j, k-j+.25);
+    }
+    NativeLocalCholesky reference(CHOLMOD_AMD, true);
+    NativeLocalTimings normal;
+    reference.condense(gaps, 0, schur, g, normal);
+    for (auto mode : {GramStudy::Reach, GramStudy::Runs, GramStudy::Combined}) {
+        NativeLocalCholesky probe(CHOLMOD_AMD, true);
+        NativeLocalTimings measured;
+        Values received, rhs;
+        probe.condense(gaps, 0, received, rhs, measured, nullptr, mode);
+        require(schur == received && measured.forwardEntries == normal.forwardEntries &&
+                measured.products > measured.forwardEntries, "sparse Gram holes");
+    }
     auto b2 = block;
     for (int step = 0; step < 3; ++step) {
         NativeLocalCholesky next(CHOLMOD_AMD, true);

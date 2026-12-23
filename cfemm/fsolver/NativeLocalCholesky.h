@@ -59,6 +59,122 @@ class NativeLocalCholesky {
         }
     }
 
+    // An uninterrupted row needs only a start column and doubles. Store
+    // additional start offsets only at holes. Never pad or multiply by
+    // artificial zeros. Each destination sees the same pivot sequence.
+    struct Runs {
+        struct Break { int offset, column; };
+        int first = 0, last = -1;
+        Values values;
+        std::vector<Break> breaks;
+
+        void subtract(double *target, double scaled, int column, double value) {
+            int begin = 0, dest = first;
+            const auto apply = [&](int end) {
+                for (int i = begin; i < end; ++i)
+                    target[dest+(i-begin)] -= scaled * values[i];
+            };
+            const int count = static_cast<int>(values.size());
+            for (const auto &b : breaks) {
+                apply(b.offset);
+                begin = b.offset;
+                dest = b.column;
+            }
+            apply(count);
+            if (!count) first = column;
+            else if (last+1 != column) breaks.push_back({count, column});
+            last = column;
+            values.push_back(value);
+        }
+    };
+
+    // Separate the triangular solve from the packed rank-one updates.
+    // A reach is recomputed for each current numeric factor. Every entry
+    // below a column diagonal is an ancestor in the filled LDL tree.
+    // Visit in pivot order, including structural zeros, and drop only
+    // exact zeros, preserving the original accumulation order.
+    void studyGram(const Columns &coupling, Values &packed, NativeLocalTimings &times, GramStudy mode) const {
+        const bool reach = mode == GramStudy::Reach || mode == GramStudy::Combined;
+        const bool runs = mode == GramStudy::Runs || mode == GramStudy::Combined;
+        using namespace trace;
+        const auto &f = solver.numeric();
+        require(!f.is_ll && !f.is_super && f.itype == CHOLMOD_INT &&
+                f.xtype == CHOLMOD_REAL && f.dtype == CHOLMOD_DOUBLE, "expected real simplicial LDL factor");
+        const auto *perm = static_cast<const int *>(f.Perm);
+        const auto *p = static_cast<const int *>(f.p);
+        const auto *nz = static_cast<const int *>(f.nz);
+        const auto *row = static_cast<const int *>(f.i);
+        const auto *a = static_cast<const double *>(f.x);
+        const int n = static_cast<int>(f.n);
+        std::vector<int> rank(n), parent, seen, active;
+        for (int k = 0; k < n; ++k) rank[perm[k]] = k;
+        if (reach) {
+            parent.assign(n, n);
+            seen.assign(n, -1);
+            for (int k = 0; k < n; ++k) {
+                if (nz[k] > 1)
+                    parent[k] = *std::min_element(row+p[k]+1, row+p[k]+nz[k]);
+                require(parent[k] > k && parent[k] <= n, "invalid LDL parent");
+            }
+        }
+        Values work(n);
+        Columns previous(runs ? 0 : n);
+        std::vector<Runs> spans(runs ? n : 0);
+        for (int j = 0; j < static_cast<int>(coupling.size()); ++j) {
+            const auto start = Clock::now();
+            active.clear();
+            for (const auto &entry : coupling[j]) {
+                int k = rank[entry.first];
+                work[k] = entry.second;
+                if (reach) {
+                    while (k != n && seen[k] != j) {
+                        seen[k] = j;
+                        active.push_back(k);
+                        k = parent[k];
+                    }
+                }
+            }
+            const auto propagate = [&](int k) {
+                for (int pos = p[k]+1; pos < p[k]+nz[k]; ++pos)
+                    work[row[pos]] -= work[k] * a[pos];
+            };
+            if (reach) {
+                std::sort(active.begin(), active.end());
+                times.visits += active.size();
+                for (int k : active)
+                    if (work[k] != 0.) propagate(k);
+            } else {
+                times.visits += n;
+                for (int k = 0; k < n; ++k) {
+                    if (work[k] == 0.) continue;
+                    active.push_back(k);
+                    propagate(k);
+                }
+            }
+            const auto middle = Clock::now();
+            auto *target = packed.data() + std::size_t(j)*(j+1)/2;
+            for (int k : active) {
+                const double v = work[k];
+                if (v == 0.) continue;
+                work[k] = 0.;
+                const double scaled = v / a[p[k]];
+                if (runs) {
+                    times.products += spans[k].values.size()+1;
+                    spans[k].subtract(target, scaled, j, v);
+                } else {
+                    times.products += previous[k].size()+1;
+                    for (const auto &entry : previous[k])
+                        target[entry.first] -= scaled * entry.second;
+                    previous[k].emplace_back(j, v);
+                }
+                target[j] -= scaled * v;
+                ++times.forwardEntries;
+            }
+            times.product += seconds(middle);
+            times.forward += std::chrono::duration<double>(middle-start).count();
+        }
+    }
+
 public:
     NativeLocalCholesky(int order, bool simplicial) : solver(order, true, simplicial) {}
 
@@ -70,7 +186,8 @@ public:
     // A zero panel width requests the sparse Gram update.
     trace::Result condense(const NativeLocalBlock &block, std::size_t width, Values &packed,
                            Values &load, NativeLocalTimings &times,
-                           std::shared_ptr<const trace::Analysis> *cache = nullptr) {
+                           std::shared_ptr<const trace::Analysis> *cache = nullptr,
+                           GramStudy study = GramStudy::Off) {
         using namespace trace;
         const auto start = Clock::now();
         const auto n = block.interior;
@@ -117,7 +234,10 @@ public:
         packed.assign(b*(b+1)/2, 0.);
         if (!width) {
             clock = Clock::now();
-            gram(coupling, packed, times);
+            if (study == GramStudy::Off)
+                gram(coupling, packed, times);
+            else
+                studyGram(coupling, packed, times, study);
             times.gram = seconds(clock);
         } else {
             for (std::size_t j = 0; j < b; j += width) {

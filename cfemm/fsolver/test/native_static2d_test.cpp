@@ -1627,16 +1627,18 @@ bool testHybridNewton()
 bool testCondensedWarmStart()
 {
     using Status = NativeStaticSolveReport::Status;
-    enum class Mode { Full, Hybrid, Lagged, Direct, Gram };
+    enum class Mode { Full, Hybrid, Lagged, Direct, Gram, Study };
     std::vector<Mode> modes{Mode::Full, Mode::Hybrid, Mode::Lagged};
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
     modes.push_back(Mode::Direct);
 #ifdef CHOLMOD_HAS_PARTITION
     modes.push_back(Mode::Gram);
+    modes.push_back(Mode::Study);
 #endif
 #endif
     for (const auto mode : modes) {
-        const bool direct = mode == Mode::Direct || mode == Mode::Gram;
+        const bool gram = mode == Mode::Gram || mode == Mode::Study;
+        const bool direct = mode == Mode::Direct || gram;
         const bool lagged = mode == Mode::Lagged;
         auto backend = std::make_shared<FSolverAnalysisBackend>();
         auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1686,7 +1688,7 @@ bool testCondensedWarmStart()
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
         if (direct)
             backend->setNativeNewtonCholesky(true);
-        if (mode == Mode::Gram) {
+        if (gram) {
             backend->setNativeNewtonTwoWorkers(true);
             try {
                 backend->setNativeNewtonLocalGram(true);
@@ -1729,8 +1731,14 @@ bool testCondensedWarmStart()
             seedVisits = 0;
         };
         const auto &report = backend->nativeSolveReport();
+        if (mode == Mode::Study)
+            backend->setNativeGramStudy(GramStudy::Combined);
         drive(750.);
         const auto first = session.solve();
+        if (mode == Mode::Study) {
+            const auto &start = report.first.newtonSteps.at(0).phases;
+            REQUIRE(start.layoutBuilds == 1 && !start.layoutHits && start.layoutBytes > 0);
+        }
         REQUIRE(!report.first.seedUsed && !session.solveParameters().initialState);
         // M7 exports in logical node order even with different orderings.
         const auto &order = backend->nativeOrdering();
@@ -1757,8 +1765,13 @@ bool testCondensedWarmStart()
             const auto &step = report.first.newtonSteps[i];
             REQUIRE(step.traceSeedUsed == (!direct && !lagged && i == 0));
             REQUIRE(step.direct.factors == (direct ? 1u : 0u));
-            if (mode == Mode::Gram) {
+            if (gram) {
                 REQUIRE(backend->nativeGramPatterns() == 2);
+                if (mode == Mode::Study) {
+                    REQUIRE(step.phases.layoutHits == 1 && !step.phases.layoutBuilds);
+                    REQUIRE(step.phases.visits >= step.phases.forwardEntries);
+                    REQUIRE(step.phases.products >= step.phases.forwardEntries);
+                }
                 REQUIRE(step.symbolicHits == 2 && step.factorBuilds == 2 && !step.factorHits);
             } else {
                 REQUIRE(!backend->nativeGramPatterns());
@@ -1827,6 +1840,7 @@ bool testCondensedWarmStart()
         // the same partition with a previously accepted direct solution.
         REQUIRE(report.first.newtonSteps.at(0).direct.factors == 0);
         REQUIRE(!backend->nativeGramPatterns());
+        REQUIRE(!report.first.newtonSteps.at(0).phases.layoutHits);
         REQUIRE(report.first.linearIterations > 0);
         REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
         if (lagged) {

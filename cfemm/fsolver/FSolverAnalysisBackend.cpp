@@ -214,6 +214,7 @@ void FSolverAnalysisBackend::setNativeNewtonLocalGram(bool enabled)
 #endif
     if (enabled != m_newtonGram && m_symbolicCache)
         m_symbolicCache.emplace();
+    if (!enabled) m_gramStudy = GramStudy::Off;
     m_newtonGram = enabled;
 }
 
@@ -669,8 +670,10 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     // Copy only shared handles to immutable patterns. Do not publish a
     // replacement from a rejected iteration or unsuccessful attempt.
     auto symbolic = m_symbolicCache;
-    if (symbolic)
+    if (symbolic) {
         symbolic->gram = m_newtonGram;
+        symbolic->study = m_gramStudy;
+    }
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;

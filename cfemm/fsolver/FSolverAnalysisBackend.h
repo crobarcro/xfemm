@@ -153,6 +153,7 @@ public:
         m_twoWorkers = false;
         m_newtonCholesky = false;
         m_newtonGram = false;
+        m_gramStudy = GramStudy::Off;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
@@ -240,6 +241,13 @@ public:
     /** Serial experiment for exact Newton with symbolic reuse. Request
      * METIS-ordered simplicial LDL and sparse forward Schur updates. */
     void setNativeNewtonLocalGram(bool enabled);
+    // Diagnostic benchmark only. Installing another plan clears the study.
+    void setNativeGramStudy(GramStudy study) {
+        if (!m_newtonGram || !m_symbolicCache || !m_newtonCholesky)
+            throw std::invalid_argument("Gram study requires exact direct Newton with sparse Gram");
+        m_gramStudy = study;
+        m_symbolicCache->rowPlan.reset();
+    }
     std::size_t nativeGramPatterns() const {
         return m_symbolicCache ? m_symbolicCache->analyses.size() : 0;
     }
@@ -329,6 +337,7 @@ private:
     NativePartitionChanges m_changes;
     NativeBlockObserver m_observeBlock;
     std::optional<NativeBlockCache> m_blockCache;
+    GramStudy m_gramStudy = GramStudy::Off;
     std::optional<NativeSymbolicCache> m_symbolicCache;
     NativeRecovery m_recovery = NativeRecovery::None;
     bool m_solveRetained = false;

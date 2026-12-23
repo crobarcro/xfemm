@@ -271,7 +271,7 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         NativeLocalTimings elapsed;
         local = std::make_shared<NativeLocalCholesky>(CHOLMOD_METIS, true);
         auto &analysis = symbolic->analyses[domain];
-        auto result = local->condense(block, 0, packed, reduced, elapsed, &analysis);
+        auto result = local->condense(block, 0, packed, reduced, elapsed, &analysis, symbolic->study);
         reusedPattern = !result.analyses;
         patternBytes = analysis->bytes();
         factorTime = result.setup + result.factor;
