@@ -9,6 +9,7 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import gram_study
 import local_replay
 import precision_baseline
 from trace_replay import report_case, write_csv
@@ -98,6 +99,28 @@ class QualificationTests(unittest.TestCase):
             wrong[i, 0] += .001
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
+
+    def test_gram_study(self):
+        order = list(gram_study.schedule(False))
+        self.assertEqual([m for run, m in order if run == "forward"],
+                         [m for run, m in reversed(order) if run == "reverse"])
+        row = dict.fromkeys(gram_study.CLOCKS, 1.)
+        row.update(dict.fromkeys(("sha256", "nodes", "rows", "stored_bytes", "angle_deg", "seed",
+                                 "corrections", "residual", "fx", "fy", "torque", "triangles"), "0"))
+        for k in ("current", "flux", "voltage"):
+            row.update({k + str(i): "0" for i in range(3)})
+        row.update(extract_s=3., gram_s=2., iterations=0, assemblies=2, builds=42,
+                   forward_entries=5, gram_products=6, visits=8, layout_builds=1,
+                   layout_hits=0, layout_bytes=100, native_outputs=1, expansions=0)
+        fields = np.ones((3, 2))
+        trial = [row], fields
+        gram_study.verify(trial, trial, "combined", False)
+        for key, value in (("layout_hits", 1), ("expansions", 1), ("visits", 4),
+                           ("product_s", 2.), ("boundary_s", 0.), ("flux0", "1")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gram_study.verify(([dict(row, **{key: value})], fields), trial, "combined", False)
+        with self.assertRaises(ValueError):
+            gram_study.verify(([row], -fields), trial, "combined", False)
 
     def test_precision_clocks(self):
         row = dict.fromkeys(precision_baseline.PHASES, 0.)

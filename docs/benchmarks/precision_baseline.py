@@ -64,7 +64,7 @@ def run_series(root, subset):
                 matched.run_series(folder, *group, case, **options)
 
 
-def motion(root, mesh, variant, run):
+def motion(root, mesh, variant, run, *, gram_study=None):
     folder = root / "motion" / mesh / variant
     source = folder / "stator.json"
     model = fixed_motion.recipe()
@@ -83,7 +83,7 @@ def motion(root, mesh, variant, run):
         if variant == "gram":
             cmd.append("--local-gram")
         if variant == "outputs":
-            cmd.append("--gram-native-outputs")
+            cmd.append("--gram-study=" + gram_study if gram_study else "--gram-native-outputs")
         print(stem, flush=True)
         with stem.with_suffix(".log").open("w") as log:
             subprocess.run([os.getenv("TIME_BIN", "/usr/bin/time"), "-o", stem.with_suffix(".time"),

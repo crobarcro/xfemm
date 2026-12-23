@@ -1,0 +1,133 @@
+"""Live serial Newton experiments. Run from the repository root."""
+import argparse
+import hashlib
+from pathlib import Path
+
+import numpy as np
+
+import matched
+from matched_report import series
+from native_qualification import write_tables
+import precision_baseline as baseline
+
+
+MODES = ("control", "split", "reach", "runs", "reserve", "indexed", "combined")
+CLOCKS = ("setup_s", "solve_s", "linear_s", "assembly_s", "post_s", "local_s", "extract_s",
+          "layout_s", "scatter_s", "boundary_s", "gram_s", "forward_s", "product_s", "numeric_s",
+          "convert_s", "trace_s", "insert_s", "recovery_s")
+COUNTS = ("assemblies", "forward_entries", "visits", "gram_products", "layout_hits", "layout_builds")
+
+
+def workload(root, mesh, moving, mode, run):
+    variant = None if mode == "control" else mode
+    if moving:
+        return baseline.motion(root, mesh, "outputs", run, gram_study=variant)
+    group = mesh, 1, "nonlinear"
+    case = next(c for c in baseline.cases("nonlinear", 1) if c[0] == "tiles-outputs")
+    folder, options, counts = baseline.inputs(root, group, case)
+    if run:
+        matched.run_series(folder, *group, case, gram_study=variant, **options)
+    data = matched.directory(folder, *group, read_only=True, tiled_input=options.pop("tiled_input"))
+    return series(data, *group, case, counts=counts, matching_seams=True, gram_study=variant, **options)
+
+
+def verify(trial, control, mode, moving):
+    points, fields = trial
+    reference, expected = control
+    if len(points) != len(reference):
+        raise ValueError("incomplete sweep")
+    if not np.array_equal(fields.view(np.uint64), expected.view(np.uint64)):
+        raise ValueError("field or coordinate change")
+    keys = ("sha256", "nodes", "rows", "stored_bytes", "angle_deg", "seed", "assemblies", "corrections",
+            "iterations", "residual", "forward_entries", "fx", "fy", "torque")
+    keys += ("peak_T", "trial_peak_T", "factors") if moving else ("triangles", "builds")
+    keys += tuple(k + str(i) for k in ("current", "flux", "voltage") for i in range(3))
+    for i, (p, q) in enumerate(zip(points, reference)):
+        for k in keys:
+            if p[k] != q[k]:
+                raise ValueError(f"{mode} point {i} changed {k}")
+        if int(p["expansions"]) or not int(p["native_outputs"]) or int(p["iterations"]):
+            raise ValueError("expected native scalar queries and direct solves")
+        steps = int(p["assemblies"]) - 1
+        if int(p["factors" if moving else "builds"]) != 42*steps:
+            raise ValueError("unexpected refactorisation count")
+        indexed = mode in ("indexed", "combined")
+        builds = int(indexed and i == 0)
+        if (int(p["layout_builds"]) != builds or int(p["layout_hits"]) != indexed*steps - builds
+                or bool(int(p["layout_bytes"])) != (indexed and steps > 0)):
+            raise ValueError(f"{mode} point {i} incorrect row reuse")
+        if mode == "control" and any(float(p[k]) for k in ("visits", "gram_products", "forward_s", "product_s")):
+            raise ValueError("expected fused control")
+        if not steps:
+            continue
+        t = {k: float(p[k]) for k in CLOCKS}
+        if (not all(np.isfinite(v) and v >= 0 for v in t.values())
+                or abs(t["layout_s"] + t["scatter_s"] + t["boundary_s"] - t["extract_s"]) > 1e-8
+                or t["forward_s"] + t["product_s"] > t["gram_s"] + 1e-8):
+            raise ValueError("inconsistent subclocks")
+        if mode != "control" and (min(t["forward_s"], t["product_s"]) <= 0
+                                  or int(p["gram_products"]) < int(p["forward_entries"])
+                                  or int(p["visits"]) < int(p["forward_entries"])):
+            raise ValueError("missing split work")
+
+
+def schedule(moving):
+    modes = ("control", "combined") if moving else MODES
+    for order, seq in (("forward", modes), ("reverse", reversed(modes))):
+        for mode in seq:
+            yield order, mode
+
+
+def study(folder, mesh, moving, run):
+    reference = None
+    split = None
+    for order, mode in schedule(moving):
+        path = folder / order / mode
+        trial = workload(path, mesh, moving, mode, run)
+        if reference is None:
+            reference = trial
+        verify(trial, reference, mode, moving)
+        points, fields = trial
+        if mode != "control":
+            work = [p["gram_products"] for p in points]
+            if split is None:
+                split = work
+            if work != split:
+                raise ValueError("product count changed")
+        measured = points[:-1] if moving else points
+        first = points[0]
+        summary = {k: first[k] for k in ("nodes", "rows", "peak_KiB", "process_s", "sha256")}
+        summary.update(layout_bytes=max(int(p["layout_bytes"]) for p in measured),
+                       total_s=measured[-1]["cumulative_s"],
+                       bin_sha256=hashlib.sha256(fields).hexdigest())
+        baseline.profile(measured, summary, True)
+        for key in CLOCKS + COUNTS:
+            summary[key] = sum(float(p[key]) for p in measured)
+        for row in [*points, summary]:
+            row.update(density=mesh, workload="motion" if moving else "series", order=order, mode_id=mode)
+        print(mesh, order, mode, round(summary["total_s"], 3), flush=True)
+        yield points, summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["series", "motion", "report"])
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--output", type=Path, default=Path(__file__).parent)
+    args = parser.parse_args()
+    details, summaries = [], []
+    for task in ("series", "motion"):
+        if args.action not in ("report", task):
+            continue
+        for mesh in ("coarse", "dense"):
+            path = args.root / task / mesh
+            for points, summary in study(path, mesh, task == "motion", args.action != "report"):
+                details.extend(points)
+                summaries.append(summary)
+    if args.action == "report":
+        args.output.mkdir(parents=True, exist_ok=True)
+        write_tables(args.output, "gram-study", details, summaries)
+
+
+if __name__ == "__main__":
+    main()
