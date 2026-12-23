@@ -72,7 +72,9 @@ Step read(std::istream &in) {
     s.correction = get(in);
     require(s.correction <= 1 && get(in) == s.tiles.size(), "invalid Newton header");
     const auto rows = get(in), boundary = get(in);
-    require((rows == 101784 && boundary == 5340) || (rows == 240906 && boundary == 6120),
+    // Accept archives captured on either side of the Tangle precision upgrade.
+    require((rows == 102462 && boundary == 5430) || (rows == 243108 && boundary == 6048) ||
+            (rows == 101784 && boundary == 5340) || (rows == 240906 && boundary == 6120),
             "unexpected machine");
     std::vector<int> ownership(rows,-1);
     for (unsigned j = 0; j < boundary; ++j) {

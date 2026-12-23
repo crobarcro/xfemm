@@ -818,7 +818,9 @@ a named workload, comparator and stop condition before implementation.
   this opt-in. The [scalar output study](benchmarks/native-outputs.md)
   subsequently verified full-ring loads and series windings without
   FPProc mesh expansion on both resolutions. Post-processing took
-  under 1.5% of total time with the new query. Verify forward fill on
+  under 1.5% of total time with the new query. The [sector study](benchmarks/sector-outputs.md)
+  extends it to periodic and antiperiodic cuts and checks modelled
+  winding forces separately from repeated-machine loads. Verify forward fill on
   other tile geometries before adding workers. The small PETSc
   screen covered fresh ICC and GAMG only. MATIS, BDDC and FETI-DP remain unevaluated.
 - [ ] **O2** Parallelise independent local solves if they dominate. Check
