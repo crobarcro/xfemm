@@ -1536,6 +1536,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             step.symbolicBytes = recovered.reuse.symbolicBytes;
             step.factorSeconds = recovered.reuse.factorSeconds;
             step.workers = recovered.reuse.workers;
+            step.phases = recovered.reuse.phases;
             step.factorHits = recovered.reuse.factorHits;
             step.schurBuilds = recovered.reuse.schurBuilds;
             step.schurHits = recovered.reuse.schurHits;

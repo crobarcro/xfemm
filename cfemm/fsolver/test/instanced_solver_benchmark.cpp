@@ -15,6 +15,7 @@
    sanity, and the process peak resident set size.
 */
 
+#include "LocalProfile.h"
 #include "AnalysisSession.h"
 #include "femmconstants.h"
 #include "fpproc.h"
@@ -1211,6 +1212,7 @@ void printNewtonWork(const FSolverAnalysisBackend::NativeSolveReport &attempt, i
     const auto &result = retry ? attempt.coldRetry : attempt.first;
     std::size_t factors = 0, hits = 0, symbolic = 0, sets = 0, corrections = 0;
     std::size_t restarts = 0, discarded = 0, bytes = 0, peak = 0, applications = 0, products = 0;
+    femm::NativeLocalTimings phases;
     double local = 0., factor = 0., assembly = 0., trace = 0., recovery = 0.;
     double setup = 0., snapshot = 0., wasted = 0., full = 0., interior = 0., reduced = 0.;
     for (const auto *a : {&attempt.first, &attempt.coldRetry}) {
@@ -1230,6 +1232,7 @@ void printNewtonWork(const FSolverAnalysisBackend::NativeSolveReport &attempt, i
             bytes = std::max(bytes, s.laggedBytes);
             peak = std::max(peak, s.laggedBytes + (s.restartedIterations ? previous : 0));
             previous = s.laggedBytes;
+            phases += s.phases;
             local += s.localSeconds;
             factor += s.factorSeconds;
             assembly += s.traceAssemblySeconds;
@@ -1245,6 +1248,7 @@ void printNewtonWork(const FSolverAnalysisBackend::NativeSolveReport &attempt, i
             }
         }
     }
+    xfemm_test::printLocalProfile(std::cout, phases);
     std::cout << " assemblies=" << result.assemblies << " corrections=" << corrections
               << " rejected_assemblies=" << (retry ? attempt.first.assemblies : 0)
               << " rejected_iterations=" << (retry ? attempt.first.linearIterations : 0)

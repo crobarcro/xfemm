@@ -275,6 +275,11 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         reusedPattern = !result.analyses;
         patternBytes = analysis->bytes();
         factorTime = result.setup + result.factor;
+        if (timings) {
+            elapsed.analysis = result.setup;
+            elapsed.numeric = result.factor;
+            *timings = elapsed;
+        }
         localEntries = result.factorEntries;
         // Stored simplicial values, row indices and column metadata.
         localBytes = result.factorSlots * (sizeof(double) + sizeof(int)) + (6*n + 5)*sizeof(int);
