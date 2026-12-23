@@ -81,6 +81,7 @@ struct NativeTraceSample {
     double precision;
     const NativeRetainedResult &result;
     const ScalarView<double> &rhs;
+    const ScalarView<double> &field; // recovered solution or correction in full solver order
     struct Entry { int row, column; double value; };
     std::vector<Entry> upper;
 };
@@ -93,6 +94,7 @@ struct NativeNewtonCondensation {
     bool verifySteps = false;
     NativeTangentObserver observeTangent;
     NativeTraceObserver observeTrace;
+    NativeSchurObserver observeSchur;
     trace::Direct *cholesky = nullptr;
     NativeSymbolicCache *symbolic = nullptr;
     bool hybrid = false, lagged = false, twoWorkers = false;

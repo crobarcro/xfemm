@@ -6,6 +6,10 @@
 #include "NativeEquivalence.h"
 #include "NativeTangentCheck.h"
 #include "TraceArchive.h"
+#include "NativeMachineOutputs.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include <cholmod.h>
+#endif
 #include <sstream>
 #include "NativeMatrixFieldEquivalence.h"
 
@@ -212,6 +216,14 @@ bool testCircuitOptions()
                     s->setCircuitCurrent(s->model().circuit("slot"), drive);
                     s->solve();
                 }
+                const auto count = solver->nativeOutputExpansions();
+                const auto outputs = NativeMachineOutputs::evaluate(*solver, {}, true);
+                REQUIRE(solver->nativeOutputExpansions() == count);
+                REQUIRE(outputs.circuits.size() == 2 && outputs.peakSteel > 0.);
+                try {
+                    NativeMachineOutputs::evaluate(*solver, "missing");
+                    REQUIRE(false);
+                } catch (const std::invalid_argument &) {}
                 FPProc expected, actual;
                 REQUIRE(expected.OpenDocument(reference.model().problem(), flat->solvedSolver(),
                                               flat->solvedSystem()));
@@ -223,6 +235,12 @@ bool testCircuitOptions()
                 REQUIRE(actual.blocklist.at(3).Turns == 0);
                 for (int k = 0; k < 2; ++k) {
                     REQUIRE(actual.circproplist[k].Amps == (k ? drive : 50.));
+                    REQUIRE(solver->nativeOutputExpansions() == count + 1);
+                    const auto &c = outputs.circuits[k];
+                    REQUIRE(c.name == actual.circproplist[k].CircName);
+                    REQUIRE(c.current == actual.circproplist[k].Amps.re);
+                    REQUIRE(abs(c.linkage - actual.GetFluxLinkage(k)) < 1.e-10);
+                    REQUIRE(abs(c.voltage - actual.GetVoltageDrop(k)) < 1.e-10);
                     const auto flux = expected.GetFluxLinkage(k);
                     REQUIRE(abs(flux) > 1.e-12);
                     REQUIRE(abs(actual.GetFluxLinkage(k) - flux) < 1.e-6 * abs(flux));
@@ -235,6 +253,39 @@ bool testCircuitOptions()
                 first = false;
             }
         }
+    }
+    // Millimetre depth, a stranded wire with nonzero local linkage,
+    // and the parallel case outside the scalar query's supported scope.
+    for (bool series : {true, false}) {
+        auto problem = makeProblem();
+        problem->LengthUnits = LengthMillimeters;
+        problem->Depth = 40.;
+        auto &wire = dynamic_cast<CMMaterialProp &>(*problem->blockproplist[0]);
+        wire.Cduct = 58.;
+        wire.LamType = series ? 3 : 0;
+        wire.WireD = 1.;
+        wire.NStrands = 1;
+        dynamic_cast<CMBlockLabel &>(*problem->labellist[0]).Turns = series ? -20 : 1;
+        dynamic_cast<CMCircuit &>(*problem->circproplist[0]).CircType = series ? 1 : 0;
+        auto solver = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession session(ModelDefinition(std::move(problem)), solver);
+        session.setInstancedMesh(makeRing(6));
+        session.setNativeInstanced(true);
+        session.solve();
+        if (!series) {
+            try {
+                NativeMachineOutputs::evaluate(*solver);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            REQUIRE(!solver->nativeOutputExpansions());
+            continue;
+        }
+        const auto c = NativeMachineOutputs::evaluate(*solver).circuits.at(0);
+        FPProc post;
+        REQUIRE(post.OpenNativeDocument(session.model().problem(), *solver));
+        REQUIRE(post.blocklist.at(0).o.im != 0. && c.voltage != 0.);
+        REQUIRE(abs(c.voltage - post.GetVoltageDrop(0)) < 1.e-10);
+        REQUIRE(abs(c.linkage - post.GetFluxLinkage(0)) < 1.e-10);
     }
     return true;
 }
@@ -1088,6 +1139,10 @@ bool testGeometryRefresh(bool native)
         REQUIRE(false);
     } catch (const std::logic_error &) {}
 
+    try {
+        NativeMachineOutputs::evaluate(*backend);
+        REQUIRE(false);
+    } catch (const std::logic_error &) {}
     session.prepareMesh();
     const auto result = session.solve();
     const auto work = session.diagnostics().sync.work;
@@ -1373,11 +1428,23 @@ bool testSymbolicNewton(bool paired)
     const auto b = std::make_shared<ElementPartition>(ElementPartition::byInstance(
         *view, {0,0,0, 1,1,1, 1,1,1, 2,2,2}));
     std::vector<int> observed;
+    std::size_t blocks = 0;
+    const auto local = [&](std::size_t, const NativeLocalBlock &b, const NativeLocalSchur &s) {
+        if (!b.interior || b.rows.size() != b.interior + s.load().size())
+            throw std::runtime_error("wrong local Newton sample");
+        ++blocks;
+    };
     const auto capture = [&](const NativeTraceSample &sample) {
         std::ostringstream out;
         xfemm_test::writeTrace(out, 0, sample);
         if (sample.iteration != static_cast<int>(observed.size()) || out.str().empty())
             throw std::runtime_error("invalid Newton sample");
+        if (blocks != sample.result.reuse.factorBuilds)
+            throw std::runtime_error("missing Newton tile");
+        for (std::size_t i = 0; i < sample.result.fullRows.size(); ++i)
+            if (sample.field[sample.result.fullRows[i]] != sample.result.values[i])
+                throw std::runtime_error("incorrect recovered trace");
+        blocks = 0;
         observed.push_back(sample.result.iterations);
     };
     try {
@@ -1392,7 +1459,11 @@ bool testSymbolicNewton(bool paired)
             if (reject)
                 throw std::runtime_error("reject after first factorisation");
         }, true);
-        cached->setNativeNewtonTraceObserver(capture);
+        try {
+            cached->setNativeNewtonTraceObserver({}, local);
+            REQUIRE(false);
+        } catch (const std::invalid_argument &) {}
+        cached->setNativeNewtonTraceObserver(capture, local);
         if (paired)
             cached->setNativeNewtonTwoWorkers(true);
         for (double drive : {1., 20.}) {
@@ -1455,6 +1526,7 @@ bool testSymbolicNewton(bool paired)
             const auto &steps = cached->nativeSolveReport().first.newtonSteps;
             REQUIRE(!steps.empty());
             REQUIRE(observed.size() == (replacePlan ? 0 : steps.size()));
+            REQUIRE(!blocks);
             for (const auto &step : steps)
                 REQUIRE(step.workers.pairs == 0);
         }
@@ -1555,13 +1627,16 @@ bool testHybridNewton()
 bool testCondensedWarmStart()
 {
     using Status = NativeStaticSolveReport::Status;
-    enum class Mode { Full, Hybrid, Lagged, Direct };
+    enum class Mode { Full, Hybrid, Lagged, Direct, Gram };
     std::vector<Mode> modes{Mode::Full, Mode::Hybrid, Mode::Lagged};
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
     modes.push_back(Mode::Direct);
+#ifdef CHOLMOD_HAS_PARTITION
+    modes.push_back(Mode::Gram);
+#endif
 #endif
     for (const auto mode : modes) {
-        const bool direct = mode == Mode::Direct;
+        const bool direct = mode == Mode::Direct || mode == Mode::Gram;
         const bool lagged = mode == Mode::Lagged;
         auto backend = std::make_shared<FSolverAnalysisBackend>();
         auto fresh = std::make_shared<FSolverAnalysisBackend>();
@@ -1600,6 +1675,10 @@ bool testCondensedWarmStart()
         install(*fresh, {});
         if (lagged || mode == Mode::Hybrid) {
             try {
+                backend->setNativeNewtonLocalGram(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            try {
                 backend->setNativeNewtonCholesky(true);
                 REQUIRE(false);
             } catch (const std::invalid_argument &) {}
@@ -1607,8 +1686,25 @@ bool testCondensedWarmStart()
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
         if (direct)
             backend->setNativeNewtonCholesky(true);
+        if (mode == Mode::Gram) {
+            backend->setNativeNewtonTwoWorkers(true);
+            try {
+                backend->setNativeNewtonLocalGram(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            backend->setNativeNewtonTwoWorkers(false);
+            backend->setNativeNewtonLocalGram(true);
+            try {
+                backend->setNativeNewtonTwoWorkers(true);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+        }
 #else
         if (mode == Mode::Full) {
+            try {
+                backend->setNativeNewtonLocalGram(true);
+                REQUIRE(false);
+            } catch (const std::runtime_error &) {}
             try {
                 backend->setNativeNewtonCholesky(true);
                 REQUIRE(false);
@@ -1661,6 +1757,12 @@ bool testCondensedWarmStart()
             const auto &step = report.first.newtonSteps[i];
             REQUIRE(step.traceSeedUsed == (!direct && !lagged && i == 0));
             REQUIRE(step.direct.factors == (direct ? 1u : 0u));
+            if (mode == Mode::Gram) {
+                REQUIRE(backend->nativeGramPatterns() == 2);
+                REQUIRE(step.symbolicHits == 2 && step.factorBuilds == 2 && !step.factorHits);
+            } else {
+                REQUIRE(!backend->nativeGramPatterns());
+            }
             REQUIRE(step.direct.analyses == (direct && i == 0 ? 1u : 0u));
             REQUIRE(step.fieldSeedUsed == (lagged && i == 0));
             if (lagged) {
@@ -1724,6 +1826,7 @@ bool testCondensedWarmStart()
         // Reinstalling a plan must restore the iterative solver, even on
         // the same partition with a previously accepted direct solution.
         REQUIRE(report.first.newtonSteps.at(0).direct.factors == 0);
+        REQUIRE(!backend->nativeGramPatterns());
         REQUIRE(report.first.linearIterations > 0);
         REQUIRE(backend->nativeOrderingBuildCount() == 1 && !session.materializationCount());
         if (lagged) {

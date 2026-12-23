@@ -8,11 +8,17 @@
 
 namespace femm {
 
+class NativeLocalCholesky;
+namespace trace { struct Analysis; }
+
 // M3 keeps one immutable symbolic LDL^T plan per private domain. No
 // coefficients, loads, trace couplings or numerical factors survive here.
 class NativeSymbolicCache {
     friend class NativeLocalSchur;
     friend class NativeRetainedSystem;
+    friend class FSolverAnalysisBackend;
+    bool gram = false;
+    std::map<std::size_t, std::shared_ptr<const trace::Analysis>> analyses;
     struct Pattern {
         std::vector<mesh::MeshIndex> nodes;
         std::vector<std::pair<std::size_t, std::size_t>> edges;
@@ -25,13 +31,21 @@ class NativeSymbolicCache {
     std::map<std::size_t, std::shared_ptr<const Pattern>> domains;
 };
 
+// Optional replay breakdown. Panel solve excludes scattering the sparse
+// coupling, and update includes only the packed Schur subtraction.
+struct NativeLocalTimings {
+    double load = 0., panel = 0., update = 0.;
+    double conversion = 0., gram = 0.;
+    std::size_t forwardEntries = 0;
+};
+
 // Diagnostic real SPD interior factorisation. All indices presented to the
 // caller stay in the original local order, independent of pivot order.
 class NativeLocalSchur {
 public:
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                      std::size_t panelWidth = 32, bool implicit = false,
-                     NativeSymbolicCache *symbolic = nullptr);
+                     NativeSymbolicCache *symbolic = nullptr, NativeLocalTimings *timings = nullptr);
 
     double coefficient(std::size_t i, std::size_t j) const;
     const std::vector<double> &load() const { return reduced; }
@@ -44,9 +58,10 @@ public:
         std::vector<double>().swap(reduced);
     }
     std::size_t factorBytes() const {
+        if (local) return localBytes;
         return numeric->pivots.size() * sizeof(Pivot) + numeric->lower.size() * sizeof(Entry);
     }
-    std::size_t factorEntries() const { return numeric->pivots.size() + numeric->lower.size(); }
+    std::size_t factorEntries() const { return local ? localEntries : numeric->pivots.size() + numeric->lower.size(); }
     std::size_t packedBytes() const { return packed.size() * sizeof(double); }
     std::size_t panelBytes() const { return panelSize * sizeof(double); }
     bool symbolicHit() const { return reusedPattern; }
@@ -67,6 +82,8 @@ private:
         std::vector<Entry> lower;
     };
     std::shared_ptr<const Factor> numeric;
+    std::shared_ptr<NativeLocalCholesky> local;
+    std::size_t localBytes = 0, localEntries = 0;
     std::size_t traceSize = 0;
     std::vector<double> packed, reduced;
     std::size_t panelSize = 0;
@@ -78,7 +95,7 @@ private:
     friend class NativeBlockCache;
     NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                      std::size_t panelWidth, std::shared_ptr<const Factor> existing, bool implicit,
-                     NativeSymbolicCache *symbolic = nullptr);
+                     NativeSymbolicCache *symbolic = nullptr, NativeLocalTimings *timings = nullptr);
     std::vector<double> condenseLoad(const NativeLocalBlock &block) const;
     void solvePanel(std::vector<double> &values, std::size_t width) const;
 };

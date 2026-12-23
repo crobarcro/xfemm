@@ -88,12 +88,12 @@ only the difference in mean interface clocks gives 64.52 s coarse and
 This isolates the scale of the opportunity without attributing the
 whole observed difference to Cholesky.
 
-**The next bottleneck is local elimination.** It accounts for 43% of
-the coarse total and 64% of the dense total with AMD. First profile
-private numerical factorization separately from multiple-RHS solves,
-Schur updates and insertion. Compare batched dense kernels with the
-current local implementation on identical tangents. The remaining
-interface solve is only 9% / 4% of total time. Keep the existing
+**Local elimination became the main bottleneck.** It accounted for
+43% of the coarse total and 64% of the dense total with AMD. The
+[follow-up](local-replay.md) measures private numerical factorization,
+multiple-RHS solves and sparse Schur updates on identical tangents.
+The remaining interface solve here was only 9% / 4% of total time.
+Keep the existing
 two-worker option independent, with one worker as the default, so an
 outer job pool can control concurrency. This experiment gives no
 evidence for changing that default.

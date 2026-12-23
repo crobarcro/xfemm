@@ -62,7 +62,7 @@ def sizing(density, div):
     return ["--tile-size", str(SIZE[div])] if density == "coarse" else []
 
 
-def directory(root, density, div, steel):
+def directory(root, density, div, steel, *, tiled_input=None):
     path = root / f"{density}-{360//div}-{steel}"
     path.mkdir(parents=True, exist_ok=True)
     name = "radial_machine_sliding" + ("_full" if div == 1 else "") + ".fem"
@@ -74,6 +74,8 @@ def directory(root, density, div, steel):
         name: ((DATA / name).read_bytes() if not dense and not opts["tight"] else
                drawing(div, 28 if dense else 15, DIAMETER[div] if dense else None, **opts)),
     }
+    if tiled_input is not None:
+        inputs[i1.TILED.name] = tiled_input
     for key, value in inputs.items():
         file = path / key
         if file.exists() and file.read_bytes() != value:
@@ -162,29 +164,38 @@ def series_cases(steel, div):
             yield "tiles-gamg", "tiles-seed", "native", "tiles", "warm", True
 
 
-def series_command(data, density, div, steel, case):
+def series_command(data, density, div, steel, case, *, size_divisor=None, sector_reference=False,
+                   benchmark=None):
     label, _, method, plan, mode, petsc = case
     if method == "conventional":
         path, = data.glob("*.fem")
         flags = ["--redraw", str(path)]
     else:
         path = data / i1.TILED.name
-        flags = ["--tiled", str(path), *sizing(density, div)]
+        flags = ["--tiled", str(path), *sizing(density, size_divisor or div)]
     if method == "native" and label != "global":
         flags += ["--template-ordering"]
         if label != "template":
             flags += ["--stiffness-cache", "on", "--batch-volume"]
     if petsc:
         flags += ["--multigrid"]
-    cmd = [i1.BENCH, "--method", method, "--instance-divisor", str(div), *flags,
+    if label in ("tiles-amd", "tiles-gram", "tiles-outputs"):
+        flags.append("--newton-amd")
+    if label in ("tiles-gram", "tiles-outputs"):
+        flags.append("--local-gram")
+    if sector_reference:
+        flags.append("--sector-reference")
+    if label.endswith("-outputs"):
+        flags.append("--native-outputs")
+    cmd = [benchmark or i1.BENCH, "--method", method, "--instance-divisor", str(div), *flags,
            "--matched", steel, plan, mode, str(data / (label + ".bin"))]
     return cmd, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_series(root, density, div, steel, case):
+def run_series(root, density, div, steel, case, *, tiled_input=None, **options):
     label, _, method, plan, mode, petsc = case
-    data = directory(root, density, div, steel)
-    cmd, digest = series_command(data, density, div, steel, case)
+    data = directory(root, density, div, steel, tiled_input=tiled_input)
+    cmd, digest = series_command(data, density, div, steel, case, **options)
     stem = data / label
     marker = stem.with_suffix(".ok")
     identity = json.dumps([digest, cmd])

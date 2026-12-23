@@ -94,6 +94,13 @@ def compare(series, control, *, flux_limits=(1e-8, 1e-4)):
         if scale < 1e-9 or error > 1e-7 + 1e-7 * scale:
             raise ValueError(f"point {i} field mismatch {error}")
         p["max_A"] = max(p.get("max_A", 0.), error)
+    compare_outputs(points, ordinary, flux_limits=flux_limits)
+
+
+def compare_outputs(points, ordinary, *, flux_limits=(1e-8, 1e-4)):
+    if len(points) != len(ordinary):
+        raise ValueError("different number of operating points")
+    for i, (p, ref) in enumerate(zip(points, ordinary)):
         for k, absolute in (("fx", 1e-6), ("fy", 1e-6), ("torque", 1e-7)):
             delta = abs(float(p[k]) - float(ref[k]))
             if delta > absolute + 1e-3 * abs(float(ref[k])):

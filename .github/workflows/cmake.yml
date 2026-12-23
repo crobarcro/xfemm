@@ -13,7 +13,7 @@ env:
   # and boundary-match API. Revert both values to dcm3c/tangle and the merged
   # upstream commit once those changes are upstreamed.
   XFEMM_TANGLE_REPOSITORY: https://github.com/crobarcro/tangle.git
-  XFEMM_TANGLE_REVISION: b5d51ad8639526a83576b42aee5ce1ef82d96e9b
+  XFEMM_TANGLE_REVISION: 9e22684246e7e5b7998bf5b11b4bd6d56bfda5bc
 
 jobs:
   build:
