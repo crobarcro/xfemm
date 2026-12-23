@@ -184,8 +184,9 @@ The denominator uses the faster GAMG ordering at each size. On the
 dense ring template GAMG needed 15,896 linear iterations across 79
 assemblies, versus 4,033 across 79 in the [archived study](newton-amd-summary.csv).
 Global ordering still needed 14,499 iterations on these same new
-triangles. This merits a separate multigrid investigation. The counts
-alone cannot identify a cause. The global control ran later under
+triangles. The [multigrid investigation](https://github.com/crobarcro/xfemm/issues/167)
+tracks possible causes. Iteration counts alone cannot identify a cause.
+The global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its
 entire 39.5% wall-time improvement. Coarse counts were 3,945 template
 and 3,878 global. The direct methods used 81 assemblies coarse and 80
@@ -238,11 +239,29 @@ On the dense concentric ring with FPProc, local elimination fell from
 292.07 to 78.09 s. Factorisation and the Schur products explain most
 of this. At 35.71 s the sparse products alone now cost about as much
 as full assembly (36.83 s). Extracting local blocks cost 14.17 s,
-compared with 17.56 s solving the interface. The next experiment should
-profile the sparse forward products separately from their accumulation,
-then evaluate whether fixed index maps can reduce repeated extraction
-and conversion. Compare memory per concurrent simulation as well as wall
-time. Keep inner parallelism optional for optimisation pools.
+compared with 17.56 s solving the interface.
+
+The [follow-up on sparse Gram products and extraction](gram-study.md)
+used fresh serial controls and the same fields. Mean total seconds
+across two method orders are shown below. The moving comparison for
+reach alone used its own controls. Compare within each pair only.
+
+| Nonlinear ring | Control | Reach alone | Change | Control | Reach + runs + row plan | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse, six points | 35.69 | 32.70 | −8.4% | 35.69 | 31.84 | −10.8% |
+| Dense, six points | 61.22 | 58.62 | −4.2% | 61.22 | 63.82 | +4.2% |
+| Coarse, nine positions | 55.74 | 51.73 | −7.2% | 51.64 | 55.63 | +7.7% |
+| Dense, nine positions | 110.00 | 105.45 | −4.1% | 136.51 | 133.38 | −2.3% |
+
+Reach visits only pivot rows reachable from a coupling column in the
+current LDL factor. It won seven of eight comparisons, with one loss on
+the coarse moving ring. On the dense six-point sweep it visited 1.86%
+of the full scan while preserving all 2.32 billion scalar products.
+Grouping consecutive products and reusing row destinations together
+with reach reduced extraction and Gram time but did not consistently
+reduce total time. The row plan alone held 4.93 MiB per dense concentric
+simulation. Test a fused traversal next. Keep these experiments opt-in
+and inner parallelism optional for optimisation pools.
 
 ### Checks against identical triangles
 
