@@ -150,6 +150,14 @@ addpath(fullfile(pwd, 'mfemm', 'examples'))
 
 ### C++
 
+The C++ backend has an optional [AMD Cholesky interface solver](benchmarks/newton-amd.md#opt-in-from-c)
+for exact Newton. Build with `-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON` and
+call `backend->setNativeNewtonCholesky(true)` after selecting
+`s->setNativeSolver("newton")`. Installing a plan resets the option.
+The measured configuration uses tiles, one worker and one BLAS thread.
+Review the Supernodal and fsolver licenses before redistributing an
+enabled build. All existing solver selections keep their defaults.
+
 Use `AnalysisSession.h`, `FSolverAnalysisBackend.h` and `fpproc.h`.
 C++ takes a typed motion before the angle and a resolved gap identifier.
 
@@ -257,7 +265,7 @@ build recompiles it.
 Use the [fixture generator](../mfemm/testing/radial_machine/generate_tiled_machine_fixture.m)
 in an initialized RNFoundry environment. Write to a new path. For
 the N5 check use RNFoundry `f4d428055cc1b9f4e121a0c2761c819c8dd5fe7f`
-and pinned Tangle `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`.
+and the historical Tangle pin `b5d51ad8639526a83576b42aee5ce1ef82d96e9b`.
 
 ```matlab
 addpath(fullfile(pwd, 'mfemm', 'testing', 'radial_machine'))

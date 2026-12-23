@@ -1486,10 +1486,11 @@ bool FPProc::OpenDocument(string pathname)
     return finalizeSolution();
 }
 
-bool FPProc::finalizeSolution()
+// Native DC callers supply solver-ordered potential and own the harmonic
+// buffers. Existing documents use their mesh nodes and legacy allocation.
+void FPProc::prepareGapHarmonics(const double *nativePotential)
 {
     int i, j, k;
-    double b, bi, br;
 	// figure out amplitudes of harmonics for AGE boundary conditions
     #ifdef DEBUG_FPPROC
     printf("agelist.size: %d\n",agelist.size());
@@ -1520,13 +1521,15 @@ bool FPProc::finalizeSolution()
 		}
 
 		// for present solution
-		agelist[i].brc=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
-		agelist[i].brs=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
-		agelist[i].btc=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
-		agelist[i].bts=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
-		agelist[i].br=(CComplex *)calloc(agelist[i].totalArcElements,sizeof(CComplex));
-		agelist[i].bt=(CComplex *)calloc(agelist[i].totalArcElements,sizeof(CComplex));
-		agelist[i].nh=(int *)calloc(agelist[i].nn,sizeof(int));
+        if (!nativePotential) {
+            agelist[i].brc=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
+            agelist[i].brs=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
+            agelist[i].btc=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
+            agelist[i].bts=(CComplex *)calloc(agelist[i].nn,sizeof(CComplex));
+            agelist[i].br=(CComplex *)calloc(agelist[i].totalArcElements,sizeof(CComplex));
+            agelist[i].bt=(CComplex *)calloc(agelist[i].totalArcElements,sizeof(CComplex));
+            agelist[i].nh=(int *)calloc(agelist[i].nn,sizeof(int));
+        }
 
 		// for previous solution;
 		if (bIncremental == MS_LEGACY_FALSE)
@@ -1626,7 +1629,7 @@ bool FPProc::finalizeSolution()
 			}
 
 			for(kk=0;kk<10;kk++)
-				a[kk]=meshnode[nn[kk]].A*ww[kk];
+				a[kk]=(nativePotential ? CComplex(nativePotential[nn[kk]]) : meshnode[nn[kk]].A)*ww[kk];
 
 			// A at the center of the element
 			if (agelist[i].BdryFormat==0)
@@ -1719,6 +1722,14 @@ bool FPProc::finalizeSolution()
 			}
 		}
 	}
+
+}
+
+bool FPProc::finalizeSolution()
+{
+    int i, j, k;
+    double b, bi, br;
+    prepareGapHarmonics(nullptr);
 
     #ifdef DEBUG_FPPROC
     printf("Scaling length units\n");
@@ -4955,10 +4966,20 @@ void FPProc::GetFillFactor(int lbl)
 
     CMMaterialProp* bp = &blockproplist[blocklist[lbl].BlockType];
     CMBlockLabel* bl= &blocklist[lbl];
-    double lc=LengthConv[LengthUnits]*LengthConv[LengthUnits];
-    double atot,awire,w,d,o,fill,dd,W,R,c1,c2,c3,c4;
-    atot=awire=w=d=o=fill=dd=W=R=c1=c2=c3=c4=0;
-    int i,wiretype;
+    double area = 0.;
+    if (bp->LamType >= 3) {
+        const double lc = LengthConv[LengthUnits]*LengthConv[LengthUnits];
+        for (int i = 0; i < static_cast<int>(meshelem.size()); ++i)
+            if (meshelem[i].lbl == lbl) area += ElmArea(i) * lc;
+    }
+    setConductorProperties(bl, bp, area);
+}
+
+void FPProc::setConductorProperties(CMBlockLabel *bl, const CMMaterialProp *bp, double atot)
+{
+    double awire,w,d,o,fill,dd,W,R,c1,c2,c3,c4;
+    awire=w=d=o=fill=dd=W=R=c1=c2=c3=c4=0;
+    int wiretype;
     CComplex ufd,ueff,ofd;
 
     // default values
@@ -4969,12 +4990,7 @@ void FPProc::GetFillFactor(int lbl)
     bl->o=bp->Cduct;
     bl->mu=0.;
 
-    if (blockproplist[blocklist[lbl].BlockType].LamType<3) return;
-
-    // compute total area of associated block
-    for(i=0,atot=0; i<(int)meshelem.size(); i++)
-        if(meshelem[i].lbl==lbl) atot+=ElmArea(i)*lc;
-    if (atot==0) return;
+    if (bp->LamType < 3 || atot == 0.) return;
 
     wiretype=bp->LamType-3;
     // wiretype = 0 for magnet wire

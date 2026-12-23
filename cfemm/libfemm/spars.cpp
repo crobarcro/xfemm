@@ -473,6 +473,50 @@ void CBigLinProb::SetValue(int i, double x)
     b[i]=Get(i,i)*x;
 }
 
+void CBigLinProb::SetValues(const std::vector<std::pair<int, double>> &values)
+{
+    // For few or narrow constraints a full traversal costs more than
+    // scanning the bands. A zero bandwidth means a full column search.
+    if (values.size() <= 1 || (bdw > 0 && values.size() <= static_cast<std::size_t>(n / bdw))) {
+        for (const auto &v : values)
+            SetValue(v.first, v.second);
+        return;
+    }
+
+    // M stores only the upper triangle. Index earlier rows for just the
+    // constrained columns, once per batch. No pointers survive reassembly.
+    std::vector<int> slot(n, -1);
+    int count = 0;
+    for (const auto &v : values)
+        if (slot[v.first] == -1)
+            slot[v.first] = count++;
+    std::vector<std::vector<std::pair<int, CEntry *>>> incoming(count);
+    for (int row = 0; row < n; ++row)
+        for (CEntry *e = M[row]->next; e; e = e->next) {
+            const int index = slot[e->c];
+            if (index >= 0 && (!bdw || e->c - row <= bdw))
+                incoming[index].emplace_back(row, e);
+        }
+
+    // Replay in the original order, including duplicate endpoints. An
+    // eliminated edge shifts the opposite RHS only on its first visit.
+    // Preserve SetValue's half-open [i-bdw, i+bdw) search interval.
+    for (const auto &v : values) {
+        const int i = v.first;
+        const auto eliminate = [&](int row, CEntry *e) {
+            if (e->x != 0.) {
+                b[row] -= e->x * v.second;
+                e->x = 0.;
+            }
+        };
+        for (const auto &entry : incoming[slot[i]])
+            eliminate(entry.first, entry.second);
+        for (CEntry *e = M[i]->next; e && (!bdw || e->c - i < bdw); e = e->next)
+            eliminate(e->c, e);
+        b[i] = M[i]->x * v.second;
+    }
+}
+
 void CBigLinProb::Wipe()
 {
     int i;

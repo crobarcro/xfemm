@@ -1,4 +1,7 @@
 #include "NativeRetainedSystem.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeTraceCholesky.h"
+#endif
 #include "mesh/ElementPartition.h"
 
 #include <algorithm>
@@ -203,6 +206,8 @@ void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBloc
                 ++reuse.schurBuilds;
         }
     }
+    if (observeSchur)
+        observeSchur(domain, block, *schur);
     ++reuse.loadBuilds;
     const auto &rhs = fresh ? fresh->load() : projected;
     for (std::size_t j = 0; j < trace.size(); ++j) {
@@ -301,8 +306,11 @@ void NativeRetainedSystem::reserveSignedEdges()
 // that acquired a new neighbour during signed averaging.
 NativeRetainedSystem NativeRetainedSystem::extractNewton(
     LinearSystemBackend<double> &field, const std::vector<std::size_t> &owners,
-    NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers)
+    NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers,
+    const NativeSchurObserver &observe)
 {
+    if (observe && linear)
+        throw std::invalid_argument("local capture requires exact Newton");
     if ((symbolic || twoWorkers) && linear)
         throw std::invalid_argument("conflicting Newton reuse policies");
     if (field.dimension() <= 0 || owners.size() != static_cast<std::size_t>(field.dimension()))
@@ -328,6 +336,7 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
     }
     NativeRetainedSystem system(owners.size(), std::move(retained), NativeRecovery::KeepFactors, linear);
     system.symbolicCache = symbolic;
+    system.observeSchur = observe;
     for (int row : system.full)
         system.addLoad(row, field.rhs()[row]);
     // Constrained trace entries and loads are already complete. Leave
@@ -422,15 +431,18 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
 NativeRetainedResult NativeRetainedSystem::solveNewtonStep(
     LinearSystemBackend<double> &field, LinearSystemBackend<double> &trace,
     const std::vector<std::size_t> &owners, double precision, NativeSymbolicCache *symbolic,
-    NativeBlockCache *linear, const std::vector<double> *fullSeed, bool twoWorkers)
+    NativeBlockCache *linear, const std::vector<double> *fullSeed, bool twoWorkers, trace::Direct *cholesky,
+    const NativeSchurObserver &observe)
 {
+    if (cholesky && (linear || fullSeed))
+        throw std::invalid_argument("direct trace requires exact Newton without a linear seed");
     // Do not publish half a pair if either factorisation or recovery fails.
     NativeSymbolicCache staged;
     if (twoWorkers && symbolic)
         staged = *symbolic;
     auto system = extractNewton(field, owners, twoWorkers && symbolic ? &staged : symbolic,
-                                linear, twoWorkers);
-    auto result = system.solve(trace, precision, &field, fullSeed);
+                                linear, twoWorkers, observe);
+    auto result = system.solve(trace, precision, &field, fullSeed, cholesky);
     // Only the next step of this attempt can see the operators. A failed
     // full residual check aborts the attempt and discards the cache.
     system.commitReuse();
@@ -465,11 +477,60 @@ std::vector<int> NativeRetainedSystem::coalesceUpper()
     return sizes;
 }
 
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+// Read the constrained backend, preserving structural zeros. Sorted upper
+// CSR is lower CSC, so CHOLMOD needs no explicit transpose or expansion.
+static NativeTraceStatistics solveDirect(trace::Direct &solver, LinearSystemBackend<double> &backend,
+                                         const std::vector<int> &rows, const std::vector<int> &sizes)
+{
+    const auto start = RetainedClock::now();
+    trace::Pattern pattern;
+    pattern.rows = rows;
+    pattern.offsets.resize(rows.size() + 1);
+    const auto capacity = (std::accumulate(sizes.begin(), sizes.end(), std::size_t{}) + rows.size()) / 2;
+    pattern.columns.reserve(capacity);
+    trace::Values values;
+    values.reserve(capacity);
+    int lastRow = -1, lastColumn = -1;
+    backend.for_each_matrix_entry([&](int row, int col, double value) {
+        if (row < 0 || col < row || col >= static_cast<int>(rows.size()) || row < lastRow ||
+            (row == lastRow && col <= lastColumn) || !std::isfinite(value) ||
+            values.size() >= std::numeric_limits<int>::max())
+            throw std::runtime_error("invalid upper triangle for Newton Cholesky");
+        lastRow = row;
+        lastColumn = col;
+        ++pattern.offsets[row + 1];
+        pattern.columns.push_back(col);
+        values.push_back(value);
+    });
+    std::partial_sum(pattern.offsets.begin(), pattern.offsets.end(), pattern.offsets.begin());
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        if (pattern.offsets[i] == pattern.offsets[i+1] || pattern.columns[pattern.offsets[i]] != int(i))
+            throw std::runtime_error("missing Newton Cholesky diagonal");
+    const auto &rhs = backend.rhs();
+    trace::Values b(rhs.begin(), rhs.end());
+    NativeTraceStatistics stats;
+    stats.conversionSeconds = trace::seconds(start);
+    const auto result = solver.solve(pattern, values, b.data());
+    std::copy(result.x.begin(), result.x.end(), backend.solution().begin());
+    stats.analyses = result.analyses;
+    stats.factors = 1;
+    stats.slots = result.factorSlots;
+    stats.analysisSeconds = result.setup;
+    stats.factorSeconds = result.factor;
+    stats.solveSeconds = result.solve;
+    return stats;
+}
+#endif
+
 NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &backend,
                                                   double precision,
                                                   LinearSystemBackend<double> *field,
-                                                  const std::vector<double> *fullSeed)
+                                                  const std::vector<double> *fullSeed,
+                                                  trace::Direct *cholesky)
 {
+    if (cholesky && (policy == NativeRecovery::Implicit || fullSeed))
+        throw std::invalid_argument("incompatible direct interface options");
     if (fullSeed && (!field || fullSeed->size() != compact.size() ||
         !std::all_of(fullSeed->begin(), fullSeed->end(), [](double v) { return std::isfinite(v); })))
         throw std::invalid_argument("invalid full seed for retained solve");
@@ -531,11 +592,19 @@ NativeRetainedResult NativeRetainedSystem::solve(LinearSystemBackend<double> &ba
         for (std::size_t i = 0; i < full.size(); ++i)
             backend.solution()[i] = (*fullSeed)[full[i]];
     }
-    const auto report = backend.solve(options);
+    if (cholesky) {
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+        result.direct = solveDirect(*cholesky, backend, full, sizes);
+#else
+        throw std::runtime_error("Newton Cholesky unavailable");
+#endif
+    } else {
+        const auto report = backend.solve(options);
+        if (!report.converged)
+            throw std::runtime_error("retained linear solve failed");
+        result.iterations = report.iterations;
+    }
     result.solveSeconds = std::chrono::duration<double>(RetainedClock::now() - start).count();
-    if (!report.converged)
-        throw std::runtime_error("retained linear solve failed");
-    result.iterations = report.iterations;
     result.fullRows = full;
     const auto &x = backend.solution();
     result.values.assign(x.begin(), x.end());

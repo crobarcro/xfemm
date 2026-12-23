@@ -28,6 +28,7 @@
 #include "femmconstants.h"
 #include "femmcomplex.h"
 #include "fsolver.h"
+#include "FSolverAnalysisBackend.h"
 #include "NativeDofPartition.h"
 #include "NativePartitionChanges.h"
 #include "NativeLocalBlock.h"
@@ -367,6 +368,16 @@ double checkNewtonSolution(const femm::LinearSystemBackend<double> &field,
 
 } // namespace
 
+std::vector<femmsolver::CAirGapElement>
+femm::FSolverAnalysisBackend::nativeOutputAirGaps() const
+{
+    auto gaps = buildAirGapElements(*m_nativeView);
+    if (gaps.size() != m_nativeView->airGaps().size())
+        throw std::logic_error("invalid native output air gap");
+    applyAirGapPositions(gaps, m_nativeAirGapPositions);
+    return gaps;
+}
+
 int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                             const std::vector<std::size_t> &instanceLabelBase,
                             femm::LinearSystemBackend<double> &L,
@@ -386,7 +397,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     if (snapshot && (!partition || newton))
         throw std::invalid_argument("partition trace requires a linear partition");
     if (newton && (!partition || (!newton->lagged && !newton->createTrace) || retainedBackend || observe ||
-                   (newton->twoWorkers && (newton->hybrid || newton->lagged)) ||
+                   ((newton->twoWorkers || newton->cholesky) && (newton->hybrid || newton->lagged)) ||
                    (newton->lagged && (newton->symbolic || newton->hybrid)) ||
                    blockCache || (seed && !checkNonlinearResidual) || qualifyLinear ||
                    newton->warmAssemblyLimit < 1 ||
@@ -721,6 +732,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
     bool smallUpdate = false;
     bool lastStepWasCorrection = false;
     std::vector<double> correctionRhs;
+    std::vector<std::pair<int, double>> segmentValues;
 
     using Timer = std::chrono::steady_clock;
     const auto nonlinearStart = Timer::now();
@@ -745,6 +757,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     nodeCount, blocks->retainedRows(mapped), recovery, blockCache);
         }
 
+        const auto gapStart = Timer::now();
         // Air-gap element contributions.
         for (std::size_t i = 0; i < ages.size(); ++i) {
             double MG[10][10];
@@ -1019,7 +1032,8 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         }
 
         // Volume element contributions.
-        const auto volumeStart = std::chrono::steady_clock::now();
+        const auto volumeStart = Timer::now();
+        report.airGapAssemblySeconds += std::chrono::duration<double>(volumeStart - gapStart).count();
         const auto iterate = L.solution();
         const auto evaluate = [&](std::size_t e, const Batch *batch) -> ElementContribution {
             const std::array<int, 3> &n = elementNodes[e];
@@ -1290,13 +1304,13 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 scatterElement(L, elementNodes[e], local);
             });
         }
-        report.volumeAssemblySeconds += std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - volumeStart).count();
+        const auto prescribedStart = Timer::now();
+        report.volumeAssemblySeconds += std::chrono::duration<double>(prescribedStart - volumeStart).count();
         report.stiffnessReuses += eligible - (iteration == 0 ? report.stiffnessEntries : 0);
 
-        const auto prescribe = [&](int row, double value) {
+        const auto recordPrescription = [&](int row, double value) {
             if (snapshot) snapshot->prescribed.emplace_back(row, value);
-            L.set_value(row, value);
+            ++report.prescribedValues;
             if (retained)
                 retained->prescribe(row, value);
         };
@@ -1312,11 +1326,16 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             L.rhs()[mapped(i)] += current;
             if (retained)
                 retained->addLoad(mapped(i), current);
-            if (nodeproplist[marker].J.re == 0 && nodeproplist[marker].J.im == 0)
-                prescribe(mapped(i), nodeproplist[marker].A.re / c);
+            if (nodeproplist[marker].J.re == 0 && nodeproplist[marker].J.im == 0) {
+                const double value = nodeproplist[marker].A.re / c;
+                L.set_value(mapped(i), value);
+                recordPrescription(mapped(i), value);
+            }
         }
 
-        // Fixed boundary conditions along segments.
+        // Only segment values are consecutive. Keep the point operations
+        // above interleaved with point currents in their original order.
+        segmentValues.clear();
         for (std::size_t e = 0; e < elementCount; ++e) {
             const std::array<int, 3> &nodes = elementNodes[e];
             for (int j = 0; j < 3; ++j) {
@@ -1343,11 +1362,19 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                                 theta * lineproplist[side].A2;
                     }
                     value *= std::cos(lineproplist[side].phi * DEG);
-                    prescribe(node, value / c);
+                    segmentValues.emplace_back(node, value / c);
+                    recordPrescription(node, value / c);
                 }
             }
         }
 
+        report.segmentValues += segmentValues.size();
+        const auto eliminationStart = Timer::now();
+        L.set_values(segmentValues);
+        const auto periodicStart = Timer::now();
+        report.segmentEliminationSeconds += std::chrono::duration<double>(periodicStart - eliminationStart).count();
+        report.prescribedSeconds += std::chrono::duration<double>(periodicStart - prescribedStart).count();
+        report.periodicPairs += view.periodicConstraints().size();
         // Ordinary periodic and antiperiodic constraints.
         for (const auto &constraint : view.periodicConstraints()) {
             const bool anti = constraint.periodicity == femm::mesh::SolverMesh::Periodicity::Antiperiodic;
@@ -1356,9 +1383,10 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 retained->constrain(mapped(constraint.first), mapped(constraint.second), anti);
         }
 
+        const auto assemblyEnd = Timer::now();
+        report.periodicSeconds += std::chrono::duration<double>(assemblyEnd - periodicStart).count();
         ++report.assemblies;
-        planarStatistics.assemblySeconds +=
-            std::chrono::duration<double>(Timer::now() - assemblyStart).count();
+        planarStatistics.assemblySeconds += std::chrono::duration<double>(assemblyEnd - assemblyStart).count();
         ++planarStatistics.assemblies;
         if (staticAssemblyObserver)
             staticAssemblyObserver(L);
@@ -1405,7 +1433,9 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
         const bool solveCorrection = verifyResidual && smallUpdate;
         const bool checkingSeed = seeded && iteration == 0;
         if (newton || solveCorrection || lastStepWasCorrection || checkingSeed) {
+            const auto residualStart = Timer::now();
             const double norm = relativeEquationResidual(L, correctionRhs);
+            report.residualSeconds += std::chrono::duration<double>(Timer::now() - residualStart).count();
             if (iteration == 0)
                 report.initialNonlinearResidual = norm;
             if (!std::isfinite(norm)) {
@@ -1485,10 +1515,12 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                     step.pcgResidual = recovered.residual;
                     step.snapshotSeconds = recovered.implicit.snapshotSeconds;
                 } else {
-                    step.traceSeedUsed = guess != nullptr;
+                    // A warm field still seeds Newton. Direct solves need no trace guess.
+                    step.traceSeedUsed = guess != nullptr && !newton->cholesky;
                     recovered = femm::NativeRetainedSystem::solveNewtonStep(
                         L, *trace, newtonOwners, options.tolerance, newton->symbolic,
-                        newton->hybrid ? &hybridBlocks : nullptr, guess, newton->twoWorkers);
+                        newton->hybrid ? &hybridBlocks : nullptr, step.traceSeedUsed ? guess : nullptr,
+                        newton->twoWorkers, newton->cholesky, newton->observeSchur);
                 }
             } catch (const std::runtime_error &) {
                 if (!seeded)
@@ -1497,6 +1529,7 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
                 return 0;
             }
             step.iterations = recovered.iterations;
+            step.direct = recovered.direct;
             step.factorBuilds = recovered.reuse.factorBuilds;
             step.symbolicBuilds = recovered.reuse.symbolicBuilds;
             step.symbolicHits = recovered.reuse.symbolicHits;
@@ -1527,6 +1560,15 @@ int FSolver::Static2DNative(const femm::mesh::LogicalMeshView &view,
             if (newton->verifySteps)
                 step.equationError = checkNewtonSolution(L, reference);
             linear.converged = true;
+            if (newton->observeTrace && trace) {
+                femm::NativeTraceSample sample{iteration, solveCorrection, options.tolerance,
+                                               recovered, trace->rhs(), L.solution(), {}};
+                sample.upper.reserve(recovered.upperEntries);
+                trace->for_each_matrix_entry([&](int row, int column, double value) {
+                    sample.upper.push_back({row, column, value});
+                });
+                newton->observeTrace(sample);
+            }
             linear.iterations = step.iterations;
         } else {
             linear = L.solve(options);

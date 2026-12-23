@@ -19,6 +19,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,6 +121,7 @@ struct PetscImpl
     int n = 0;
     double precision = 1e-8;
     bool reusableMultigrid = false;
+    MatrixAssemblyStatistics assembly;
     bool assembled = false;
     bool auxTouched = false;
 };
@@ -132,7 +134,7 @@ bool create_matrix(const PetscImpl &impl, Mat &mat)
     // A distant periodic or air-gap coupling can make the band very wide.
     // Reserve a modest stencil per row and allow growth without adding
     // structural zeros (periodic constraints traverse the stored entries).
-    const PetscInt initial_nnz = std::min<PetscInt>(impl.n, 16);
+    const PetscInt initial_nnz = std::min<PetscInt>(impl.n, PetscLinearSystemBackend<double>::DefaultRowCapacity);
     Mat created = nullptr;
     const PetscErrorCode ierr =
         MatCreateSeqAIJ(PETSC_COMM_SELF, impl.n, impl.n, initial_nnz,
@@ -168,8 +170,15 @@ void assemble(PetscImpl &impl)
     for (Mat m : mats)
         if (m)
         {
+            using Clock = std::chrono::steady_clock;
+            const auto start = Clock::now();
             MatAssemblyBegin(m, MAT_FINAL_ASSEMBLY);
+            const auto middle = Clock::now();
             MatAssemblyEnd(m, MAT_FINAL_ASSEMBLY);
+            const auto end = Clock::now();
+            ++impl.assembly.count;
+            impl.assembly.beginSeconds += std::chrono::duration<double>(middle - start).count();
+            impl.assembly.endSeconds += std::chrono::duration<double>(end - middle).count();
         }
     impl.assembled = true;
 }
@@ -212,7 +221,8 @@ bool PetscLinearSystemBackend<Scalar>::createWithRowSizes(const std::vector<int>
         return false;
     m_impl->rowSizes.assign(sizes.begin(), sizes.end());
     const bool ok = create(static_cast<int>(sizes.size()), 0);
-    m_impl->rowSizes.clear();
+    // The AIJ matrix owns its storage now. Release the temporary row hints.
+    std::vector<PetscInt>().swap(m_impl->rowSizes);
     return ok;
 }
 
@@ -222,6 +232,7 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
 {
     PetscImpl &impl = *m_impl;
     impl.n = dimension;
+    impl.assembly = {};
     impl.precision = 1e-8;
     impl.assembled = false;
     impl.auxTouched = false;
@@ -293,6 +304,16 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
     }
 
     return true;
+}
+
+template <typename Scalar>
+MatrixAssemblyStatistics PetscLinearSystemBackend<Scalar>::assemblyStatistics() const
+{
+    auto stats = m_impl->assembly;
+    MatInfo info{};
+    if (m_impl->A && !MatGetInfo(m_impl->A, MAT_LOCAL, &info))
+        stats.reallocations = static_cast<std::size_t>(info.mallocs);
+    return stats;
 }
 
 template <typename Scalar>

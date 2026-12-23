@@ -35,6 +35,8 @@ template <typename Scalar>
 class PetscLinearSystemBackend : public LinearSystemBackend<Scalar>
 {
 public:
+    static constexpr int DefaultRowCapacity = 16;
+
     PetscLinearSystemBackend();
     ~PetscLinearSystemBackend() override;
 
@@ -43,6 +45,7 @@ public:
     bool create(int dimension, int bandwidth, int node_count = -1) override;
     bool createWithRowSizes(const std::vector<int> &sizes) override;
     int dimension() const override;
+    MatrixAssemblyStatistics assemblyStatistics() const override;
 
     void wipe() override;
 

@@ -1,19 +1,76 @@
 """Run with python3 -B docs/benchmarks/test_native_qualification.py."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
 
-from fixed_motion import ANGLES, LIMIT, check_coordinates, check_pairs, check_settings, recipe, validate_curve
+from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
+                          check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import local_replay
+from trace_replay import report_case, write_csv
 from native_newton_qualification import check_work
 from linear_sweep import sustained
 from matched import COUNTS, COLD_ORDERS, check_size, cold_cases, series_cases
 from matched_report import compare_mesh, check_work as check_matched_work
 from motion_cost import COARSE, check_point, summarize, check_anchor
+from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_local_replay(self):
+        expected = [(0, 0, 0, part) for part in ("rotor", "stator")]
+        rows = []
+        for part, tiles, n in (("rotor", 6, 6408), ("stator", 36, 90036)):
+            row = dict.fromkeys(local_replay.CLOCKS + local_replay.ERRORS, 0.)
+            row.update(part=part, tiles=tiles, private_rows=n, analyses=tiles, point=0, step=0,
+                       correction=0, factor_entries=1000, forward_entries=200, factor_s=.2, total_s=.5)
+            rows.append(row)
+        check = lambda data: local_replay.summarize(data, expected, "coarse", "metis-gram")
+        self.assertEqual(check(rows)["factors"], 42)
+        with self.assertRaises(ValueError):
+            check(rows[:1])
+        for key, bad in (("part", "rotor"), ("analyses", 0), ("private_rows", 90035),
+                         ("residual", 1.e-7), ("load_error", float("nan")), ("total_s", .1),
+                         ("forward_entries", 0)):
+            with self.assertRaises(ValueError, msg=key):
+                check([rows[0], dict(rows[1], **{key: bad})])
+
+    def test_trace_replay(self):
+        identity = (1, 0, 1, 3, 5, 9)
+        expected = [(identity, True, True)]
+        record = dict(pose=1, step=0, correction=1, rows=3, upper=5, reference_its=9,
+                      iterations=0, analyses=1, factor_entries=5, factor_slots=6,
+                      setup_s=.01, factor_s=.02, solve_s=.01, total_s=.04,
+                      reference_residual=1e-12, residual=1e-14, max_scaled=1e-13, relative_l2=1e-10)
+        with TemporaryDirectory() as root:
+            prefix = Path(root) / "replay"
+            prefix.with_suffix(".time").write_text("0.12 12000")
+            write_csv(prefix.with_suffix(".csv"), [record])
+            self.assertEqual(report_case(prefix, "amd", expected)[1]["analyses"], 1)
+            # A tiny correction can pass an absolute test and still be wrong.
+            for edit in (dict(relative_l2=1e-4), dict(residual=float("nan")), dict(analyses=0),
+                         dict(correction=0), dict(reference_its=10)):
+                write_csv(prefix.with_suffix(".csv"), [dict(record, **edit)])
+                with self.assertRaises(ValueError):
+                    report_case(prefix, "amd", expected)
+
+    def test_outer_pool(self):
+        cases = [(variant, slots) for _, variant, slots, _ in pool_schedule()]
+        self.assertEqual(cases[:3], [("exact", 4), ("paired", 2), ("paired", 4)])
+        self.assertEqual(cases[:3], cases[:2:-1])
+        clocks = dict(wall_s=20., cpu_s=60., cpus=[0, 1, 2, 3])
+        result = pool_totals(1, "paired", 2, clocks, [10.] * 4)
+        self.assertEqual(result["max_solver_workers"], 4)
+        self.assertEqual(result["sweeps_per_hour"], 720.)
+        self.assertEqual(result["mean_busy_cpus"], 3.)
+        self.assertEqual(result["cpu_s_per_sweep"], 15.)
+        for durations in ([10.] * 3, [11.] * 4, [2., 2., 2., 21.]):
+            with self.assertRaises(ValueError):
+                pool_totals(1, "paired", 2, clocks, durations)
+
     def test_drive(self):
         self.assertEqual(len(schedule(6, "loads")), 6)
         self.assertEqual(len(schedule(1, "loads")), 7)
@@ -122,6 +179,14 @@ class QualificationTests(unittest.TestCase):
 
         moved = dict(row, angle_deg=3.75, views=3, seed=0)
         check_point(moved, "exact", 1, angles=ANGLES, moving=True)
+        amd = dict(moved, variant="amd", iterations=0, trace_factors=5, trace_analyses=1,
+                   corrections=1, trace_slots=20000, trace_convert_s=.01, trace_analyse_s=.02,
+                   trace_factor_s=.1, trace_solve_s=.01, trace_s=.15)
+        check_point(amd, "amd", 1, angles=ANGLES, moving=True)
+        for bad in (dict(trace_factors=4), dict(trace_analyses=2), dict(iterations=1),
+                    dict(corrections=0), dict(trace_s=.12), dict(trace_slots=0)):
+            with self.assertRaises(ValueError):
+                check_point(dict(amd, **bad), "amd", 1, angles=ANGLES, moving=True)
         coarse = dict(moved, nodes=101784, rows=5340)
         check_point(coarse, "exact", 1, angles=ANGLES, moving=True, mesh=COARSE)
         with self.assertRaises(ValueError):
@@ -162,6 +227,44 @@ class QualificationTests(unittest.TestCase):
                     "clearance_m", "trial_peak_T", "peak_T"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check_settings(dict(p, **{key: LIMIT+.01 if key.endswith("_T") else 0}))
+
+    def profile_point(self):
+        p = dict.fromkeys(("iterations", "residual", "fx", "fy", "torque", "peak_T",
+                           "trial_peak_T", "h1_reuses", "batches", "current0", "current1",
+                           "current2", "flux0", "flux1", "flux2", "voltage0", "voltage1",
+                           "voltage2", "periodic_pairs", "mat_mallocs"), "0")
+        p.update(variant="gamg", assemblies="1", mat_assemblies="721", prescribed="720",
+                 assembly_s=.5, age_s=.1, volume_s=.2, prescribed_s=.1, periodic_s=0., mat_end_s=.02)
+        return p
+
+    def test_segment_elimination(self):
+        p = dict(self.profile_point(), variant="packed", full_R="0", trace_R="0", private_R="0",
+                 segment_s=.001, segment_values="720", bandwidth="212476", mat_assemblies="0", mat_end_s=0.)
+        fields = np.zeros((1, 3, 2))
+        before = ([dict(p, segment_s=.09)], fields)
+        check_boundary(([p], fields), before)
+        coarse = dict(p, bandwidth="91665")
+        check_boundary(([coarse], fields), ([dict(coarse, segment_s=.09)], fields), mesh=COARSE)
+        with self.assertRaises(ValueError):
+            check_boundary(([p], fields), before, mesh=COARSE)
+        with self.assertRaises(ValueError):
+            check_boundary(([coarse], fields), ([coarse], fields))
+        for key, value in (("bandwidth", "0"), ("segment_values", "719"), ("prescribed", "719"),
+                           ("segment_s", .2), ("residual", "1e-16"), ("full_R", "1e-16")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_boundary(([dict(p, **{key: value})], fields), before)
+
+    def test_air_gap_preallocation(self):
+        p = self.profile_point()
+        fields = np.zeros((1, 3, 2))
+        before = ([dict(p, mat_mallocs="1440")], fields)
+        check_preallocation(([p], fields), before)
+        for key, value in (("mat_mallocs", "1440"), ("mat_assemblies", "720"),
+                           ("age_s", .4), ("iterations", "1"), ("voltage2", "1e-14")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_preallocation(([dict(p, **{key: value})], fields), before)
+        with self.assertRaises(ValueError):
+            check_preallocation(([p], -fields), before)
 
     def test_paired_newton(self):
         control = dict.fromkeys(("iterations", "residual", "full_R", "trace_R", "private_R",

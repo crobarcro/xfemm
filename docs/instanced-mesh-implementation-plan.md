@@ -760,6 +760,11 @@ bonded magnets keep the annealed steel inside its published DC range.
 Treat this as a separate numerical workload for the O2 decision.
 Physical qualification of the original nonlinear ring remains open.
 
+Keep local parallelism opt-in and serial execution available to outer
+optimisers. The [coarse-ring and pool measurements](benchmarks/coarse-packed-boundary.md)
+show why the duration of one solve and throughput across independent
+simulations need separate comparisons. A new Newton plan starts serially.
+
 Use three independent checks. First compare with the materialised and
 ordinary native solutions on identical distorted triangles. Then compare
 physical observables with a separately drawn full annulus. Finally compare

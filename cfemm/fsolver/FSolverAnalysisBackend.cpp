@@ -6,6 +6,10 @@
 #include "CMaterialProp.h"
 #include "CPointProp.h"
 #include "linsolve/backend_factory.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeTraceCholesky.h"
+#endif
+#include "linsolve/PetscLinearSystemBackend.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +19,32 @@
 namespace femm {
 namespace {
 using Clock = std::chrono::steady_clock;
+
+// A sliding five-point window on each ring normally reaches nine distinct
+// columns per side over all windows containing a node. Reserve these on top
+// of the usual volume allowance, without inserting structural zeros. PETSc
+// can still grow exceptional rows (e.g. after periodic row unions).
+std::vector<int> airGapRowSizes(const mesh::LogicalMeshView &view,
+                                const std::vector<std::size_t> &ordering)
+{
+    constexpr int volume = PetscLinearSystemBackend<double>::DefaultRowCapacity;
+    constexpr int gap = 2 * (2 * 5 - 1);
+    const int n = static_cast<int>(view.nodeCount());
+    std::vector<int> sizes(view.nodeCount(), std::min(n, volume));
+    const auto reserve = [&](std::size_t node) {
+        const auto row = ordering.empty() ? node : ordering.at(node);
+        sizes.at(row) = std::min(n, volume + gap);
+    };
+    for (const auto &age : view.airGaps()) {
+        // Motion can regenerate quadrature from the rings. Fixed stencils
+        // can also be supplied without ring topology.
+        for (const auto &point : age.innerRing) reserve(point.node);
+        for (const auto &point : age.outerRing) reserve(point.node);
+        for (const auto &point : age.quadraturePoints)
+            for (auto node : point.nodes) reserve(node);
+    }
+    return sizes;
+}
 
 template<class Target, class Source>
 Target magneticCopy(const std::unique_ptr<Source> &source, const char *description)
@@ -161,6 +191,30 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
             if (gap.positionRings(entry.second.innerAngle, entry.second.outerAngle))
                 ++m_couplingRegenerations;
         }
+}
+
+void FSolverAnalysisBackend::setNativeNewtonCholesky(bool enabled)
+{
+    if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+        throw std::invalid_argument("Cholesky requires an exact Newton partition");
+#ifndef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (enabled)
+        throw std::runtime_error("Newton Cholesky requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#endif
+    m_newtonCholesky = enabled;
+}
+
+void FSolverAnalysisBackend::setNativeNewtonLocalGram(bool enabled)
+{
+    if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton || m_twoWorkers || !m_symbolicCache))
+        throw std::invalid_argument("sparse Gram requires serial exact Newton with symbolic reuse");
+#ifndef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (enabled)
+        throw std::runtime_error("sparse Gram requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#endif
+    if (enabled != m_newtonGram && m_symbolicCache)
+        m_symbolicCache.emplace();
+    m_newtonGram = enabled;
 }
 
 void FSolverAnalysisBackend::configureNativeMethod(
@@ -565,7 +619,10 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     if (m_nativeMultigrid && !system->enableReusableMultigrid())
         throw std::invalid_argument("native multigrid requires the PETSc backend");
     system->set_precision(m_solver->Precision);
-    if (!system->create(m_solver->NumNodes, bandwidth))
+    const bool created = kind == BackendKind::Petsc && !view.airGaps().empty()
+        ? system->createWithRowSizes(airGapRowSizes(view, ordering))
+        : system->create(m_solver->NumNodes, bandwidth);
+    if (!created)
         return false;
     // CG tests a preconditioned residual. With GAMG, permeability contrast
     // can hide errors in the final nonlinear load at the usual ILU tolerance.
@@ -580,9 +637,20 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     };
     std::unique_ptr<LinearSystemBackend<double>> retained;
     NativeNewtonCondensation newton;
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    std::unique_ptr<trace::Direct> direct;
+    if (m_newtonCholesky) {
+        if (m_nativeMultigrid)
+            throw std::invalid_argument("interface Cholesky cannot use GAMG");
+        direct = std::make_unique<trace::Direct>();
+        newton.cholesky = direct.get();
+    }
+#endif
     // Copy only shared handles to immutable patterns. Do not publish a
     // replacement from a rejected iteration or unsuccessful attempt.
     auto symbolic = m_symbolicCache;
+    if (symbolic)
+        symbolic->gram = m_newtonGram;
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
@@ -593,6 +661,8 @@ bool FSolverAnalysisBackend::runNativeAttempt(
         newton.createTrace = createTrace;
         newton.verifySteps = m_verifyNewtonSteps;
         newton.observeTangent = m_observeTangent;
+        newton.observeTrace = m_observeTrace;
+        newton.observeSchur = m_observeSchur;
     } else if (m_solveRetained)
         retained = createTrace();
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
@@ -620,6 +690,7 @@ std::unique_ptr<FSolver> FSolverAnalysisBackend::expandNativePostprocessingGeome
         throw std::logic_error("post-processing requires a completed native session solve");
 
     const auto &view = *m_nativeView;
+    m_outputExpansions.fetch_add(1, std::memory_order_relaxed);
     mesh::SolverMesh geometry;
     geometry.nodes.resize(view.nodeCount());
     std::vector<std::size_t> logicalToDof(view.nodeCount());

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace femm {
@@ -39,6 +40,14 @@ struct SolveOptions {
      *  / incremental iterations). */
     bool warm_start = false;
     bool verbose = false;
+};
+
+/** Cumulative explicit matrix finalisations since create(). The clocks
+ * overlap the operation that forced the flush (constraint, solve or read). */
+struct MatrixAssemblyStatistics {
+    std::size_t count = 0;
+    std::size_t reallocations = 0; ///< PETSc MatInfo.mallocs on the main matrix.
+    double beginSeconds = 0., endSeconds = 0.;
 };
 
 /** Outcome of a solve call. */
@@ -125,6 +134,7 @@ public:
         return create(static_cast<int>(sizes.size()), 0);
     }
     virtual int dimension() const = 0;
+    virtual MatrixAssemblyStatistics assemblyStatistics() const { return {}; }
 
     /** Reset the matrix values and the right-hand side to zero, keeping the
      *  allocated storage and the current solution() intact. */
@@ -157,6 +167,14 @@ public:
     /** Impose a Dirichlet value at node i, eliminating the corresponding
      *  row and column (and adjusting the RHS). */
     virtual void set_value(int i, Scalar x) = 0;
+
+    /** Equivalent to consecutive set_value calls in input order. Repeated
+     * rows can have different values and must retain their original order. */
+    virtual void set_values(const std::vector<std::pair<int, Scalar>> &values)
+    {
+        for (const auto &value : values)
+            set_value(value.first, value.second);
+    }
 
     /** Constrain nodes a and b to share a variable: equal for periodic
      *  boundaries, opposite for antiperiodic boundaries. */

@@ -17,6 +17,12 @@
 namespace fmesher {
 namespace detail {
 
+#define XFEMM_STRINGIFY_IMPL(x) #x
+#define XFEMM_STRINGIFY(x) XFEMM_STRINGIFY_IMPL(x)
+constexpr char tangleWriterId[] = XFEMM_STRINGIFY(XFEMM_TANGLE_WRITER_ID);
+#undef XFEMM_STRINGIFY
+#undef XFEMM_STRINGIFY_IMPL
+
 // The recipe controls the layout and physics on every load. Compare only
 // inputs that can affect meshing, raw marker numbering or seam extraction.
 inline std::string templateKey(const femm::tiled::TiledModel &model,
@@ -25,6 +31,8 @@ inline std::string templateKey(const femm::tiled::TiledModel &model,
 {
     std::ostringstream key;
     key.imbue(std::locale::classic());
+    if (std::strcmp(backend, "Tangle") == 0)
+        key << tangleWriterId << ' ';
     key << std::setprecision(std::numeric_limits<double>::max_digits10)
         << backend << ' ' << int(model.lengthUnits) << ' ' << model.minAngle << ' '
         << model.precision << ' ' << options.minimumAngleDegrees << ' '
@@ -109,11 +117,11 @@ public:
     void open(const std::string &path, const std::string &key)
     {
         input.open(path, std::ios::binary);
-        std::string header = "XFEMM-TEMPLATE 1\n";
+        std::string header = "XFEMM-TEMPLATE 2\n";
         auto expected = header;
         bytes(&header[0], header.size());
         if (header != expected)
-            throw std::runtime_error("unsupported template cache version");
+            throw std::runtime_error("unsupported template cache version, choose a new cache path");
         auto actual = key;
         if (number(key.size()) != key.size())
             throw std::runtime_error("template cache inputs changed");

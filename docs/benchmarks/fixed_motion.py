@@ -158,18 +158,82 @@ def check_pairs(trial, serial):
             raise ValueError("invalid paired work")
 
 
-def report(root, output, *, paired=False, mesh=DENSE):
+PROFILE_TIMES = ("age_s", "prescribed_s", "periodic_s", "residual_s", "mat_begin_s", "mat_end_s")
+PROFILE_COUNTS = ("prescribed", "periodic_pairs", "mat_assemblies", "mat_mallocs")
+
+
+def check_trajectory(trial, before):
+    """An assembly optimisation must preserve even the residual-only repeat."""
+    points, fields = trial
+    reference, arrays = before
+    if not np.array_equal(fields.view(np.uint64), arrays.view(np.uint64)):
+        raise ValueError("assembly changed geometry or field")
+    for p, ref in zip(points, reference):
+        for key in ("variant", "assemblies", "iterations", "residual", "fx", "fy", "torque",
+                    "peak_T", "trial_peak_T", "h1_reuses", "batches", "mat_assemblies",
+                    "current0", "current1", "current2", "flux0", "flux1", "flux2",
+                    "voltage0", "voltage1", "voltage2"):
+            if p[key] != ref[key]:
+                raise ValueError(f"assembly changed {key}")
+
+
+def check_preallocation(trial, before):
+    check_trajectory(trial, before)
+    for p, ref in zip(trial[0], before[0]):
+        for q in (p, ref):
+            parts = sum(float(q[k]) for k in ("volume_s", "age_s", "prescribed_s", "periodic_s"))
+            if (parts > float(q["assembly_s"]) + 1e-9 or int(q["periodic_pairs"])
+                    or int(q["prescribed"]) != 720 * int(q["assemblies"])
+                    or int(q["mat_assemblies"]) != int(q["prescribed"]) + int(q["assemblies"])
+                    or float(q["age_s"]) <= 0 or float(q["mat_end_s"]) <= 0):
+                raise ValueError("inconsistent PETSc ring profile")
+        if not 0 <= int(p["mat_mallocs"]) < int(ref["mat_mallocs"]):
+            raise ValueError("no reduction in matrix reallocations")
+
+
+def check_boundary(trial, before, *, mesh=DENSE):
+    check_trajectory(trial, before)
+    bandwidth = {DENSE: 212476, COARSE: 91665}[mesh]
+    for p, ref in zip(trial[0], before[0]):
+        for key in ("full_R", "private_R", "trace_R", "bandwidth", "segment_values"):
+            if p[key] != ref[key]:
+                raise ValueError(f"segment elimination changed {key}")
+        for q in (p, ref):
+            if (int(q["bandwidth"]) != bandwidth or int(q["periodic_pairs"])
+                    or int(q["segment_values"]) != 720 * int(q["assemblies"])
+                    or q["segment_values"] != q["prescribed"]
+                    or not 0 < float(q["segment_s"]) <= float(q["prescribed_s"]) <= float(q["assembly_s"])):
+                raise ValueError("inconsistent packed boundary profile")
+
+
+def report(root, output, *, paired=False, mesh=DENSE, profile=None):
     if (root / "stator.json").read_bytes() != recipe():
         raise ValueError("incorrect ring input")
     rows, totals = [], []
     previous = {}
     for run in (1, 2):
         series = {name: read_fixed(root, run, name, mesh=mesh) for name in (*CONTROLS, "exact")}
-        if paired:
+        if profile == "amd":
+            series["amd"] = read_fixed(root, run, "amd", mesh=mesh)
+            compare_fixed(series["amd"], series["exact"])
+        elif paired or profile:
             series["paired"] = read_fixed(root, run, "paired", mesh=mesh)
             check_pairs(series["paired"], series["exact"])
             if previous:
                 check_pairs(series["paired"], previous["paired"])
+        if profile in ("assembly", "boundary"):
+            names = ("gamg", "global") if profile == "assembly" else ("packed", "exact", "paired")
+            for name in names:
+                before = read_fixed(root / "before", run, name, mesh=mesh)
+                if profile == "assembly":
+                    check_preallocation(series[name], before)
+                else:
+                    check_boundary(series[name], before, mesh=mesh)
+                    if name == "paired":
+                        check_pairs(before, series["before-exact"])
+                for p in before[0]:
+                    p["variant"] = "before-" + name
+                series["before-" + name] = before
         for name, trial in series.items():
             for control in CONTROLS:
                 compare_fixed(trial, series[control])
@@ -181,22 +245,52 @@ def report(root, output, *, paired=False, mesh=DENSE):
             for key in ("edit_s", "solve_s", "assembly_s", "volume_s", "linear_s", "local_s",
                         "factor_s", "trace_assembly_s", "trace_s", "recovery_s", "post_s"):
                 result[key] = sum(float(p[key]) for p in points)
-            if result["variant"] == "paired":
+            if result["variant"] == "amd":
+                for key in ("trace_analyses", "trace_factors", "corrections"):
+                    result[key] = sum(int(p[key]) for p in points)
+                result["trace_slots"] = max(int(p["trace_slots"]) for p in points)
+                for key in ("trace_convert_s", "trace_analyse_s", "trace_factor_s", "trace_solve_s"):
+                    result[key] = sum(float(p[key]) for p in points)
+            if profile:
+                for key in PROFILE_TIMES:
+                    result[key] = sum(float(p[key]) for p in points)
+                for key in PROFILE_COUNTS:
+                    result[key] = sum(int(p[key]) for p in points)
+            if profile == "boundary":
+                result["segment_s"] = sum(float(p["segment_s"]) for p in points)
+                result["segment_values"] = sum(int(p["segment_values"]) for p in points)
+            if result["variant"] in ("paired", "before-paired"):
                 result["pairs"] = sum(int(p["pairs"]) for p in points)
                 for key in ("caller_s", "helper_s", "imbalance_s"):
                     result[key] = sum(float(p[key]) for p in points)
-                result["target_met"] = int(result["ratio_to_serial"] <= .9 and
-                                           result["ratio_to_best"] < 1.)
+                if result["variant"] == "paired":
+                    result["target_met"] = int(result["ratio_to_serial"] <= .9 and
+                                               result["ratio_to_best"] < 1.)
             totals.append(result)
         previous = series
+    if profile == "amd":
+        # The runner ends with a fresh process at 30 degrees and its
+        # unchanged repeat. Keep these out of all timed sweep summaries.
+        fresh = read_series(root, 2, "amd-fresh", angles=(ANGLES[-1],), moving=True, mesh=mesh)
+        for point in fresh[0]:
+            check_settings(point)
+        for name in ("amd", "exact", *CONTROLS):
+            points, fields = previous[name]
+            compare_fixed(fresh, (points[-2:], fields[-2:]))
+        if not np.array_equal(fresh[1], previous["amd"][1][-2:]):
+            raise ValueError("AMD endpoint depends on previous positions")
+        rows.extend(fresh[0])
     prefix = ("coarse-paired-motion" if paired else "coarse-motion") if mesh == COARSE else (
         "paired-motion" if paired else "fixed-motion")
-    write_tables(output, prefix, rows, totals)
+    prefixes = {"amd": "coarse-newton-amd" if mesh == COARSE else "newton-amd",
+                "assembly": "petsc-assembly",
+                "boundary": "coarse-packed-boundary" if mesh == COARSE else "packed-boundary"}
+    write_tables(output, prefixes.get(profile, prefix), rows, totals)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["prepare", "report", "o2"])
+    parser.add_argument("mode", choices=["prepare", "report", "o2", "assembly", "boundary", "amd"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--coarse", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -206,4 +300,8 @@ if __name__ == "__main__":
         print("stator.json SHA-256", hashlib.sha256(data).hexdigest())
         (args.root / "stator.json").write_bytes(data)
     else:
-        report(args.root, args.output or args.root, paired=args.mode == "o2", mesh=COARSE if args.coarse else DENSE)
+        profile = args.mode if args.mode in ("assembly", "boundary", "amd") else None
+        if profile == "assembly" and args.coarse:
+            parser.error("the PETSc assembly comparison uses the dense ring")
+        report(args.root, args.output or args.root, paired=args.mode == "o2",
+               mesh=COARSE if args.coarse else DENSE, profile=profile)

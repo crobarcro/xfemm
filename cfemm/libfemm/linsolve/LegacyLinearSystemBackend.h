@@ -64,6 +64,10 @@ public:
     }
 
     void set_value(int i, double x) override { m_system.SetValue(i, x); }
+    void set_values(const std::vector<std::pair<int, double>> &values) override
+    {
+        m_system.SetValues(values);
+    }
     void constrain_periodic(int a, int b, bool antiperiodic) override
     {
         if (antiperiodic)

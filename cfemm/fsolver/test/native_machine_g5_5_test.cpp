@@ -12,6 +12,8 @@
 #include "FemmReader.h"
 #include "NativeForceTorqueEquivalence.h"
 #include "NonlinearMotionCheck.h"
+#include "TraceArchive.h"
+#include "LocalArchive.h"
 #include "linsolve/backend_factory.h"
 #include "LinearMotionCheck.h"
 #include "FullRingTraction.h"
@@ -1774,7 +1776,7 @@ void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
 // Run each candidate in its own process. N6 exports one coordinate
 // pair. A stator-fixed offset needs a new pair at every position.
 void motionCost(const std::string &path, const std::string &variant, const std::string &file,
-                bool fixed, bool coarse)
+                bool fixed, bool coarse, const std::string &capture)
 {
     using Clock = std::chrono::steady_clock;
     using Status = NativeStaticSolveReport::Status;
@@ -1783,7 +1785,9 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         return std::chrono::duration<double>(Clock::now()-start).count();
     };
     const bool paired = fixed && variant == "paired";
-    const bool exact = variant == "exact" || paired;
+    const bool fresh = fixed && variant == "amd-fresh";
+    const bool amd = (fixed && variant == "amd") || fresh;
+    const bool exact = variant == "exact" || paired || amd;
     const bool petsc = default_backend_kind() == BackendKind::Petsc;
     const bool global = fixed && variant == "global";
     check((exact || variant == "packed" || variant == "gamg" || global) &&
@@ -1811,6 +1815,26 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     session.setNativeSolver(exact ? "newton" : "ordinary");
     if (paired)
         backend->setNativeNewtonTwoWorkers(true);
+    if (amd)
+        backend->setNativeNewtonCholesky(true);
+    std::ofstream archive;
+    int pose = 0;
+    xfemm_test::LocalArchive archiveLocal;
+    const bool nativeOutputs = capture == "--gram-native-outputs";
+    if (capture == "--local-gram" || nativeOutputs) {
+        check(fixed && variant == "amd", "sparse Gram requires the fixed AMD sweep");
+        backend->setNativeNewtonLocalGram(true);
+    } else if (capture == "--capture-local") {
+        check(variant == "amd", "local capture requires the AMD sweep");
+        archiveLocal.install(*backend, file);
+    } else if (capture == "--capture-trace") {
+        check(fixed && variant == "exact", "trace capture requires a serial exact sweep");
+        archive.exceptions(std::ios::failbit | std::ios::badbit);
+        archive.open(file + ".trace", std::ios::binary);
+        backend->setNativeNewtonTraceObserver([&](const NativeTraceSample &sample) {
+            xfemm_test::writeTrace(archive, pose, sample);
+        });
+    }
     session.prepareMesh();
     const auto id = session.model().airGap(gap.boundaryName);
     const std::vector<double> amps{5.,-2.5,-2.5};
@@ -1823,11 +1847,12 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     oval.phaseDegrees = 22.5;
     const double setup = seconds(start);
 
-    const std::vector<double> angles = fixed
+    // An independent process at the endpoint checks for history dependence.
+    const std::vector<double> angles = fresh ? std::vector<double>{30.} : fixed
         ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
         : std::vector<double>{5.25,5.5,5.75};
     const auto write = [&](const std::vector<double> &v) {
-        check(v.size() == (coarse ? 101784u : 240906u),"unexpected ring size");
+        check(v.size() == (coarse ? 102462u : 243108u),"unexpected ring size");
         if (fixed) {
             // Compare displaced coordinates and A in logical order, including
             // welded nodes, regardless of global vs template ordering.
@@ -1840,6 +1865,8 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         }
     };
     for (std::size_t i = 0; i <= angles.size(); ++i) {
+        pose = static_cast<int>(i);
+        archiveLocal.point = i;
         const bool repeat = i == angles.size();
         const double angle = repeat ? angles.back() : angles[i];
         const auto begin = Clock::now();
@@ -1850,9 +1877,22 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         field.trial = session.solve();
         const auto solve = seconds(solveStart);
         const auto postStart = Clock::now();
-        double expansion;
+        double expansion = 0.;
         std::array<double,3> measured;
-        {
+        if (nativeOutputs) {
+            const auto values = NativeMachineOutputs::evaluate(*backend, gap.boundaryName, true);
+            field.load = {values.fx, values.fy, values.torque, 0., 0.};
+            field.peak = values.peakSteel;
+            check(values.circuits.size() == amps.size() && field.peak > 0., "missing coil or steel");
+            for (std::size_t j = 0; j < amps.size(); ++j) {
+                const auto &c = values.circuits[j];
+                check(c.name == std::to_string(j+1) && std::abs(c.current-amps[j]) < 1.e-12,
+                      "incorrect winding order or drive");
+                measured[j] = c.current;
+                field.flux.push_back(c.linkage);
+                field.voltage.push_back(c.voltage);
+            }
+        } else {
             FPProc post;
             check(post.OpenNativeDocument(session.model().problem(),*backend),"cannot open ring");
             expansion = seconds(postStart);
@@ -1879,7 +1919,20 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         double local = 0., traceAssembly = 0., traceSolve = 0., traceResidual = 0.;
         std::size_t symbolic = 0, schur = 0, loads = 0;
         NativePairStatistics workers;
+        NativeTraceStatistics direct;
+        std::size_t corrections = 0;
         for (const auto &step : r.newtonSteps) {
+            const auto &stats = step.direct;
+            check(stats.factors == (amd ? 1u : 0u) && (!amd || (!step.iterations && stats.slots)),
+                  "unexpected interface solver");
+            corrections += step.correction;
+            direct.analyses += stats.analyses;
+            direct.factors += stats.factors;
+            direct.slots = std::max(direct.slots, stats.slots);
+            direct.conversionSeconds += stats.conversionSeconds;
+            direct.analysisSeconds += stats.analysisSeconds;
+            direct.factorSeconds += stats.factorSeconds;
+            direct.solveSeconds += stats.solveSeconds;
             check(step.workers.pairs == (paired ? 21u : 0u), "unexpected worker count");
             workers.pairs += step.workers.pairs;
             workers.callerSeconds += step.workers.callerSeconds;
@@ -1906,13 +1959,17 @@ void motionCost(const std::string &path, const std::string &variant, const std::
             write(nodal.y);
         }
         write(nodal.magneticVectorPotential);
+        const auto matrix = backend->nativeSystem().assemblyStatistics();
         double reject = 0.;
         if (i+1 == angles.size()) {
             const auto before = Clock::now();
-            xfemm_test::rejectMotion(session,*backend,gap.boundaryName,oval,field);
+            xfemm_test::rejectMotion(session,*backend,gap.boundaryName,oval,field,nativeOutputs);
             reject = seconds(before);
         }
-        std::cout << "qualification variant=" << variant << " point=" << i << " angle_deg=" << angle
+        check(!nativeOutputs || !backend->nativeOutputExpansions(), "unexpected native expansion");
+        std::cout << "qualification variant=" << variant << " native_outputs=" << nativeOutputs
+                  << " expansions=" << backend->nativeOutputExpansions() << " gram_patterns=" << backend->nativeGramPatterns()
+                  << " point=" << i << " angle_deg=" << angle
                   << " repeat=" << repeat << " petsc=" << petsc << " seed=" << r.seedUsed
                   << " retries=" << (attempt.coldRetry.status != Status::NotRun)
                   << " nodes=" << nodal.x.size() << " rows=" << (exact ? r.retainedDofs : nodal.x.size())
@@ -1933,6 +1990,13 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                   << " expand_s=" << expansion << " post_s=" << post << " point_s=" << point
                   << " reject_check_s=" << reject << " peak_T=" << field.peak
                   << " fx=" << field.load.fx << " fy=" << field.load.fy << " torque=" << field.load.torque;
+        if (amd)
+            std::cout << " trace_analyses=" << direct.analyses << " trace_factors=" << direct.factors
+                      << " trace_slots=" << direct.slots << " corrections=" << corrections
+                      << " trace_convert_s=" << direct.conversionSeconds
+                      << " trace_analyse_s=" << direct.analysisSeconds
+                      << " trace_factor_s=" << direct.factorSeconds
+                      << " trace_solve_s=" << direct.solveSeconds;
         for (std::size_t j = 0; j < amps.size(); ++j)
             std::cout << " name" << j << "=" << j+1 << " " << "ABC"[j] << "=" << amps[j]
                       << " current" << j << "=" << measured[j] << " flux" << j << "=" << field.flux[j]
@@ -1943,7 +2007,14 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                       << " trial_peak_T=" << r.peakIsotropicB
                       << " min_area_ratio=" << d.quality.minimumAreaRatio
                       << " clearance_m=" << d.quality.minimumClearanceMetres.value()
-                      << " volume_s=" << r.volumeAssemblySeconds;
+                      << " volume_s=" << r.volumeAssemblySeconds
+                      << " age_s=" << r.airGapAssemblySeconds << " prescribed_s=" << r.prescribedSeconds
+                      << " segment_s=" << r.segmentEliminationSeconds << " segment_values=" << r.segmentValues
+                      << " bandwidth=" << backend->nativeBandwidth()
+                      << " prescribed=" << r.prescribedValues << " periodic_s=" << r.periodicSeconds
+                      << " periodic_pairs=" << r.periodicPairs << " residual_s=" << r.residualSeconds
+                      << " mat_assemblies=" << matrix.count << " mat_begin_s=" << matrix.beginSeconds
+                      << " mat_end_s=" << matrix.endSeconds << " mat_mallocs=" << matrix.reallocations;
         if (paired)
             std::cout << " pairs=" << workers.pairs << " caller_s=" << workers.callerSeconds
                       << " helper_s=" << workers.helperSeconds << " imbalance_s=" << workers.imbalanceSeconds;
@@ -3312,13 +3383,16 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc == 5 && (std::string(argv[2]) == "--motion-cost" ||
-                      std::string(argv[2]) == "--fixed-cost" ||
-                      std::string(argv[2]) == "--coarse-fixed-cost")) {
+    if ((argc == 5 || (argc == 6 && (std::string(argv[5]) == "--capture-trace" ||
+                                    std::string(argv[5]) == "--gram-native-outputs" ||
+                                    std::string(argv[5]) == "--local-gram" ||
+                                    std::string(argv[5]) == "--capture-local"))) &&
+        (std::string(argv[2]) == "--motion-cost" || std::string(argv[2]) == "--fixed-cost" ||
+         std::string(argv[2]) == "--coarse-fixed-cost")) {
         try {
             std::cout << std::setprecision(17);
             motionCost(argv[1],argv[3],argv[4],std::string(argv[2]) != "--motion-cost",
-                       std::string(argv[2]) == "--coarse-fixed-cost");
+                       std::string(argv[2]) == "--coarse-fixed-cost", argc == 6 ? argv[5] : "");
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "N6 benchmark failed: " << e.what() << '\n';

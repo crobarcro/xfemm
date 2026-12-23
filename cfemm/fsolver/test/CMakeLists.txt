@@ -76,7 +76,7 @@ set_tests_properties(analysis_session_instanced PROPERTIES
     LABELS "magnetics;solver;instanced;unit")
 
 add_executable(analysis_session_machine_test analysis_session_machine_test.cpp)
-target_link_libraries(analysis_session_machine_test PRIVATE fsolver)
+target_link_libraries(analysis_session_machine_test PRIVATE fpproc)
 add_test(NAME analysis_session_machine COMMAND analysis_session_machine_test)
 set_tests_properties(analysis_session_machine PROPERTIES
     LABELS "magnetics;solver;instanced;unit")
@@ -415,6 +415,13 @@ add_test(NAME native_age_relative_angles COMMAND tiled_model_airgap_test --relat
 set_tests_properties(native_age_relative_angles
     PROPERTIES TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;R1")
 
+if(XFEMM_USE_PETSc)
+    add_test(NAME native_petsc_age_preallocation COMMAND tiled_model_airgap_test --petsc-allocation)
+    set_tests_properties(native_petsc_age_preallocation PROPERTIES
+        ENVIRONMENT "XFEMM_SOLVER_BACKEND=petsc;PETSC_OPTIONS="
+        TIMEOUT 300 LABELS "magnetics;solver;instanced;native;AGE;petsc")
+endif()
+
 add_executable(native_retained_system_test native_retained_system_test.cpp)
 target_link_libraries(native_retained_system_test PRIVATE fsolver)
 add_test(NAME native_retained_system COMMAND native_retained_system_test)
@@ -468,7 +475,7 @@ add_test(NAME instanced_linear_scatter
 set_tests_properties(instanced_linear_scatter PROPERTIES
     LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "schur_check nodes=40329 current_A=1.25 inner_deg=5.25 partition=tiles")
+    PASS_REGULAR_EXPRESSION "schur_check nodes=40694 current_A=1.25 inner_deg=5.25 partition=tiles")
 
 add_test(NAME instanced_linear_retained
     COMMAND instanced_solver_benchmark --method native --template-ordering --instance-divisor 6
@@ -478,7 +485,7 @@ set_tests_properties(instanced_linear_retained PROPERTIES
     ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
     LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "retained_check nodes=40329 drive=moved current_A=1.25 inner_deg=5.25 partition=tiles")
+    PASS_REGULAR_EXPRESSION "retained_check nodes=40694 drive=moved current_A=1.25 inner_deg=5.25 partition=tiles")
 
 foreach(policy keep refactor)
     add_test(NAME instanced_linear_recovery_${policy}
@@ -490,7 +497,7 @@ foreach(policy keep refactor)
         ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
         LABELS "magnetics;solver;instanced;native;AGE;machine" TIMEOUT 300
         FAIL_REGULAR_EXPRESSION "benchmark failed"
-        PASS_REGULAR_EXPRESSION "recovery_check nodes=40329 policy=${policy} drive=moved partition=tiles")
+        PASS_REGULAR_EXPRESSION "recovery_check nodes=40694 policy=${policy} drive=moved partition=tiles")
 endforeach()
 
 # Paired L6/L7 comparisons share the same mesh and alternate solve order.
@@ -555,7 +562,7 @@ set_tests_properties(instanced_newton_sector PROPERTIES
     LABELS "magnetics;solver;instanced;native;AGE;machine;M1" TIMEOUT 600
     ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=0 nodes=40329 retained=1198")
+    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=0 nodes=40694 retained=1184")
 
 # M2 reverses a winding around one tooth and verifies the steel tangent
 # at the actual iterate before scatter, including the final assembly.
@@ -567,7 +574,7 @@ set_tests_properties(instanced_newton_tooth PROPERTIES
     LABELS "magnetics;solver;instanced;native;AGE;machine;M2" TIMEOUT 900
     ENVIRONMENT "PETSC_OPTIONS=-ksp_rtol 1e-12 -ksp_max_it 4000"
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+    PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40694 retained=1184")
 
 # M3 changes partition in the same session, keeping the rotor domain
 # unchanged. Check the reverse order to the published measurements.
@@ -581,7 +588,7 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
         TIMEOUT 4200 RUN_SERIAL TRUE
         ENVIRONMENT "XFEMM_SOLVER_BACKEND=legacy;XFEMM_LEGACY_PCG_STORAGE=packed"
         FAIL_REGULAR_EXPRESSION "benchmark failed"
-        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40694 retained=1184")
 
     # M4 checks both recovered paths against each other and a cold
     # ordinary solution, including the M2 local saturation fixture.
@@ -607,15 +614,15 @@ if(XFEMM_ENABLE_EXTENDED_MACHINE_TESTS)
             FAIL_REGULAR_EXPRESSION "benchmark failed")
     endforeach()
     set_tests_properties(instanced_newton_hybrid PROPERTIES
-        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=2 nodes=40329 retained=29606 domains=14")
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=2 nodes=40694 retained=29768 domains=14")
     set_tests_properties(instanced_newton_lagged PROPERTIES
-        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=5 nodes=40329 retained=1198")
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=5 nodes=40694 retained=1184")
     set_tests_properties(instanced_newton_lagged-tooth PROPERTIES
-        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40329 retained=1198")
+        PASS_REGULAR_EXPRESSION "newton_check plan=tiles point=1 nodes=40694 retained=1184")
     set_tests_properties(instanced_newton_warm PROPERTIES
-        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=5 nodes=40329 retained=29606 domains=14")
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=5 nodes=40694 retained=29768 domains=14")
     set_tests_properties(instanced_newton_hybrid-tooth instanced_newton_warm-tooth PROPERTIES
-        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=1 nodes=40329 retained=29606 domains=14")
+        PASS_REGULAR_EXPRESSION "newton_check plan=hybrid point=1 nodes=40694 retained=29768 domains=14")
 
     # M7 exports logical fields without a second solver in the measured process.
     add_test(NAME instanced_newton_qualification
@@ -637,5 +644,24 @@ add_test(NAME instanced_linear_capture
 set_tests_properties(instanced_linear_capture PROPERTIES
     LABELS "magnetics;solver;instanced;benchmark" TIMEOUT 90
     FAIL_REGULAR_EXPRESSION "benchmark failed"
-    PASS_REGULAR_EXPRESSION "linear_experiment current_A=1.25 inner_deg=5.25 nodes=40329")
+    PASS_REGULAR_EXPRESSION "linear_experiment current_A=1.25 inner_deg=5.25 nodes=40694")
 # vi:expandtab:tabstop=4 shiftwidth=4:
+
+if(XFEMM_ENABLE_NEWTON_CHOLMOD)
+    target_include_directories(native_retained_system_test SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
+    target_compile_definitions(native_retained_system_test PRIVATE XFEMM_ENABLE_NEWTON_CHOLMOD)
+    target_include_directories(native_static2d_test SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
+    target_compile_definitions(native_static2d_test PRIVATE XFEMM_ENABLE_NEWTON_CHOLMOD)
+endif()
+if(XFEMM_ENABLE_TRACE_REPLAY)
+    add_executable(native_local_replay native_local_replay.cpp)
+    target_include_directories(native_local_replay SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
+    target_link_libraries(native_local_replay PRIVATE fsolver ${CHOLMOD_LIBRARY})
+    add_test(NAME native_local_replay_small COMMAND native_local_replay --self-test)
+    set_tests_properties(native_local_replay_small PROPERTIES LABELS "solver;native;unit")
+    add_executable(native_trace_replay native_trace_replay.cpp)
+    target_include_directories(native_trace_replay SYSTEM PRIVATE ${CHOLMOD_INCLUDE_DIR})
+    target_link_libraries(native_trace_replay PRIVATE femm ${CHOLMOD_LIBRARY})
+    add_test(NAME native_trace_replay_small COMMAND native_trace_replay --self-test)
+    set_tests_properties(native_trace_replay_small PROPERTIES LABELS "solver;native;unit")
+endif()
