@@ -1,6 +1,8 @@
 """Live serial Newton experiments. Run from the repository root."""
 import argparse
 import hashlib
+import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -18,13 +20,14 @@ CLOCKS = ("setup_s", "solve_s", "linear_s", "assembly_s", "post_s", "local_s", "
 COUNTS = ("assemblies", "forward_entries", "visits", "gram_products", "layout_hits", "layout_builds")
 
 
-def workload(root, mesh, moving, mode, run):
+def workload(root, mesh, moving, mode, run, *, capture_local=False):
     variant = None if mode == "control" else mode
     if moving:
         return baseline.motion(root, mesh, "outputs", run, gram_study=variant)
     group = mesh, 1, "nonlinear"
     case = next(c for c in baseline.cases("nonlinear", 1) if c[0] == "tiles-outputs")
     folder, options, counts = baseline.inputs(root, group, case)
+    options["capture_local"] = capture_local
     if run:
         matched.run_series(folder, *group, case, gram_study=variant, **options)
     data = matched.directory(folder, *group, read_only=True, tiled_input=options.pop("tiled_input"))
@@ -132,14 +135,31 @@ def study(folder, mesh, task, run, *, fused=False):
         yield points, summary
 
 
+def paired_replay(root, output):
+    """Keep only one full trajectory of local matrices on disk at once."""
+    output.mkdir(parents=True, exist_ok=True)
+    for mesh in ("coarse", "dense"):
+        control = workload(root / "series" / mesh / "CSF" / "control", mesh, False, "control", False)
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            trial = workload(Path(temp), mesh, False, "control", True, capture_local=True)
+            verify(trial, control, "control", False)
+            archive, = Path(temp).rglob("tiles-outputs.bin.local")
+            subprocess.run(["cfemm/bin/native_local_replay", "paired-gram", archive,
+                            output / f"gram-fused-paired-{mesh}.csv"], timeout=4200, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["series", "motion", "motion-reach", "report"])
+    parser.add_argument("action", choices=["series", "motion", "motion-reach", "report", "paired"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--output", type=Path, default=Path(__file__).parent)
     parser.add_argument("--fused", action="store_true",
                         help="run all six orders of scan, split reach and fused reach in a separate root")
     args = parser.parse_args()
+    if args.action == "paired":
+        if not args.fused:
+            parser.error("paired requires --fused series controls")
+        return paired_replay(args.root, args.output)
     if args.fused and args.action == "motion-reach":
         parser.error("use motion --fused for the three-method comparison")
     details, summaries = [], []

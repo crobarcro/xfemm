@@ -73,7 +73,8 @@ Step read(std::istream &in) {
     require(s.correction <= 1 && get(in) == s.tiles.size(), "invalid Newton header");
     const auto rows = get(in), boundary = get(in);
     // Accept archives captured on either side of the Tangle precision upgrade.
-    require((rows == 102462 && boundary == 5430) || (rows == 243108 && boundary == 6048) ||
+    require((rows == 101736 && boundary == 5214) || (rows == 240948 && boundary == 5982) ||
+            (rows == 102462 && boundary == 5430) || (rows == 243108 && boundary == 6048) ||
             (rows == 101784 && boundary == 5340) || (rows == 240906 && boundary == 6120),
             "unexpected machine");
     std::vector<int> ownership(rows,-1);
@@ -158,7 +159,8 @@ const Method methods[] = {
     {"native32",32,-1,false}, {"native128",128,-1,false},
     {"amd32",32,CHOLMOD_AMD,false}, {"amd128",128,CHOLMOD_AMD,false},
     {"metis32",32,CHOLMOD_METIS,false}, {"amd-ldl32",32,CHOLMOD_AMD,true},
-    {"amd-gram",0,CHOLMOD_AMD,true}, {"metis-gram",0,CHOLMOD_METIS,true}
+    {"amd-gram",0,CHOLMOD_AMD,true}, {"metis-gram",0,CHOLMOD_METIS,true},
+    {"paired-gram",0,CHOLMOD_METIS,true}
 };
 
 class Replay {
@@ -169,7 +171,8 @@ class Replay {
 public:
     explicit Replay(const Method &m) : method(m) {}
 
-    void run(unsigned id, const Tile &tile, const Values &field, Stats &stats) {
+    void run(unsigned id, const Tile &tile, const Values &field, Stats &stats,
+             GramStudy mode = GramStudy::Off) {
         const auto &block = tile.block;
         const auto n = block.interior, b = tile.load.size();
         // The live solve also retains each domain's numerical factor for
@@ -189,7 +192,9 @@ public:
         } else {
             if (!solver)
                 solver = std::make_unique<NativeLocalCholesky>(method.order, method.simplicial);
-            auto result = solver->condense(block, method.width, schur, g, times);
+            auto result = solver->condense(block, method.width, schur, g, times, nullptr, mode);
+            if (method.name == "paired-gram")
+                require(schur == tile.schur && g == tile.load, "Gram capture mismatch");
             stats.factor += result.factor;
             stats.analyses += result.analyses;
             stats.entries += result.factorEntries;
@@ -387,16 +392,21 @@ void replay(const char *name, const char *path, const char *output, bool screen)
     const auto it = std::find_if(std::begin(methods), std::end(methods),
                                  [&](const Method &m) { return m.name == name; });
     require(it != std::end(methods), "unknown replay method");
+    const bool paired = it->name == "paired-gram";
+    require(!paired || !screen, "paired replay requires the full trajectory");
     Replay solver(*it);
     std::ifstream in(path, std::ios::binary);
     in.exceptions(std::ios::badbit | std::ios::failbit);
     std::ofstream out(output);
     out.exceptions(std::ios::badbit | std::ios::failbit);
-    out << std::setprecision(12)
-        << "point,step,correction,part,tiles,private_rows,boundary_rows,analyses,factor_entries,"
+    out << std::setprecision(12);
+    if (paired)
+        out << "point,step,correction,part,tiles,forward_entries,scan_s,split_reach_s,fused_reach_s\n";
+    else
+        out << "point,step,correction,part,tiles,private_rows,boundary_rows,analyses,factor_entries,"
            "forward_entries,total_s,conversion_s,analysis_s,factor_s,load_s,panel_s,update_s,gram_s,"
            "recovery_s,schur_error,load_error,field_error,residual\n";
-    unsigned point = 0, step = 0;
+    unsigned point = 0, step = 0, rotation = 0;
     while (in.peek() != EOF) {
         auto s = read(in);
         require(s.point == point && s.iteration == step, "incorrect trajectory");
@@ -404,6 +414,27 @@ void replay(const char *name, const char *path, const char *output, bool screen)
         else ++step;
         if (screen && s.point != 0 && s.point != 3) continue;
         if (screen && s.iteration && !s.correction) continue;
+        if (paired) {
+            // Run all methods on each identical block before advancing.
+            // Six rotor and 36 stator tiles balance all visit orders
+            // separately on each step. Rotate each tile's order over time.
+            constexpr int orders[][3] = {{0,1,2},{2,1,0},{1,0,2},{2,0,1},{0,2,1},{1,2,0}};
+            constexpr GramStudy modes[] = {GramStudy::Off, GramStudy::Reach, GramStudy::FusedReach};
+            Stats results[2][3];
+            for (unsigned id = 0; id < s.tiles.size(); ++id)
+                for (int m : orders[(rotation+id)%6])
+                    solver.run(id, s.tiles[id], s.field, results[id >= 6][m], modes[m]);
+            ++rotation;
+            for (unsigned part = 0; part < 2; ++part) {
+                const auto &r = results[part];
+                require(r[0].forward == r[1].forward && r[0].forward == r[2].forward,
+                        "Gram forward count changed");
+                out << s.point << ',' << s.iteration << ',' << s.correction << ','
+                    << (part ? "stator" : "rotor") << ',' << r[0].count << ',' << r[0].forward
+                    << ',' << r[0].gram << ',' << r[1].gram << ',' << r[2].gram << '\n';
+            }
+            continue;
+        }
         Stats rotor, stator;
         for (unsigned id = 0; id < s.tiles.size(); ++id)
             solver.run(id, s.tiles[id], s.field, id < 6 ? rotor : stator);
