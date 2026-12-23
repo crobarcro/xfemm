@@ -71,17 +71,19 @@ def verify(trial, control, mode, moving):
             raise ValueError("missing split work")
 
 
-def schedule(moving):
-    modes = ("control", "combined") if moving else MODES
+def schedule(moving, candidate="combined"):
+    modes = ("control", candidate) if moving else MODES
     for order, seq in (("forward", modes), ("reverse", reversed(modes))):
         for mode in seq:
             yield order, mode
 
 
-def study(folder, mesh, moving, run):
+def study(folder, mesh, task, run):
+    moving = task != "series"
+    candidate = "reach" if task == "motion-reach" else "combined"
     reference = None
     split = None
-    for order, mode in schedule(moving):
+    for order, mode in schedule(moving, candidate):
         path = folder / order / mode
         trial = workload(path, mesh, moving, mode, run)
         if reference is None:
@@ -104,24 +106,27 @@ def study(folder, mesh, moving, run):
         for key in CLOCKS + COUNTS:
             summary[key] = sum(float(p[key]) for p in measured)
         for row in [*points, summary]:
-            row.update(density=mesh, workload="motion" if moving else "series", order=order, mode_id=mode)
+            row.update(density=mesh, workload=task, order=order, mode_id=mode)
         print(mesh, order, mode, round(summary["total_s"], 3), flush=True)
         yield points, summary
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["series", "motion", "report"])
+    parser.add_argument("action", choices=["series", "motion", "motion-reach", "report"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--output", type=Path, default=Path(__file__).parent)
     args = parser.parse_args()
     details, summaries = [], []
-    for task in ("series", "motion"):
+    for task in ("series", "motion", "motion-reach"):
+        # The follow-up uses a separate pair of contemporary controls.
+        if task == "motion-reach" and args.action == "report" and not (args.root / task).exists():
+            continue
         if args.action not in ("report", task):
             continue
         for mesh in ("coarse", "dense"):
             path = args.root / task / mesh
-            for points, summary in study(path, mesh, task == "motion", args.action != "report"):
+            for points, summary in study(path, mesh, task, args.action != "report"):
                 details.extend(points)
                 summaries.append(summary)
     if args.action == "report":

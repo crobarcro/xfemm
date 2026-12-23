@@ -101,6 +101,8 @@ class QualificationTests(unittest.TestCase):
                 compare(([dict(ref)], wrong), baseline)
 
     def test_gram_study(self):
+        self.assertEqual([m for _, m in gram_study.schedule(True, "reach")],
+                         ["control", "reach", "reach", "control"])
         order = list(gram_study.schedule(False))
         self.assertEqual([m for run, m in order if run == "forward"],
                          [m for run, m in reversed(order) if run == "reverse"])
