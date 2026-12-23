@@ -6,6 +6,7 @@
 #include "NativeEquivalence.h"
 #include "NativeTangentCheck.h"
 #include "TraceArchive.h"
+#include "NativeMachineOutputs.h"
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
 #include <cholmod.h>
 #endif
@@ -215,6 +216,14 @@ bool testCircuitOptions()
                     s->setCircuitCurrent(s->model().circuit("slot"), drive);
                     s->solve();
                 }
+                const auto count = solver->nativeOutputExpansions();
+                const auto outputs = NativeMachineOutputs::evaluate(*solver, {}, true);
+                REQUIRE(solver->nativeOutputExpansions() == count);
+                REQUIRE(outputs.circuits.size() == 2 && outputs.peakSteel > 0.);
+                try {
+                    NativeMachineOutputs::evaluate(*solver, "missing");
+                    REQUIRE(false);
+                } catch (const std::invalid_argument &) {}
                 FPProc expected, actual;
                 REQUIRE(expected.OpenDocument(reference.model().problem(), flat->solvedSolver(),
                                               flat->solvedSystem()));
@@ -226,6 +235,12 @@ bool testCircuitOptions()
                 REQUIRE(actual.blocklist.at(3).Turns == 0);
                 for (int k = 0; k < 2; ++k) {
                     REQUIRE(actual.circproplist[k].Amps == (k ? drive : 50.));
+                    REQUIRE(solver->nativeOutputExpansions() == count + 1);
+                    const auto &c = outputs.circuits[k];
+                    REQUIRE(c.name == actual.circproplist[k].CircName);
+                    REQUIRE(c.current == actual.circproplist[k].Amps.re);
+                    REQUIRE(abs(c.linkage - actual.GetFluxLinkage(k)) < 1.e-10);
+                    REQUIRE(abs(c.voltage - actual.GetVoltageDrop(k)) < 1.e-10);
                     const auto flux = expected.GetFluxLinkage(k);
                     REQUIRE(abs(flux) > 1.e-12);
                     REQUIRE(abs(actual.GetFluxLinkage(k) - flux) < 1.e-6 * abs(flux));
@@ -238,6 +253,39 @@ bool testCircuitOptions()
                 first = false;
             }
         }
+    }
+    // Millimetre depth, a stranded wire with nonzero local linkage,
+    // and the parallel case outside the scalar query's supported scope.
+    for (bool series : {true, false}) {
+        auto problem = makeProblem();
+        problem->LengthUnits = LengthMillimeters;
+        problem->Depth = 40.;
+        auto &wire = dynamic_cast<CMMaterialProp &>(*problem->blockproplist[0]);
+        wire.Cduct = 58.;
+        wire.LamType = series ? 3 : 0;
+        wire.WireD = 1.;
+        wire.NStrands = 1;
+        dynamic_cast<CMBlockLabel &>(*problem->labellist[0]).Turns = series ? -20 : 1;
+        dynamic_cast<CMCircuit &>(*problem->circproplist[0]).CircType = series ? 1 : 0;
+        auto solver = std::make_shared<FSolverAnalysisBackend>();
+        AnalysisSession session(ModelDefinition(std::move(problem)), solver);
+        session.setInstancedMesh(makeRing(6));
+        session.setNativeInstanced(true);
+        session.solve();
+        if (!series) {
+            try {
+                NativeMachineOutputs::evaluate(*solver);
+                REQUIRE(false);
+            } catch (const std::invalid_argument &) {}
+            REQUIRE(!solver->nativeOutputExpansions());
+            continue;
+        }
+        const auto c = NativeMachineOutputs::evaluate(*solver).circuits.at(0);
+        FPProc post;
+        REQUIRE(post.OpenNativeDocument(session.model().problem(), *solver));
+        REQUIRE(post.blocklist.at(0).o.im != 0. && c.voltage != 0.);
+        REQUIRE(abs(c.voltage - post.GetVoltageDrop(0)) < 1.e-10);
+        REQUIRE(abs(c.linkage - post.GetFluxLinkage(0)) < 1.e-10);
     }
     return true;
 }
@@ -1091,6 +1139,10 @@ bool testGeometryRefresh(bool native)
         REQUIRE(false);
     } catch (const std::logic_error &) {}
 
+    try {
+        NativeMachineOutputs::evaluate(*backend);
+        REQUIRE(false);
+    } catch (const std::logic_error &) {}
     session.prepareMesh();
     const auto result = session.solve();
     const auto work = session.diagnostics().sync.work;

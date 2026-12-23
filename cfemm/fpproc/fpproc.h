@@ -56,6 +56,7 @@ class FSolver;
 
 namespace femm {
 class FSolverAnalysisBackend;
+struct NativeMachineOutputs;
 template <typename Scalar> class LinearSystemBackend;
 }
 
@@ -324,6 +325,9 @@ private:
                                 const FSolver &solver,
                                 const double *nodalPotential,
                                 std::size_t nodeCount);
+    friend struct femm::NativeMachineOutputs;
+    void prepareGapHarmonics(const double *nativePotential);
+    void setConductorProperties(femm::CMBlockLabel *bl, const femm::CMMaterialProp *bp, double area);
     void copySolutionFrom(const FPProc &source);
 
     char warnBuf [1028];

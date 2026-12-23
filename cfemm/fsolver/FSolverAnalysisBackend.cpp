@@ -690,6 +690,7 @@ std::unique_ptr<FSolver> FSolverAnalysisBackend::expandNativePostprocessingGeome
         throw std::logic_error("post-processing requires a completed native session solve");
 
     const auto &view = *m_nativeView;
+    m_outputExpansions.fetch_add(1, std::memory_order_relaxed);
     mesh::SolverMesh geometry;
     geometry.nodes.resize(view.nodeCount());
     std::vector<std::size_t> logicalToDof(view.nodeCount());
