@@ -43,6 +43,7 @@ classdef femmsession < fpproc
 %     setTime          - set the evaluation time
 %     setRotationalInstances - mesh one tile and repeat it by rotation
 %     setEccentricPosition - apply an absolute rotor pose and shape
+%     machineOutputs   - read native DC machine scalars without expansion
 %     setNativeSolver  - choose a qualified native method and partition
 %     setTemplateOrdering - opt into template ordering
 %     setNativeInstanced - enable compressed planar instanced solving
@@ -150,7 +151,8 @@ classdef femmsession < fpproc
         function setNativeSolver(this, method, partition, rotorAirMaterial)
             %SETNATIVESOLVER Select an experimental solver after enabling native mode.
             %   Methods are ordinary, linear, explicit, implicit, newton,
-            %   hybrid and lagged. The default partition is tiles. Supply
+            %   hybrid and lagged. Optional newton-amd and newton-gram
+            %   require CHOLMOD and tiles. The default partition is tiles. Supply
             %   a rotor air material name for panels or global. See
             %   docs/native-session-options.md for the supported combinations.
             if nargin < 3, partition = 'tiles'; end
@@ -158,6 +160,33 @@ classdef femmsession < fpproc
             session_interface_mex('nativesolver', this.sessionHandle, ...
                                   method, partition, rotorAirMaterial);
             this.isdocopen = false;
+        end
+
+        function out = machineOutputs(this, gap, peak, windingForce)
+            %MACHINEOUTPUTS Read native DC series circuits without expansion.
+            %   Supply a circular gap for full-machine torque and net force.
+            %   Peak nonlinear steel B and modelled winding force are optional.
+            %   Unrequested quantities are zero. All results use SI units.
+            if nargin < 2, gap = ''; end
+            if nargin < 3, peak = false; end
+            if nargin < 4, windingForce = false; end
+            out = session_interface_mex('machineoutputs', this.sessionHandle, ...
+                                        gap, peak, windingForce);
+        end
+
+        function setNativeStiffnessCache(this, enabled)
+            %SETNATIVESTIFFNESSCACHE Cache rotation-invariant element stiffness during native assembly.
+            session_interface_mex('nativestiffnesscache', this.sessionHandle, enabled);
+        end
+
+        function setNativeVolumeBatching(this, enabled)
+            %SETNATIVEVOLUMEBATCHING Group native volume assembly by template and element.
+            session_interface_mex('nativevolumebatching', this.sessionHandle, enabled);
+        end
+
+        function setNativeMultigrid(this, enabled)
+            %SETNATIVEMULTIGRID Request reusable GAMG for native PETSc solves.
+            session_interface_mex('nativemultigrid', this.sessionHandle, enabled);
         end
 
         function setTemplateOrdering(this, enabled)

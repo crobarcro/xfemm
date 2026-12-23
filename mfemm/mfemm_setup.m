@@ -39,6 +39,10 @@ function varargout = mfemm_setup(varargin)
 %   This is useful for focused development and CI testing without rebuilding
 %   unrelated solver gateways. Defaults false.
 %
+% 'UseNewtonCholmod' - true to enable optional direct Newton session methods
+%   on Linux. Requires SuiteSparse CHOLMOD headers and library. Defaults false.
+%   Set CHOLMOD_INCLUDE_DIR or CHOLMOD_LIBRARY_DIR for nonstandard paths.
+%
 % 'UsePETSc' - true to build or load MEX modules with complex PETSc support
 %   on Linux. Defaults false. Requires pkg-config, shared complex PETSc,
 %   and Open MPI development files when PETSc uses MPI. Set PETSC_DIR and
@@ -109,8 +113,13 @@ function varargout = mfemm_setup(varargin)
     options.ExtraMEXFLAGS = '';
     options.SessionOnly = false;
     options.UsePETSc = false;
+    options.UseNewtonCholmod = false;
 
     options = mfemmdeps.parseoptions (options, varargin);
+    validateattributes (options.UseNewtonCholmod, {'logical'}, {'scalar'});
+    if options.UseNewtonCholmod && (~isunix || ismac || options.DoCrossBuildWin64)
+        error ('MFEMM:Cholmod', 'UseNewtonCholmod requires a native Linux MEX build.');
+    end
     validateattributes (options.UsePETSc, {'logical'}, {'scalar'});
     if options.UsePETSc && (~isunix || ismac || options.DoCrossBuildWin64)
         error ('MFEMM:PETSc', 'UsePETSc requires a native Linux MEX build.');
@@ -125,10 +134,11 @@ function varargout = mfemm_setup(varargin)
     end
     petscdir = fullfile (legacydir, 'petsc');
     mexdir = legacydir;
-    otherdir = petscdir;
     if options.UsePETSc
         mexdir = petscdir;
-        otherdir = legacydir;
+    end
+    if options.UseNewtonCholmod
+        mexdir = fullfile (mexdir, 'cholmod');
     end
     allmex = {'mexfmesher', 'mexfsolver', 'session_interface_mex', ...
               'fpproc_interface_mex', 'mexhsolver', 'hpproc_interface_mex'};
@@ -236,12 +246,16 @@ function varargout = mfemm_setup(varargin)
                                                   'ExtraMEXFLAGS', options.ExtraMEXFLAGS } ...
                            );
             else
+                extra = {};
+                if strcmp (makefilenames{ind}, 'MMakefile_session.m')
+                    extra = {'UseNewtonCholmod', options.UseNewtonCholmod};
+                end
                 mmake.make ( '', makefilenames{ind}, ...
                              'FcnMakeFileArgs',  { 'Debug', options.Debug, ...
                                                    'DebugSymbols', options.DebugSymbols, ...
                                                    'Verbose', options.Verbose, ...
                                                    'ExtraMEXFLAGS', options.ExtraMEXFLAGS, ...
-                                                   'PetscConfig', petsc })
+                                                   'PetscConfig', petsc, extra{:} })
             end
         end
         warning (ws);
@@ -270,8 +284,10 @@ function varargout = mfemm_setup(varargin)
 
     end
 
-    if any (strcmp (strsplit(path (), pathsep), otherdir))
-        rmpath (otherdir);
+    for other = {legacydir, petscdir, fullfile(legacydir, 'cholmod'), fullfile(petscdir, 'cholmod')}
+        if ~strcmp (other{1}, mexdir) && any (strcmp (strsplit(path (), pathsep), other{1}))
+            rmpath (other{1});
+        end
     end
     addpath (mexdir);
 

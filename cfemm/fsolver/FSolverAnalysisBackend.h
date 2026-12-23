@@ -35,8 +35,10 @@ public:
         bool coldRetry = false;
         std::size_t assemblies = 0, iterations = 0, retainedDofs = 0;
         std::size_t factorBuilds = 0, factorHits = 0, symbolicHits = 0, laggedBuilds = 0;
+        std::size_t interfaceFactors = 0, gramPatterns = 0;
         double residual = -1.;
     };
+    static bool newtonCholmodAvailable();
     NativeStatistics nativeStatistics() const;
     void invalidateResult() override;
     PreparationWork preparationWork() const override {

@@ -28,6 +28,8 @@ mode off and omit the solver selector.
 | `explicit` | Linear | `tiles`, `panels`, `global` | Explicit Schur system, exact local operator reuse and recovery |
 | `implicit` | Linear | `tiles`, `panels`, `global` | Matrix-free Schur action with native PCG and recovery |
 | `newton` | Isotropic B-H | `tiles`, `panels`, `global` | Exact Newton elimination, reusable symbolic patterns, numerical refactorisation at each update |
+| `newton-amd` | Isotropic B-H | `tiles` | Exact Newton, panel elimination and AMD-ordered sparse Cholesky on the interface |
+| `newton-gram` | Isotropic B-H | `tiles` | Same interface solve, METIS-ordered local LDL and sparse forward Gram updates |
 | `hybrid` | Isotropic B-H plus eliminable linear interiors | `tiles`, `global` | Retain nodes touching nonlinear elements, reuse linear blocks within a solve |
 | `lagged` | Isotropic B-H | `tiles`, `panels` | Full current Newton equations with native PCG and lagged block preconditioning |
 
@@ -70,6 +72,101 @@ has an independent redraw. Timing depends on backend and partition.
 Keep ordinary warm controls for comparisons. See the
 [N6 cost and qualification matrix](benchmarks/motion-cost.md) for
 the measured scope and separate controls for unchanged inputs.
+
+## Optional direct solves and scalar outputs
+
+To reproduce the assembly settings, enable `setNativeStiffnessCache`
+(H1) and `setNativeVolumeBatching` (H2) separately. Both default to
+false. The solve status reports `stiffnessReuses` and `volumeBatches`.
+For the ordinary GAMG control, use a PETSc build, set
+`XFEMM_SOLVER_BACKEND=petsc` and
+`PETSC_OPTIONS="-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000"`,
+select `ordinary` and enable `setNativeMultigrid` before solving.
+[Reusable GAMG](native-multigrid.md) is off by default. Disable it
+before switching to implicit, lagged or either direct method.
+The solver rejects incompatible requests at solve time.
+
+The [AMD interface](benchmarks/newton-amd.md) and sparse Gram options
+are explicit, serial selections. They use CHOLMOD for the retained
+system even when PETSc supplies assembly. Existing methods, including
+`newton`, keep their defaults. Installing a new method clears previous
+factors and warm seeds. Requesting a direct method without the build
+feature raises an error and preserves the active method and trial.
+Use a shared SuiteSparse installation with Supernodal support and
+METIS for the Gram path. Review the licenses before distributing
+binaries. Set BLAS and OpenMP thread counts to one when comparing
+with the [performance guide](benchmarks/performance-guide.md).
+
+For Python, build from source at the repository root. For CMake
+clients pass the same option during configuration.
+
+```sh
+CMAKE_ARGS="-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON" python -m pip install ./python
+```
+
+```python
+from xfemm import FemmSession
+
+with FemmSession("mfemm/testing/tiled_motion.json") as s:
+    s.setNativeInstanced(True)
+    s.setTemplateOrdering(True)
+    s.setNativeWarmStart(True)
+    s.setCircuit("field", "current", 60)
+    s.setNativeStiffnessCache(True)
+    s.setNativeVolumeBatching(True)
+    assert s.instancedInfo()["newtonCholmod"]
+    s.setNativeSolver("newton-gram")  # or "newton-amd"
+    status = s.solve()
+    out = s.machineOutputs("band", peak=True, windingForce=True)
+    print(status["interfaceFactors"], out["torque"], out["circuits"])
+```
+
+For MATLAB and Octave on Linux, select the CHOLMOD build on every
+`mfemm_setup` call. It has a separate MEX directory and can also be
+combined with `'UsePETSc', true`. Set `CHOLMOD_INCLUDE_DIR` (default
+`/usr/include/suitesparse`) and `CHOLMOD_LIBRARY_DIR` for custom
+installations. Start a fresh process and force recompilation after
+changing libraries. Ensure the runtime loads the same ABI as the headers.
+
+```matlab
+addpath(fullfile(pwd, 'mfemm'))
+mfemm_setup('SessionOnly', true, 'UseNewtonCholmod', true)
+s = xfemm.femmsession('mfemm/testing/tiled_motion.json');
+s.setNativeInstanced(true);
+s.setTemplateOrdering(true);
+s.setNativeWarmStart(true);
+s.setCircuit('field', 'current', 60);
+s.setNativeStiffnessCache(true);
+s.setNativeVolumeBatching(true);
+info = s.instancedInfo();
+assert(info.newtonCholmod);
+s.setNativeSolver('newton-gram');
+status = s.solve();
+out = s.machineOutputs('band', true, true);
+disp([status.interfaceFactors, out.torque])
+delete(s)
+```
+
+`solve()` reports `interfaceFactors` (numerical Cholesky factors in the
+successful attempt) and `gramPatterns` (cached local patterns). An
+unchanged warm repeat may need no correction. The new
+`machineOutputs(gap, peak, windingForce)` query also works **without
+CHOLMOD** on a current native planar DC trial. It leaves the cumulative
+`instancedInfo().nativeOutputExpansions` count unchanged. Calling
+`result()` or FPProc separately can still expand the mesh.
+
+* With no arguments, read `circuits`, a list or struct array with
+  `name`, `current` (A), `voltage` (V) and `linkage` (Wb turns).
+  These are real series windings over modelled labels only.
+* Pass a circular AGE name for `gapCopies`, `antiperiodic`, full-machine
+  `torque` (N m), `fx` and `fy` (N). For a repeated sector the net
+  full-ring force is zero by symmetry. It cannot predict unbalanced
+  pull from eccentricity.
+* The two flags default to false. They request `peakSteel` (maximum
+  element B magnitude in B-H regions in T) and `windingFx`, `windingFy`
+  (integrated Lorentz force on modelled winding labels in N).
+  Unrequested scalars are zero. Use FPProc for spatial queries.
+  Re-solve after edits. Rejected motion leaves the last valid trial intact.
 
 ## Apply an absolute pose
 
@@ -150,9 +247,11 @@ addpath(fullfile(pwd, 'mfemm', 'examples'))
 
 ### C++
 
-The C++ backend has an optional [AMD Cholesky interface solver](benchmarks/newton-amd.md#opt-in-from-c)
-for exact Newton. Build with `-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON` and
-call `backend->setNativeNewtonCholesky(true)` after selecting
+C++ accepts the same `s->setNativeSolver("newton-amd")` and
+`s->setNativeSolver("newton-gram")` options. The lower-level
+[AMD Cholesky interface](benchmarks/newton-amd.md#opt-in-from-c)
+also lets callers enable just the interface solve. Build with
+`-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON` and call `backend->setNativeNewtonCholesky(true)` after selecting
 `s->setNativeSolver("newton")`. Installing a plan resets the option.
 The measured configuration uses tiles, one worker and one BLAS thread.
 Review the Supernodal and fsolver licenses before redistributing an
@@ -194,8 +293,9 @@ auto linkage = post.GetFluxLinkage(0);
 
 - `solve()` reports `nativeInstanced`, `nativeSolver`, `nativePartition`,
   `warmStartUsed`, `coldRetry`, `assemblies`, `iterations`, `retainedDofs`,
-  `factorBuilds`, `factorHits`, `symbolicHits`, `laggedBuilds` and
-  `residual`. Read `nativeInstanced` first. When false, the method
+  `factorBuilds`, `factorHits`, `symbolicHits`, `laggedBuilds`,
+  `interfaceFactors`, `gramPatterns`, `stiffnessReuses`, `volumeBatches`
+  and `residual`. Read `nativeInstanced` first. When false, the method
   label is inactive and native work counters are zero.
 - Counters describe the successful attempt. A failed seeded attempt
   can retry cold once using the same method. The retry flag makes
