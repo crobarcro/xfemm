@@ -62,9 +62,10 @@ def sizing(density, div):
     return ["--tile-size", str(SIZE[div])] if density == "coarse" else []
 
 
-def directory(root, density, div, steel, *, tiled_input=None):
+def directory(root, density, div, steel, *, tiled_input=None, read_only=False):
     path = root / f"{density}-{360//div}-{steel}"
-    path.mkdir(parents=True, exist_ok=True)
+    if not read_only:
+        path.mkdir(parents=True, exist_ok=True)
     name = "radial_machine_sliding" + ("_full" if div == 1 else "") + ".fem"
     dense = density == "dense"
     opts = dict(linear=steel == "linear", tight=steel != "original")
@@ -78,9 +79,10 @@ def directory(root, density, div, steel, *, tiled_input=None):
         inputs[i1.TILED.name] = tiled_input
     for key, value in inputs.items():
         file = path / key
-        if file.exists() and file.read_bytes() != value:
+        if (read_only or file.exists()) and file.read_bytes() != value:
             raise ValueError(f"stale input {file}")
-        file.write_bytes(value)
+        if not read_only:
+            file.write_bytes(value)
     return path
 
 
@@ -165,21 +167,22 @@ def series_cases(steel, div):
 
 
 def series_command(data, density, div, steel, case, *, size_divisor=None, sector_reference=False,
-                   benchmark=None):
+                   benchmark=None, tile_size=None):
     label, _, method, plan, mode, petsc = case
     if method == "conventional":
         path, = data.glob("*.fem")
         flags = ["--redraw", str(path)]
     else:
         path = data / i1.TILED.name
-        flags = ["--tiled", str(path), *sizing(density, size_divisor or div)]
+        size = sizing(density, size_divisor or div) if tile_size is None else ["--tile-size", str(tile_size)]
+        flags = ["--tiled", str(path), *size]
     if method == "native" and label != "global":
         flags += ["--template-ordering"]
         if label != "template":
             flags += ["--stiffness-cache", "on", "--batch-volume"]
     if petsc:
         flags += ["--multigrid"]
-    if label in ("tiles-amd", "tiles-gram", "tiles-outputs"):
+    if label in ("tiles-amd", "amd-outputs", "tiles-gram", "tiles-outputs"):
         flags.append("--newton-amd")
     if label in ("tiles-gram", "tiles-outputs"):
         flags.append("--local-gram")

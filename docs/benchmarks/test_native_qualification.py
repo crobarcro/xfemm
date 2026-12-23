@@ -10,6 +10,7 @@ from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, chec
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
 import local_replay
+import precision_baseline
 from trace_replay import report_case, write_csv
 from native_newton_qualification import check_work
 from linear_sweep import sustained
@@ -97,6 +98,34 @@ class QualificationTests(unittest.TestCase):
             wrong[i, 0] += .001
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
+
+    def test_precision_clocks(self):
+        row = dict.fromkeys(precision_baseline.PHASES, 0.)
+        row.update(local_s=12., extract_s=4., insert_s=1., convert_s=1., analyse_s=1.,
+                   numeric_s=2., factor_s=3., gram_s=6., forward_entries=1234, gram_patterns=42)
+        result = {}
+        precision_baseline.profile([row, row], result, True)
+        self.assertEqual(result["gram_s"], 12.)
+        for key, value in (("numeric_s", 0.), ("analyse_s", 3.), ("gram_patterns", 41),
+                           ("local_s", 10.), ("extract_s", 0.), ("insert_s", float("nan"))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                precision_baseline.profile([dict(row, **{key: value})], {}, True)
+
+    def test_precision_outputs(self):
+        ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1., iterations=0, assemblies=3,
+                   residual=1e-13, native_outputs=0, expansions=1)
+        for j in range(3):
+            ref.update({f"name{j}": str(j + 1), f"current{j}": j + 1,
+                        f"flux{j}": 1., f"voltage{j}": 2.})
+        direct = dict(ref, native_outputs=1, expansions=0)
+        fields = np.zeros((3, 4))
+        baseline = ([ref], fields)
+        precision_baseline.direct_check(([direct], fields.copy()), baseline)
+        for key, value in (("iterations", 1), ("expansions", 1), ("flux1", 1.00000001)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                precision_baseline.direct_check(([dict(direct, **{key: value})], fields), baseline)
+        with self.assertRaises(ValueError):
+            precision_baseline.direct_check(([direct], -fields), baseline)
 
     def test_matched_mesh(self):
         ref = dict(A=1., B=2., C=3., fx=0., fy=0., torque=1., air=5, steel_elements=3, coils=4, magnets=1)
