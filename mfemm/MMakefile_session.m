@@ -85,8 +85,9 @@ function [rules,vars] = MMakefile_session (varargin)
     fsolverpath = fullfile (cfemmpath, 'fsolver');
     libfemmpath = fullfile (cfemmpath, 'libfemm');
     libluacomplexpath = fullfile (libfemmpath, 'liblua');
-    tanglesourcepath = gettanglesourcedir ();
-    vars.MEXFLAGS = [vars.MEXFLAGS, ' -DTANGLE_AS_LIBRARY -I"', ...
+    [tanglesourcepath, writerid] = gettanglesourcedir ();
+    vars.MEXFLAGS = [vars.MEXFLAGS, ' -DXFEMM_TANGLE_WRITER_ID=', writerid, ...
+                     ' -DTANGLE_AS_LIBRARY -I"', ...
                      strrep(tanglesourcepath, '\', '/'), '"'];
 
     [libluacomplex_sources, libluacomplex_headers] = getlibluasources ();
