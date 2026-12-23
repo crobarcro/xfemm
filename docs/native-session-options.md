@@ -121,12 +121,17 @@ with FemmSession("mfemm/testing/tiled_motion.json") as s:
     print(status["interfaceFactors"], out["torque"], out["circuits"])
 ```
 
-For MATLAB and Octave on Linux, select the CHOLMOD build on every
+For MATLAB and Octave on glibc Linux, select the CHOLMOD build on every
 `mfemm_setup` call. It has a separate MEX directory and can also be
 combined with `'UsePETSc', true`. Set `CHOLMOD_INCLUDE_DIR` (default
 `/usr/include/suitesparse`) and `CHOLMOD_LIBRARY_DIR` for custom
-installations. Start a fresh process and force recompilation after
-changing libraries. Ensure the runtime loads the same ABI as the headers.
+installations. Keep the library setting in the runtime environment.
+The MEX gateway loads `libcholmod.so` in a separate linker namespace on
+first selection. This keeps the system library's 32-bit BLAS integer
+arguments separate from MATLAB's 64-bit BLAS interface. A missing
+library, symbol or mismatched major version fails before the method
+changes. The `newtonCholmod` flag indicates build support. Start a fresh
+process and force recompilation after changing libraries.
 
 ```matlab
 addpath(fullfile(pwd, 'mfemm'))

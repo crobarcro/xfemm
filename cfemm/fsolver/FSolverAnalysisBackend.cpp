@@ -233,6 +233,9 @@ void FSolverAnalysisBackend::configureNativeMethod(
     // Reject before replacing the current plan or clearing its warm seed.
     if (direct && !newtonCholmodAvailable())
         throw std::runtime_error("Newton Cholesky requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#ifdef XFEMM_MEX_ISOLATE_CHOLMOD
+    if (direct) (void)trace::cholmod(); // Validate the runtime library before committing the change.
+#endif
     const bool linear = method == NativeMethod::Explicit || method == NativeMethod::Implicit;
     setNativeLinearQualification(linear || method == NativeMethod::Linear);
     m_nativeSeed.clear();

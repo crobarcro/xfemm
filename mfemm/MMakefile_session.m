@@ -131,11 +131,9 @@ function [rules,vars] = MMakefile_session (varargin)
     if options.UseNewtonCholmod
         inc = getenv ('CHOLMOD_INCLUDE_DIR');
         if isempty (inc), inc = '/usr/include/suitesparse'; end
-        lib = getenv ('CHOLMOD_LIBRARY_DIR');
-        vars.MEXFLAGS = [vars.MEXFLAGS, ' -DXFEMM_ENABLE_NEWTON_CHOLMOD -I"', inc, '"'];
+        vars.MEXFLAGS = [vars.MEXFLAGS, ' -DXFEMM_ENABLE_NEWTON_CHOLMOD -DXFEMM_MEX_ISOLATE_CHOLMOD -I"', inc, '"'];
         if ~isfield (vars, 'MEXLIBS'), vars.MEXLIBS = ''; end
-        if ~isempty (lib), vars.MEXLIBS = [vars.MEXLIBS, ' -L"', lib, '"']; end
-        vars.MEXLIBS = [vars.MEXLIBS, ' -lcholmod'];
+        vars.MEXLIBS = [vars.MEXLIBS, ' -ldl'];
         direct = {'FSolverAnalysisBackend.cpp', 'NativeLocalSchur.cpp', 'NativeRetainedSystem.cpp'};
         fsolver_sources(ismember (fsolver_sources, direct)) = [];
         direct_sources = fullfile (fsolverpath, direct);

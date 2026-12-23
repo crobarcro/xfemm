@@ -40,8 +40,9 @@ function varargout = mfemm_setup(varargin)
 %   unrelated solver gateways. Defaults false.
 %
 % 'UseNewtonCholmod' - true to enable optional direct Newton session methods
-%   on Linux. Requires SuiteSparse CHOLMOD headers and library. Defaults false.
-%   Set CHOLMOD_INCLUDE_DIR or CHOLMOD_LIBRARY_DIR for nonstandard paths.
+%   on glibc Linux. Requires SuiteSparse CHOLMOD headers and library. Defaults false.
+%   Set CHOLMOD_INCLUDE_DIR at build time and CHOLMOD_LIBRARY_DIR at run
+%   time for nonstandard paths.
 %
 % 'UsePETSc' - true to build or load MEX modules with complex PETSc support
 %   on Linux. Defaults false. Requires pkg-config, shared complex PETSc,

@@ -196,6 +196,7 @@ jobs:
       with:
         release: R2024b
     - name: Test CHOLMOD-enabled MATLAB sessions
+      timeout-minutes: 12
       uses: matlab-actions/run-command@v2
       with:
         command: >-
