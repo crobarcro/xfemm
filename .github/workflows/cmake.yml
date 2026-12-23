@@ -190,7 +190,7 @@ jobs:
       env:
         CMAKE_ARGS: -DXFEMM_ENABLE_NEWTON_CHOLMOD=ON
       run: |
-        python -m pip install 'python[test]'
+        python -m pip install './python[test]'
         python -m pytest python/tests/test_native_motion.py -q
     - uses: matlab-actions/setup-matlab@v2
       with:
