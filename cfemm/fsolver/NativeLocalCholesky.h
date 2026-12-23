@@ -4,6 +4,7 @@
 #include "NativeLocalSchur.h"
 #include "NativeTraceCholesky.h"
 
+#include <algorithm>
 #include <cmath>
 #include <climits>
 #include <limits>
@@ -18,10 +19,46 @@ class NativeLocalCholesky {
     using Columns = std::vector<std::vector<Entry>>;
     trace::Direct solver;
 
+    // In a filled simplicial LDL factor every later row below a pivot
+    // is an ancestor. Rebuild the parent links for this numeric factor
+    // and take the union of paths from the current coupling column.
+    struct PivotReach {
+        std::vector<int> parent, seen, active;
+
+        void build(int n, const int *p, const int *nz, const int *row) {
+            parent.assign(n, n);
+            seen.assign(n, -1);
+            for (int k = 0; k < n; ++k) {
+                if (nz[k] > 1) {
+                    parent[k] = *std::min_element(row+p[k]+1, row+p[k]+nz[k]);
+                    trace::require(parent[k] > k && parent[k] < n, "invalid LDL parent");
+                }
+            }
+        }
+
+        void scatter(int column, const std::vector<Entry> &entries,
+                     const std::vector<int> &rank, Values &work) {
+            active.clear();
+            const int n = static_cast<int>(parent.size());
+            for (const auto &entry : entries) {
+                int k = rank[entry.first];
+                work[k] = entry.second;
+                while (k != n && seen[k] != column) {
+                    seen[k] = column;
+                    active.push_back(k);
+                    k = parent[k];
+                }
+            }
+            // Preserve the full scan's floating-point accumulation order.
+            std::sort(active.begin(), active.end());
+        }
+    };
+
     // For P Kii P^T = L D L^T, Y = L^-1 P Kib. Form only -Y^T D^-1 Y.
     // Walk columns of Kib in trace order. After forward substitution
     // each row retains just the previous nonzero Y entries. No backward
     // substitution, dense recovery matrix or numerical dropping threshold.
+    template<bool sparse>
     void gram(const Columns &coupling, Values &packed, NativeLocalTimings &times) const {
         const auto &f = solver.numeric();
         trace::require(!f.is_ll && !f.is_super && f.itype == CHOLMOD_INT &&
@@ -36,13 +73,23 @@ class NativeLocalCholesky {
         std::vector<int> rank(n);
         for (int k = 0; k < n; ++k)
             rank[perm[k]] = k;
+        PivotReach reach;
+        if constexpr (sparse) reach.build(n, p, nz, i);
         Values work(n);
         Columns previous(n);
         for (std::size_t j = 0; j < coupling.size(); ++j) {
-            for (const auto &entry : coupling[j])
-                work[rank[entry.first]] = entry.second;
+            int count = n;
+            if constexpr (sparse) {
+                reach.scatter(static_cast<int>(j), coupling[j], rank, work);
+                count = static_cast<int>(reach.active.size());
+                times.visits += count;
+            } else {
+                for (const auto &entry : coupling[j])
+                    work[rank[entry.first]] = entry.second;
+            }
             auto *target = packed.data() + j*(j+1)/2;
-            for (int k = 0; k < n; ++k) {
+            for (int index = 0; index < count; ++index) {
+                const int k = sparse ? reach.active[index] : index;
                 const double v = work[k];
                 if (v == 0.) continue;
                 work[k] = 0.;
@@ -106,40 +153,28 @@ class NativeLocalCholesky {
         const auto *row = static_cast<const int *>(f.i);
         const auto *a = static_cast<const double *>(f.x);
         const int n = static_cast<int>(f.n);
-        std::vector<int> rank(n), parent, seen, active;
+        std::vector<int> rank(n);
         for (int k = 0; k < n; ++k) rank[perm[k]] = k;
-        if (reach) {
-            parent.assign(n, n);
-            seen.assign(n, -1);
-            for (int k = 0; k < n; ++k) {
-                if (nz[k] > 1)
-                    parent[k] = *std::min_element(row+p[k]+1, row+p[k]+nz[k]);
-                require(parent[k] > k && parent[k] <= n, "invalid LDL parent");
-            }
-        }
+        PivotReach paths;
+        if (reach) paths.build(n, p, nz, row);
+        auto &active = paths.active;
         Values work(n);
         Columns previous(runs ? 0 : n);
         std::vector<Runs> spans(runs ? n : 0);
         for (int j = 0; j < static_cast<int>(coupling.size()); ++j) {
             const auto start = Clock::now();
-            active.clear();
-            for (const auto &entry : coupling[j]) {
-                int k = rank[entry.first];
-                work[k] = entry.second;
-                if (reach) {
-                    while (k != n && seen[k] != j) {
-                        seen[k] = j;
-                        active.push_back(k);
-                        k = parent[k];
-                    }
-                }
+            if (reach) {
+                paths.scatter(j, coupling[j], rank, work);
+            } else {
+                active.clear();
+                for (const auto &entry : coupling[j])
+                    work[rank[entry.first]] = entry.second;
             }
             const auto propagate = [&](int k) {
                 for (int pos = p[k]+1; pos < p[k]+nz[k]; ++pos)
                     work[row[pos]] -= work[k] * a[pos];
             };
             if (reach) {
-                std::sort(active.begin(), active.end());
                 times.visits += active.size();
                 for (int k : active)
                     if (work[k] != 0.) propagate(k);
@@ -235,7 +270,9 @@ public:
         if (!width) {
             clock = Clock::now();
             if (study == GramStudy::Off)
-                gram(coupling, packed, times);
+                gram<false>(coupling, packed, times);
+            else if (study == GramStudy::FusedReach)
+                gram<true>(coupling, packed, times);
             else
                 studyGram(coupling, packed, times, study);
             times.gram = seconds(clock);

@@ -100,6 +100,14 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
 
+    def test_fused_schedule(self):
+        orders = {}
+        for name, mode in gram_study.fused_schedule():
+            orders.setdefault(name, []).append(mode)
+        self.assertEqual(len(set(map(tuple, orders.values()))), 6)
+        for seq in orders.values():
+            self.assertCountEqual(seq, ("control", "reach", "fused-reach"))
+
     def test_gram_study(self):
         self.assertEqual([m for _, m in gram_study.schedule(True, "reach")],
                          ["control", "reach", "reach", "control"])
@@ -123,6 +131,12 @@ class QualificationTests(unittest.TestCase):
                 gram_study.verify(([dict(row, **{key: value})], fields), trial, "combined", False)
         with self.assertRaises(ValueError):
             gram_study.verify(([row], -fields), trial, "combined", False)
+
+        fused = dict(row, layout_bytes=0, layout_builds=0, forward_s=0., product_s=0., gram_products=0)
+        gram_study.verify(([fused], fields), trial, "fused-reach", False)
+        for key, value in (("visits", 4), ("product_s", 1.), ("gram_products", 6)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gram_study.verify(([dict(fused, **{key: value})], fields), trial, "fused-reach", False)
 
     def test_precision_clocks(self):
         row = dict.fromkeys(precision_baseline.PHASES, 0.)

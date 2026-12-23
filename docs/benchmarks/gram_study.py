@@ -65,6 +65,11 @@ def verify(trial, control, mode, moving):
                 or abs(t["layout_s"] + t["scatter_s"] + t["boundary_s"] - t["extract_s"]) > 1e-8
                 or t["forward_s"] + t["product_s"] > t["gram_s"] + 1e-8):
             raise ValueError("inconsistent subclocks")
+        if mode == "fused-reach":
+            if (int(p["visits"]) < int(p["forward_entries"]) or int(p["gram_products"])
+                    or t["forward_s"] or t["product_s"]):
+                raise ValueError("expected fused traversal without split diagnostics")
+            continue
         if mode != "control" and (min(t["forward_s"], t["product_s"]) <= 0
                                   or int(p["gram_products"]) < int(p["forward_entries"])
                                   or int(p["visits"]) < int(p["forward_entries"])):
@@ -78,19 +83,35 @@ def schedule(moving, candidate="combined"):
             yield order, mode
 
 
-def study(folder, mesh, task, run):
+def fused_schedule():
+    # Each method occupies each position twice. Reverse adjacent blocks
+    # to limit the effect of slow changes in host load.
+    names = {"C": "control", "S": "reach", "F": "fused-reach"}
+    for order in ("CSF", "FSC", "SCF", "FCS", "CFS", "SFC"):
+        for code in order:
+            yield order, names[code]
+
+
+def study(folder, mesh, task, run, *, fused=False):
     moving = task != "series"
     candidate = "reach" if task == "motion-reach" else "combined"
     reference = None
     split = None
-    for order, mode in schedule(moving, candidate):
+    visits = None
+    for order, mode in (fused_schedule() if fused else schedule(moving, candidate)):
         path = folder / order / mode
         trial = workload(path, mesh, moving, mode, run)
         if reference is None:
             reference = trial
         verify(trial, reference, mode, moving)
         points, fields = trial
-        if mode != "control":
+        if fused and mode != "control":
+            counts = [int(p["visits"]) for p in points]
+            if visits is None:
+                visits = counts
+            if counts != visits:
+                raise ValueError("split and fused traversal visited different rows")
+        if mode not in ("control", "fused-reach"):
             work = [p["gram_products"] for p in points]
             if split is None:
                 split = work
@@ -116,9 +137,14 @@ def main():
     parser.add_argument("action", choices=["series", "motion", "motion-reach", "report"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--output", type=Path, default=Path(__file__).parent)
+    parser.add_argument("--fused", action="store_true",
+                        help="run all six orders of scan, split reach and fused reach in a separate root")
     args = parser.parse_args()
+    if args.fused and args.action == "motion-reach":
+        parser.error("use motion --fused for the three-method comparison")
     details, summaries = [], []
-    for task in ("series", "motion", "motion-reach"):
+    tasks = ("series", "motion") if args.fused else ("series", "motion", "motion-reach")
+    for task in tasks:
         # The follow-up uses a separate pair of contemporary controls.
         if task == "motion-reach" and args.action == "report" and not (args.root / task).exists():
             continue
@@ -126,12 +152,12 @@ def main():
             continue
         for mesh in ("coarse", "dense"):
             path = args.root / task / mesh
-            for points, summary in study(path, mesh, task, args.action != "report"):
+            for points, summary in study(path, mesh, task, args.action != "report", fused=args.fused):
                 details.extend(points)
                 summaries.append(summary)
     if args.action == "report":
         args.output.mkdir(parents=True, exist_ok=True)
-        write_tables(args.output, "gram-study", details, summaries)
+        write_tables(args.output, "gram-fused" if args.fused else "gram-study", details, summaries)
 
 
 if __name__ == "__main__":

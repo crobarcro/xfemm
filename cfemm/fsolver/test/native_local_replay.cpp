@@ -241,7 +241,7 @@ void selfTest() {
             "missing first analysis");
     // Recompute symbolic reach when Kib changes with Kii fixed. Include
     // a vanishing column and exact cancellation in the forward solve.
-    for (auto mode : {GramStudy::Split, GramStudy::Reach}) {
+    for (auto mode : {GramStudy::Split, GramStudy::Reach, GramStudy::FusedReach}) {
         for (double extra : {0., .5, -.75}) {
             auto test = block;
             test.rows[1].upper = {{1,3.}, {2,extra}, {3,0.}};
@@ -253,7 +253,7 @@ void selfTest() {
             require(expected == received && load == rhs && measured.forwardEntries == standard.forwardEntries,
                     "changed Gram product or load");
             require(measured.visits == (mode == GramStudy::Split ? 4u : 3u) &&
-                    measured.products == (extra == .5 ? 1u : 2u), "incorrect Gram work");
+                    measured.products == (mode == GramStudy::FusedReach ? 0u : extra == .5 ? 1u : 2u), "incorrect Gram work");
         }
     }
     // Noncontiguous support with multiple gaps and a second connected
@@ -273,13 +273,18 @@ void selfTest() {
     NativeLocalCholesky reference(CHOLMOD_AMD, true);
     NativeLocalTimings normal;
     reference.condense(gaps, 0, schur, g, normal);
-    for (auto mode : {GramStudy::Reach, GramStudy::Runs, GramStudy::Combined}) {
+    for (auto mode : {GramStudy::Reach, GramStudy::Runs, GramStudy::Combined, GramStudy::FusedReach}) {
         NativeLocalCholesky probe(CHOLMOD_AMD, true);
         NativeLocalTimings measured;
         Values received, rhs;
         probe.condense(gaps, 0, received, rhs, measured, nullptr, mode);
-        require(schur == received && measured.forwardEntries == normal.forwardEntries &&
-                measured.products > measured.forwardEntries, "sparse Gram holes");
+        require(schur == received && rhs == g && measured.forwardEntries == normal.forwardEntries,
+                "sparse Gram holes");
+        if (mode == GramStudy::FusedReach)
+            require(measured.visits >= measured.forwardEntries && measured.visits < 7*13 &&
+                    !measured.products && !measured.forward && !measured.product, "fused reach work");
+        else
+            require(measured.products > measured.forwardEntries, "missing split products");
     }
     auto b2 = block;
     for (int step = 0; step < 3; ++step) {
