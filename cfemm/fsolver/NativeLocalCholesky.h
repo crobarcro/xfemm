@@ -140,9 +140,10 @@ class NativeLocalCholesky {
     // below a column diagonal is an ancestor in the filled LDL tree.
     // Visit in pivot order, including structural zeros, and drop only
     // exact zeros, preserving the original accumulation order.
-    void studyGram(const Columns &coupling, Values &packed, NativeLocalTimings &times, GramStudy mode) const {
-        const bool reach = mode == GramStudy::Reach || mode == GramStudy::Combined;
-        const bool runs = mode == GramStudy::Runs || mode == GramStudy::Combined;
+    // Compile the same sparse loops with or without the inner clocks
+    // and work counters. The enclosing per-block Gram timer stays on.
+    template<bool reach, bool runs, bool profile = true>
+    void twoPassGram(const Columns &coupling, Values &packed, NativeLocalTimings &times) const {
         using namespace trace;
         const auto &f = solver.numeric();
         require(!f.is_ll && !f.is_super && f.itype == CHOLMOD_INT &&
@@ -156,14 +157,15 @@ class NativeLocalCholesky {
         std::vector<int> rank(n);
         for (int k = 0; k < n; ++k) rank[perm[k]] = k;
         PivotReach paths;
-        if (reach) paths.build(n, p, nz, row);
+        if constexpr (reach) paths.build(n, p, nz, row);
         auto &active = paths.active;
         Values work(n);
         Columns previous(runs ? 0 : n);
         std::vector<Runs> spans(runs ? n : 0);
         for (int j = 0; j < static_cast<int>(coupling.size()); ++j) {
-            const auto start = Clock::now();
-            if (reach) {
+            Clock::time_point start, middle;
+            if constexpr (profile) start = Clock::now();
+            if constexpr (reach) {
                 paths.scatter(j, coupling[j], rank, work);
             } else {
                 active.clear();
@@ -174,39 +176,41 @@ class NativeLocalCholesky {
                 for (int pos = p[k]+1; pos < p[k]+nz[k]; ++pos)
                     work[row[pos]] -= work[k] * a[pos];
             };
-            if (reach) {
-                times.visits += active.size();
+            if constexpr (reach) {
+                if constexpr (profile) times.visits += active.size();
                 for (int k : active)
                     if (work[k] != 0.) propagate(k);
             } else {
-                times.visits += n;
+                if constexpr (profile) times.visits += n;
                 for (int k = 0; k < n; ++k) {
                     if (work[k] == 0.) continue;
                     active.push_back(k);
                     propagate(k);
                 }
             }
-            const auto middle = Clock::now();
+            if constexpr (profile) middle = Clock::now();
             auto *target = packed.data() + std::size_t(j)*(j+1)/2;
             for (int k : active) {
                 const double v = work[k];
                 if (v == 0.) continue;
                 work[k] = 0.;
                 const double scaled = v / a[p[k]];
-                if (runs) {
-                    times.products += spans[k].values.size()+1;
+                if constexpr (runs) {
+                    if constexpr (profile) times.products += spans[k].values.size()+1;
                     spans[k].subtract(target, scaled, j, v);
                 } else {
-                    times.products += previous[k].size()+1;
+                    if constexpr (profile) times.products += previous[k].size()+1;
                     for (const auto &entry : previous[k])
                         target[entry.first] -= scaled * entry.second;
                     previous[k].emplace_back(j, v);
                 }
                 target[j] -= scaled * v;
-                ++times.forwardEntries;
+                if constexpr (profile) ++times.forwardEntries;
             }
-            times.product += seconds(middle);
-            times.forward += std::chrono::duration<double>(middle-start).count();
+            if constexpr (profile) {
+                times.product += seconds(middle);
+                times.forward += std::chrono::duration<double>(middle-start).count();
+            }
         }
     }
 
@@ -273,8 +277,16 @@ public:
                 gram<false>(coupling, packed, times);
             else if (study == GramStudy::FusedReach)
                 gram<true>(coupling, packed, times);
+            else if (study == GramStudy::TwoPass)
+                twoPassGram<true, false, false>(coupling, packed, times);
+            else if (study == GramStudy::Reach)
+                twoPassGram<true, false>(coupling, packed, times);
+            else if (study == GramStudy::Combined)
+                twoPassGram<true, true>(coupling, packed, times);
+            else if (study == GramStudy::Runs)
+                twoPassGram<false, true>(coupling, packed, times);
             else
-                studyGram(coupling, packed, times, study);
+                twoPassGram<false, false>(coupling, packed, times);
             times.gram = seconds(clock);
         } else {
             for (std::size_t j = 0; j < b; j += width) {

@@ -100,13 +100,15 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
 
-    def test_fused_schedule(self):
-        orders = {}
-        for name, mode in gram_study.fused_schedule():
-            orders.setdefault(name, []).append(mode)
-        self.assertEqual(len(set(map(tuple, orders.values()))), 6)
-        for seq in orders.values():
-            self.assertCountEqual(seq, ("control", "reach", "fused-reach"))
+    def test_gram_comparison_schedule(self):
+        for candidate, code in (("fused-reach", "F"), ("two-pass", "U")):
+            orders = {}
+            for name, mode in gram_study.comparison_schedule(candidate):
+                orders.setdefault(name, []).append(mode)
+            self.assertEqual(list(orders)[0], "CS" + code)
+            self.assertEqual(len(set(map(tuple, orders.values()))), 6)
+            for seq in orders.values():
+                self.assertCountEqual(seq, ("control", "reach", candidate))
 
     def test_gram_study(self):
         self.assertEqual([m for _, m in gram_study.schedule(True, "reach")],
@@ -138,6 +140,12 @@ class QualificationTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 gram_study.verify(([dict(fused, **{key: value})], fields), trial, "fused-reach", False)
 
+        plain = dict(fused, visits=0, forward_entries=0)
+        gram_study.verify(([plain], fields), trial, "two-pass", False)
+        for key in ("visits", "forward_entries", "gram_products", "forward_s", "product_s"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gram_study.verify(([dict(plain, **{key: 1})], fields), trial, "two-pass", False)
+
     def test_precision_clocks(self):
         row = dict.fromkeys(precision_baseline.PHASES, 0.)
         row.update(local_s=12., extract_s=4., insert_s=1., convert_s=1., analyse_s=1.,
@@ -145,6 +153,12 @@ class QualificationTests(unittest.TestCase):
         result = {}
         precision_baseline.profile([row, row], result, True)
         self.assertEqual(result["gram_s"], 12.)
+        plain = dict(row, forward_entries=0)
+        precision_baseline.profile([plain], {}, True, count_forward=False)
+        with self.assertRaises(ValueError):
+            precision_baseline.profile([plain], {}, True)
+        with self.assertRaises(ValueError):
+            precision_baseline.profile([row], {}, True, count_forward=False)
         for key, value in (("numeric_s", 0.), ("analyse_s", 3.), ("gram_patterns", 41),
                            ("local_s", 10.), ("extract_s", 0.), ("insert_s", float("nan"))):
             with self.subTest(key=key), self.assertRaises(ValueError):

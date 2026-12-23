@@ -42,7 +42,9 @@ def verify(trial, control, mode, moving):
     if not np.array_equal(fields.view(np.uint64), expected.view(np.uint64)):
         raise ValueError("field or coordinate change")
     keys = ("sha256", "nodes", "rows", "stored_bytes", "angle_deg", "seed", "assemblies", "corrections",
-            "iterations", "residual", "forward_entries", "fx", "fy", "torque")
+            "iterations", "residual", "fx", "fy", "torque")
+    if mode != "two-pass":
+        keys += ("forward_entries",)
     keys += ("peak_T", "trial_peak_T", "factors") if moving else ("triangles", "builds")
     keys += tuple(k + str(i) for k in ("current", "flux", "voltage") for i in range(3))
     for i, (p, q) in enumerate(zip(points, reference)):
@@ -59,8 +61,11 @@ def verify(trial, control, mode, moving):
         if (int(p["layout_builds"]) != builds or int(p["layout_hits"]) != indexed*steps - builds
                 or bool(int(p["layout_bytes"])) != (indexed and steps > 0)):
             raise ValueError(f"{mode} point {i} incorrect row reuse")
-        if mode == "control" and any(float(p[k]) for k in ("visits", "gram_products", "forward_s", "product_s")):
-            raise ValueError("expected fused control")
+        if mode in ("control", "two-pass"):
+            if any(float(p[k]) for k in ("visits", "gram_products", "forward_s", "product_s")):
+                raise ValueError("unexpected Gram diagnostics")
+            if mode == "two-pass" and float(p["forward_entries"]):
+                raise ValueError("unexpected forward work counter")
         if not steps:
             continue
         t = {k: float(p[k]) for k in CLOCKS}
@@ -73,7 +78,7 @@ def verify(trial, control, mode, moving):
                     or t["forward_s"] or t["product_s"]):
                 raise ValueError("expected fused traversal without split diagnostics")
             continue
-        if mode != "control" and (min(t["forward_s"], t["product_s"]) <= 0
+        if mode not in ("control", "two-pass") and (min(t["forward_s"], t["product_s"]) <= 0
                                   or int(p["gram_products"]) < int(p["forward_entries"])
                                   or int(p["visits"]) < int(p["forward_entries"])):
             raise ValueError("missing split work")
@@ -86,35 +91,38 @@ def schedule(moving, candidate="combined"):
             yield order, mode
 
 
-def fused_schedule():
+def comparison_schedule(candidate):
     # Each method occupies each position twice. Reverse adjacent blocks
     # to limit the effect of slow changes in host load.
-    names = {"C": "control", "S": "reach", "F": "fused-reach"}
-    for order in ("CSF", "FSC", "SCF", "FCS", "CFS", "SFC"):
-        for code in order:
-            yield order, names[code]
+    code = {"fused-reach": "F", "two-pass": "U"}[candidate]
+    names = {"C": "control", "S": "reach", code: candidate}
+    for pattern in ("CSX", "XSC", "SCX", "XCS", "CXS", "SXC"):
+        order = pattern.replace("X", code)
+        for letter in order:
+            yield order, names[letter]
 
 
-def study(folder, mesh, task, run, *, fused=False):
+def study(folder, mesh, task, run, *, comparison=None):
     moving = task != "series"
     candidate = "reach" if task == "motion-reach" else "combined"
     reference = None
     split = None
     visits = None
-    for order, mode in (fused_schedule() if fused else schedule(moving, candidate)):
+    sequence = comparison_schedule(comparison) if comparison else schedule(moving, candidate)
+    for order, mode in sequence:
         path = folder / order / mode
         trial = workload(path, mesh, moving, mode, run)
         if reference is None:
             reference = trial
         verify(trial, reference, mode, moving)
         points, fields = trial
-        if fused and mode != "control":
+        if comparison and mode in ("reach", "fused-reach"):
             counts = [int(p["visits"]) for p in points]
             if visits is None:
                 visits = counts
             if counts != visits:
-                raise ValueError("split and fused traversal visited different rows")
-        if mode not in ("control", "fused-reach"):
+                raise ValueError("inconsistent sparse traversal counts")
+        if mode not in ("control", "fused-reach", "two-pass"):
             work = [p["gram_products"] for p in points]
             if split is None:
                 split = work
@@ -126,7 +134,7 @@ def study(folder, mesh, task, run, *, fused=False):
         summary.update(layout_bytes=max(int(p["layout_bytes"]) for p in measured),
                        total_s=measured[-1]["cumulative_s"],
                        bin_sha256=hashlib.sha256(fields).hexdigest())
-        baseline.profile(measured, summary, True)
+        baseline.profile(measured, summary, True, count_forward=mode != "two-pass")
         for key in CLOCKS + COUNTS:
             summary[key] = sum(float(p[key]) for p in measured)
         for row in [*points, summary]:
@@ -135,17 +143,19 @@ def study(folder, mesh, task, run, *, fused=False):
         yield points, summary
 
 
-def paired_replay(root, output):
+def paired_replay(root, output, comparison, prefix):
     """Keep only one full trajectory of local matrices on disk at once."""
     output.mkdir(parents=True, exist_ok=True)
+    first_order, _ = next(comparison_schedule(comparison))
+    method = "paired-two-pass" if comparison == "two-pass" else "paired-gram"
     for mesh in ("coarse", "dense"):
-        control = workload(root / "series" / mesh / "CSF" / "control", mesh, False, "control", False)
+        control = workload(root / "series" / mesh / first_order / "control", mesh, False, "control", False)
         with tempfile.TemporaryDirectory(dir=root) as temp:
             trial = workload(Path(temp), mesh, False, "control", True, capture_local=True)
             verify(trial, control, "control", False)
             archive, = Path(temp).rglob("tiles-outputs.bin.local")
-            subprocess.run(["cfemm/bin/native_local_replay", "paired-gram", archive,
-                            output / f"gram-fused-paired-{mesh}.csv"], timeout=4200, check=True)
+            subprocess.run(["cfemm/bin/native_local_replay", method, archive,
+                            output / f"{prefix}-paired-{mesh}.csv"], timeout=4200, check=True)
 
 
 def main():
@@ -153,17 +163,21 @@ def main():
     parser.add_argument("action", choices=["series", "motion", "motion-reach", "report", "paired"])
     parser.add_argument("root", type=Path)
     parser.add_argument("--output", type=Path, default=Path(__file__).parent)
-    parser.add_argument("--fused", action="store_true",
-                        help="run all six orders of scan, split reach and fused reach in a separate root")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--fused", dest="comparison", action="store_const", const="fused-reach",
+                       help="compare scan and profiled sparse traversal with fused reach")
+    group.add_argument("--two-pass", dest="comparison", action="store_const", const="two-pass",
+                       help="compare scan and profiled sparse traversal with unprofiled two-pass traversal")
     args = parser.parse_args()
+    prefix = {None: "gram-study", "fused-reach": "gram-fused", "two-pass": "gram-two-pass"}[args.comparison]
     if args.action == "paired":
-        if not args.fused:
-            parser.error("paired requires --fused series controls")
-        return paired_replay(args.root, args.output)
-    if args.fused and args.action == "motion-reach":
-        parser.error("use motion --fused for the three-method comparison")
+        if not args.comparison:
+            parser.error("paired requires --fused or --two-pass series controls")
+        return paired_replay(args.root, args.output, args.comparison, prefix)
+    if args.comparison and args.action == "motion-reach":
+        parser.error("use motion for the three-method comparison")
     details, summaries = [], []
-    tasks = ("series", "motion") if args.fused else ("series", "motion", "motion-reach")
+    tasks = ("series", "motion") if args.comparison else ("series", "motion", "motion-reach")
     for task in tasks:
         # The follow-up uses a separate pair of contemporary controls.
         if task == "motion-reach" and args.action == "report" and not (args.root / task).exists():
@@ -172,12 +186,12 @@ def main():
             continue
         for mesh in ("coarse", "dense"):
             path = args.root / task / mesh
-            for points, summary in study(path, mesh, task, args.action != "report", fused=args.fused):
+            for points, summary in study(path, mesh, task, args.action != "report", comparison=args.comparison):
                 details.extend(points)
                 summaries.append(summary)
     if args.action == "report":
         args.output.mkdir(parents=True, exist_ok=True)
-        write_tables(args.output, "gram-fused" if args.fused else "gram-study", details, summaries)
+        write_tables(args.output, prefix, details, summaries)
 
 
 if __name__ == "__main__":

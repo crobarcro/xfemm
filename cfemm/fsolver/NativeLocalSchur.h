@@ -12,7 +12,7 @@ class NativeLocalCholesky;
 struct NewtonRowPlan;
 
 // Opt-in diagnostics for the exact, serial sparse Gram path only.
-enum class GramStudy { Off, Split, Reach, Runs, Reserve, Indexed, Combined, FusedReach };
+enum class GramStudy { Off, Split, Reach, Runs, Reserve, Indexed, Combined, FusedReach, TwoPass };
 namespace trace { struct Analysis; }
 
 // M3 keeps one immutable symbolic LDL^T plan per private domain. No

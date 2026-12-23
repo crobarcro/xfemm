@@ -160,7 +160,7 @@ const Method methods[] = {
     {"amd32",32,CHOLMOD_AMD,false}, {"amd128",128,CHOLMOD_AMD,false},
     {"metis32",32,CHOLMOD_METIS,false}, {"amd-ldl32",32,CHOLMOD_AMD,true},
     {"amd-gram",0,CHOLMOD_AMD,true}, {"metis-gram",0,CHOLMOD_METIS,true},
-    {"paired-gram",0,CHOLMOD_METIS,true}
+    {"paired-gram",0,CHOLMOD_METIS,true}, {"paired-two-pass",0,CHOLMOD_METIS,true}
 };
 
 class Replay {
@@ -193,7 +193,7 @@ public:
             if (!solver)
                 solver = std::make_unique<NativeLocalCholesky>(method.order, method.simplicial);
             auto result = solver->condense(block, method.width, schur, g, times, nullptr, mode);
-            if (method.name == "paired-gram")
+            if (method.name == "paired-gram" || method.name == "paired-two-pass")
                 require(schur == tile.schur && g == tile.load, "Gram capture mismatch");
             stats.factor += result.factor;
             stats.analyses += result.analyses;
@@ -246,7 +246,7 @@ void selfTest() {
             "missing first analysis");
     // Recompute symbolic reach when Kib changes with Kii fixed. Include
     // a vanishing column and exact cancellation in the forward solve.
-    for (auto mode : {GramStudy::Split, GramStudy::Reach, GramStudy::FusedReach}) {
+    for (auto mode : {GramStudy::Split, GramStudy::Reach, GramStudy::FusedReach, GramStudy::TwoPass}) {
         for (double extra : {0., .5, -.75}) {
             auto test = block;
             test.rows[1].upper = {{1,3.}, {2,extra}, {3,0.}};
@@ -255,8 +255,13 @@ void selfTest() {
             Values expected, received, load, rhs;
             original.condense(test, 0, expected, load, standard);
             probe.condense(test, 0, received, rhs, measured, nullptr, mode);
-            require(expected == received && load == rhs && measured.forwardEntries == standard.forwardEntries,
-                    "changed Gram product or load");
+            require(expected == received && load == rhs, "changed Gram product or load");
+            if (mode == GramStudy::TwoPass) {
+                require(!measured.forwardEntries && !measured.visits && !measured.products &&
+                        !measured.forward && !measured.product, "unexpected two-pass diagnostics");
+                continue;
+            }
+            require(measured.forwardEntries == standard.forwardEntries, "changed Gram forward count");
             require(measured.visits == (mode == GramStudy::Split ? 4u : 3u) &&
                     measured.products == (mode == GramStudy::FusedReach ? 0u : extra == .5 ? 1u : 2u), "incorrect Gram work");
         }
@@ -278,13 +283,18 @@ void selfTest() {
     NativeLocalCholesky reference(CHOLMOD_AMD, true);
     NativeLocalTimings normal;
     reference.condense(gaps, 0, schur, g, normal);
-    for (auto mode : {GramStudy::Reach, GramStudy::Runs, GramStudy::Combined, GramStudy::FusedReach}) {
+    for (auto mode : {GramStudy::Reach, GramStudy::Runs, GramStudy::Combined, GramStudy::FusedReach, GramStudy::TwoPass}) {
         NativeLocalCholesky probe(CHOLMOD_AMD, true);
         NativeLocalTimings measured;
         Values received, rhs;
         probe.condense(gaps, 0, received, rhs, measured, nullptr, mode);
-        require(schur == received && rhs == g && measured.forwardEntries == normal.forwardEntries,
-                "sparse Gram holes");
+        require(schur == received && rhs == g, "sparse Gram holes");
+        if (mode == GramStudy::TwoPass) {
+            require(!measured.forwardEntries && !measured.visits && !measured.products &&
+                    !measured.forward && !measured.product, "two-pass holes with diagnostics");
+            continue;
+        }
+        require(measured.forwardEntries == normal.forwardEntries, "sparse Gram count");
         if (mode == GramStudy::FusedReach)
             require(measured.visits >= measured.forwardEntries && measured.visits < 7*13 &&
                     !measured.products && !measured.forward && !measured.product, "fused reach work");
@@ -392,7 +402,8 @@ void replay(const char *name, const char *path, const char *output, bool screen)
     const auto it = std::find_if(std::begin(methods), std::end(methods),
                                  [&](const Method &m) { return m.name == name; });
     require(it != std::end(methods), "unknown replay method");
-    const bool paired = it->name == "paired-gram";
+    const bool twoPass = it->name == "paired-two-pass";
+    const bool paired = twoPass || it->name == "paired-gram";
     require(!paired || !screen, "paired replay requires the full trajectory");
     Replay solver(*it);
     std::ifstream in(path, std::ios::binary);
@@ -401,7 +412,8 @@ void replay(const char *name, const char *path, const char *output, bool screen)
     out.exceptions(std::ios::badbit | std::ios::failbit);
     out << std::setprecision(12);
     if (paired)
-        out << "point,step,correction,part,tiles,forward_entries,scan_s,split_reach_s,fused_reach_s\n";
+        out << "point,step,correction,part,tiles,forward_entries,scan_s,split_reach_s,"
+            << (twoPass ? "two_pass_s" : "fused_reach_s") << '\n';
     else
         out << "point,step,correction,part,tiles,private_rows,boundary_rows,analyses,factor_entries,"
            "forward_entries,total_s,conversion_s,analysis_s,factor_s,load_s,panel_s,update_s,gram_s,"
@@ -419,7 +431,8 @@ void replay(const char *name, const char *path, const char *output, bool screen)
             // Six rotor and 36 stator tiles balance all visit orders
             // separately on each step. Rotate each tile's order over time.
             constexpr int orders[][3] = {{0,1,2},{2,1,0},{1,0,2},{2,0,1},{0,2,1},{1,2,0}};
-            constexpr GramStudy modes[] = {GramStudy::Off, GramStudy::Reach, GramStudy::FusedReach};
+            const GramStudy modes[] = {GramStudy::Off, GramStudy::Reach,
+                                       twoPass ? GramStudy::TwoPass : GramStudy::FusedReach};
             Stats results[2][3];
             for (unsigned id = 0; id < s.tiles.size(); ++id)
                 for (int m : orders[(rotation+id)%6])
@@ -427,7 +440,7 @@ void replay(const char *name, const char *path, const char *output, bool screen)
             ++rotation;
             for (unsigned part = 0; part < 2; ++part) {
                 const auto &r = results[part];
-                require(r[0].forward == r[1].forward && r[0].forward == r[2].forward,
+                require(r[0].forward == r[1].forward && r[2].forward == (twoPass ? 0 : r[0].forward),
                         "Gram forward count changed");
                 out << s.point << ',' << s.iteration << ',' << s.correction << ','
                     << (part ? "stator" : "rotor") << ',' << r[0].count << ',' << r[0].forward

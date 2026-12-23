@@ -12,6 +12,7 @@ inline femm::GramStudy gramStudy(const std::string &mode)
     using Study = femm::GramStudy;
     if (mode == "split") return Study::Split;
     if (mode == "fused-reach") return Study::FusedReach;
+    if (mode == "two-pass") return Study::TwoPass;
     if (mode == "reach") return Study::Reach;
     if (mode == "runs") return Study::Runs;
     if (mode == "reserve") return Study::Reserve;
