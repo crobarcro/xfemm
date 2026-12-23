@@ -2,6 +2,7 @@
 #include "CAirGapElement.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
+#include "NativeMachineOutputs.h"
 #include "NativeMatrixFieldEquivalence.h"
 #include "NativeForceTorqueEquivalence.h"
 #include "fpproc.h"
@@ -154,6 +155,62 @@ int checkCompactRingPositioning()
                     return fail("compact sector AGE stencil differs from the virtual full ring");
             }
         }
+    }
+    return 0;
+}
+
+int checkSectorOutputs(const femm::tiled::TiledModel &model, const InstancedMesh &mesh,
+                       bool antiperiodic, bool reject = false)
+{
+    using namespace femm;
+    auto problem = tiled::buildTileProblem(model, 0);
+    problem->nodelist.clear();
+    problem->linelist.clear();
+    problem->arclist.clear();
+    problem->labellist.clear();
+    problem->pathName.clear();
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    AnalysisSession session(ModelDefinition(std::move(problem)), backend);
+    session.setInstancedMesh(mesh);
+    session.setNativeInstanced(true);
+    for (double angle : {5.25, 65.25, -0.75}) {
+        session.setAirGapAngle(session.model().airGap("gap"), angle, 0.);
+        session.solve();
+        const auto count = backend->nativeOutputExpansions();
+        const auto winding = NativeMachineOutputs::evaluate(*backend);
+        if (winding.gapCopies || winding.antiperiodic || winding.circuits.size() != 1)
+            return fail("unexpected circuit-only sector output");
+        if (reject) {
+            try {
+                NativeMachineOutputs::evaluate(*backend, "gap");
+                return fail("accepted a sector that cannot repeat around the ring");
+            } catch (const std::invalid_argument &) {
+                return 0;
+            }
+        }
+        const auto output = NativeMachineOutputs::evaluate(*backend, "gap", false, true);
+        if (backend->nativeOutputExpansions() != count || session.materializationCount() ||
+            output.gapCopies != 6 || output.antiperiodic != antiperiodic ||
+            output.fx || output.fy || output.circuits.size() != 1)
+            return fail("incorrect native sector scope or expansion");
+        FPProc reference;
+        double torque;
+        CComplex fx, fy;
+        if (!reference.OpenNativeDocument(session.model().problem(), *backend) ||
+            reference.gapDCTorqueIntegral("gap", torque) != FPProcError::NoError ||
+            reference.gapDCForceIntegral("gap", fx, fy) != FPProcError::NoError ||
+            torque != output.torque || fx.re != output.fx || fy.re != output.fy)
+            return fail("native and expanded sector loads differ");
+        for (auto &label : reference.blocklist)
+            label.IsSelected = label.InCircuit >= 0;
+        if (std::abs(output.windingFx-reference.BlockIntegral(11).re) > 1.e-10 ||
+            std::abs(output.windingFy-reference.BlockIntegral(12).re) > 1.e-10)
+            return fail("native and expanded winding forces differ");
+        const auto &phase = output.circuits.front();
+        if (phase.current != 1. || phase.linkage != winding.circuits.front().linkage ||
+            std::abs(phase.linkage-reference.GetFluxLinkage(0).re) > 1.e-11 ||
+            std::abs(phase.voltage-reference.GetVoltageDrop(0).re) > 1.e-10)
+            return fail("native and expanded sector windings differ");
     }
     return 0;
 }
@@ -504,6 +561,27 @@ int checkTemplateCache()
                                             solve(std::move(loaded.instanced))).passed)
         return fail("H3 changed native solution");
 
+    // A pre-upgrade file must fail on its version before the key or checksum.
+    // Also reject a different writer with an otherwise identical v2 recipe.
+    const auto mutate = [&](std::streamoff offset, char value, const char *reason) {
+        std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekg(offset);
+        const int original = file.get();
+        file.seekp(offset);
+        file.put(value).flush();
+        const auto result = fmesher::meshTiledModelCached(model, backend, path);
+        file.seekg(offset);
+        const bool unchanged = file.get() == value;
+        file.seekp(offset);
+        file.put(static_cast<char>(original));
+        return file && unchanged && original != value && !result.ok &&
+            result.diagnostics.size() == 1 &&
+            result.diagnostics.front().message.find(reason) != std::string::npos;
+    };
+    if (!mutate(sizeof("XFEMM-TEMPLATE ") - 1, '1', "unsupported template cache version") ||
+        !mutate(sizeof("XFEMM-TEMPLATE 2\n") - 1 + 4, 'x', "template cache inputs changed"))
+        return fail("incompatible template cache accepted or overwritten");
+
     MeshingOptions sizing;
     sizing.defaultElementSize = 1.e-4;
     if (fmesher::meshTiledModelCached(model, backend, path, sizing).ok)
@@ -515,7 +593,7 @@ int checkTemplateCache()
     std::ofstream(path, std::ios::binary | std::ios::app).put('x');
     if (fmesher::meshTiledModelCached(model, backend, path).ok)
         return fail("trailing data accepted");
-    for (auto header : {"XFEMM-TEMPLATE 2", "XFEMM-TEMPLATE 1"}) {
+    for (auto header : {"XFEMM-TEMPLATE 3", "XFEMM-TEMPLATE 2"}) {
         std::ofstream(path, std::ios::binary) << header << '\n';
         if (fmesher::meshTiledModelCached(model, backend, path).ok)
             return fail("unknown or truncated cache accepted");
@@ -558,6 +636,21 @@ int main(int argc, char **argv)
     if (const int status = runPipelineChecks(meshed.instanced))
         return status;
 
+    if (const int status = checkSectorOutputs(model, meshed.instanced, false))
+        return status;
+
+    {
+        // A valid open mesh need not tile a full circumference.
+        auto partial = makeTwoTileModel();
+        partial.tiles[0].repeat.count = 5;
+        partial.tiles[1].repeat.count = 15;
+        auto incomplete = fmesher::meshTiledModel(partial, backend);
+        if (!incomplete.ok)
+            return fail("could not mesh 150 degree negative control");
+        if (const int status = checkSectorOutputs(partial, incomplete.instanced, false, true))
+            return status;
+    }
+
     {
         auto signedModel = makeTwoTileModel();
         signedModel.boundaryProps[0]->BdryFormat = 5;
@@ -570,6 +663,16 @@ int main(int argc, char **argv)
                 SolverMesh::Periodicity::Antiperiodic)
             return fail("tiled AGE lost the antiperiodic boundary sign");
         if (const int status = runPipelineChecks(signedMesh.instanced))
+            return status;
+        if (const int status = checkSectorOutputs(signedModel, signedMesh.instanced, true))
+            return status;
+        // An odd number of sign flips cannot close the circle.
+        for (auto &tile : signedModel.tiles)
+            tile.repeat.count *= 2;
+        auto odd = fmesher::meshTiledModel(signedModel, backend);
+        if (!odd.ok)
+            return fail("could not mesh 120 degree negative control");
+        if (const int status = checkSectorOutputs(signedModel, odd.instanced, true, true))
             return status;
     }
 

@@ -5,12 +5,36 @@ import unittest
 
 import numpy as np
 
+from native_outputs import check_pair
 from replay import groups
 from storage import sector_error
 from report import DRIVES, controls, coupling, diagnostic, load_export, matched
 
 
 class ReplayTests(unittest.TestCase):
+    def test_native_outputs(self):
+        row = dict.fromkeys(("sha256", "nodes", "rows", "assemblies", "seed", "residual",
+                             "angle_deg", "stored_bytes", "A", "B", "C", "triangles", "air",
+                             "steel_elements", "coils", "magnets", "iterations", "fx", "fy", "torque"), 0)
+        for i in range(3):
+            row[f"name{i}"] = str(i+1)
+            for key in ("current", "voltage", "flux"):
+                row[f"{key}{i}"] = 0.
+        row.update(gram_patterns=42, post_s=.5)
+        fields = np.ones((8, 3))
+        direct = [dict(row, native_outputs=1, expansions=0) for i in range(6)]
+        reference = [dict(row, native_outputs=0, expansions=i+1) for i in range(6)]
+        check_pair((direct, fields), (reference, fields), False)
+        other = fields.copy()
+        other[-1, 1] = np.nextafter(1., 2.)
+        with self.assertRaises(ValueError):
+            check_pair((direct, fields), (reference, other), False)
+        for key, value in (("expansions", 1), ("gram_patterns", 0), ("torque", 1.e-14),
+                           ("voltage2", 1.e-7), ("flux1", 1.e-9), ("assemblies", 1)):
+            with self.assertRaises(ValueError, msg=key):
+                check_pair(([*direct[:-1], dict(direct[-1], **{key: value})], fields),
+                           (reference, fields), False)
+
     def test_sector_size_pairs(self):
         self.assertEqual(list(groups(False)), list(matched.groups()))
         self.assertEqual(set(groups(True)), {(density, 6, steel) for density in ("coarse", "dense")

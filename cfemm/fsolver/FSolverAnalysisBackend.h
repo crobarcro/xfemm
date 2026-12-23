@@ -5,6 +5,7 @@
 #include "NativePartitionChanges.h"
 #include "fsolver.h"
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -91,6 +92,10 @@ public:
                      int bandwidth = -1);
     const femm::LinearSystemBackend<double> &nativeSystem() const;
     bool hasNativeSessionResult() const { return !m_geometryPending && m_hasNativeSessionResult; }
+    /** Count explicit FPProc expansions separately from session materializations. */
+    std::size_t nativeOutputExpansions() const {
+        return m_outputExpansions.load(std::memory_order_relaxed);
+    }
     std::size_t nativeSolveCount() const { return m_nativeSolves; }
     /** Opt into PETSc GAMG for native solves. Explicit PETSc options win. */
     void setNativeMultigrid(bool enabled) { m_nativeMultigrid = enabled; }
@@ -144,11 +149,14 @@ public:
         m_symbolicCache.reset();
         m_condenseNewton = false;
         m_twoWorkers = false;
+        m_newtonCholesky = false;
+        m_newtonGram = false;
         m_hybridNewton = false;
         m_laggedNewton = false;
         m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
         m_observeTangent = {};
         m_observeTrace = {};
+        m_observeSchur = {};
         setNativePartitionTracing(false);
         m_partition = std::move(plan);
         m_observeBlock = std::move(observe);
@@ -223,18 +231,32 @@ public:
         m_laggedTrialLimit = limit;
     }
 
+    /** Opt in after installing an exact Newton plan. Replacing the
+     * plan restores the default iterative interface solve. */
+    void setNativeNewtonCholesky(bool enabled);
+
+    /** Serial experiment for exact Newton with symbolic reuse. Request
+     * METIS-ordered simplicial LDL and sparse forward Schur updates. */
+    void setNativeNewtonLocalGram(bool enabled);
+    std::size_t nativeGramPatterns() const {
+        return m_symbolicCache ? m_symbolicCache->analyses.size() : 0;
+    }
+
     /** Diagnostic only. Install after the exact Newton plan. */
-    void setNativeNewtonTraceObserver(NativeTraceObserver observer) {
+    void setNativeNewtonTraceObserver(NativeTraceObserver observer, NativeSchurObserver local = {}) {
+        if (local && !observer)
+            throw std::invalid_argument("local capture needs a recovered trace observer");
         if (observer && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
             throw std::invalid_argument("trace capture requires exact Newton");
         m_observeTrace = std::move(observer);
+        m_observeSchur = std::move(local);
     }
 
     /** O2 experiment. Install after the exact Newton plan. A new plan
      * restores serial execution, including switching to hybrid or lagged. */
     void setNativeNewtonTwoWorkers(bool enabled) {
-        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
-            throw std::invalid_argument("paired local work requires exact Newton");
+        if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton || m_newtonGram))
+            throw std::invalid_argument("paired local work requires native exact Newton elimination");
         m_twoWorkers = enabled;
     }
 
@@ -277,6 +299,8 @@ public:
     std::size_t meshFileWriteCount() const { return m_meshFileWrites; }
 
 private:
+    friend struct NativeMachineOutputs;
+    std::vector<femmsolver::CAirGapElement> nativeOutputAirGaps() const;
     void configure(const ModelDefinition &, const SolveParameters &,
                    const PreparedAnalysis &);
     void positionAirGaps(const PreparedAnalysis &);
@@ -308,12 +332,13 @@ private:
     bool m_solveRetained = false;
     bool m_linearQualification = false;
     int m_newtonWarmLimit = NativeNewtonCondensation::DefaultWarmLimit;
-    bool m_twoWorkers = false;
+    bool m_twoWorkers = false, m_newtonCholesky = false, m_newtonGram = false;
     bool m_condenseNewton = false, m_verifyNewtonSteps = false, m_hybridNewton = false;
     bool m_laggedNewton = false;
     int m_laggedTrialLimit = NativeLaggedNewton::TrialLimit;
     NativeTangentObserver m_observeTangent;
     NativeTraceObserver m_observeTrace;
+    NativeSchurObserver m_observeSchur;
     bool m_batchVolume = false;
     bool m_cacheStiffness = false;
     bool m_nativeMode = false;
@@ -340,6 +365,7 @@ private:
     std::size_t m_rightHandSideAssemblies = 0;
     std::size_t m_solves = 0;
     std::size_t m_nativeSolves = 0;
+    mutable std::atomic<std::size_t> m_outputExpansions{0};
     // The session path is in-memory. These counters make accidental legacy
     // mesh-file I/O observable to callers and regression tests.
     std::size_t m_meshFileReads = 0;

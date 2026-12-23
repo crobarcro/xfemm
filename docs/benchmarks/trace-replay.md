@@ -1,11 +1,14 @@
 # Replaying the Newton interface on the eccentric full ring
 
-**Test single-threaded sparse Cholesky with AMD ordering in the live
-solver next.** Across the nine positions, the mean time to solve the
+**Follow-up.** The [live Newton study](newton-amd.md) measured
+end-to-end savings of 46.3% coarse and 34.6% dense with opt-in AMD
+Cholesky. This earlier study isolates the interface.
+
+Across the nine positions, the mean time to solve the
 captured interface equations fell from 71.24 to 3.43 seconds on the
 coarse ring and from 93.46 to 5.80 seconds on the dense ring. Those
 20.7× and 16.1× ratios apply **only to the reduced linear systems**.
-The production solver still uses packed PCG for these equations.
+The default in these comparisons remains packed PCG.
 There is no change to worker defaults.
 
 [Per-equation timings and errors](trace-replay.csv) ·

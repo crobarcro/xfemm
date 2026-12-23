@@ -19,6 +19,8 @@
 #include "femmconstants.h"
 #include "fpproc.h"
 #include "FSolverAnalysisBackend.h"
+#include "LocalArchive.h"
+#include "NativeMachineOutputs.h"
 #include "NativeMatrixFieldEquivalence.h"
 #include "NativeTangentCheck.h"
 #include "NativeLocalSchur.h"
@@ -91,12 +93,15 @@ struct Options {
     bool multigrid = false, explicitMultigrid = false;
     bool templateOrdering = false;
     int instanceDivisor = 1;
+    bool sectorReference = false;
+    bool torqueRefinement = false;
     double innerAngle = 0.0;
     double outerAngle = 0.0;
     bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
     std::string matched;
+    bool newtonAMD = false, captureLocal = false, localGram = false, nativeOutputs = false;
     double tileSize = 0.;
     bool qualifyNewton = false;
     bool tooth() const {
@@ -476,7 +481,7 @@ void verifyLocalAssembly(AnalysisSession &session, FSolverAnalysisBackend &backe
         const auto &report = backend.nativeSolveReport().first;
         const auto &actual = backend.staticAssemblySnapshot();
         const auto x = backend.solvedSystem().solution();
-        const auto retained = grouped ? (ring ? 3504u : 762u) : (ring ? 6120u : 1198u);
+        const auto retained = grouped ? (ring ? 3480u : 756u) : (ring ? 6048u : 1184u);
         if (report.domains != (grouped ? view->instanceCount() * 3 / 7 : view->instanceCount()) ||
             report.retainedDofs != retained || report.localElements != view->elementCount() ||
             report.globalElements || !report.iiEntries || !report.ibEntries || !report.bbEntries ||
@@ -1548,7 +1553,6 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
     const bool native = options.method == "native";
     const bool linear = options.matched == "linear";
     const bool warm = options.qualification == "warm";
-    const bool ring = options.instanceDivisor == 1;
     const auto &plan = options.reusePartition;
     const int limit = plan == "short-tiles" ? 32 :
                       plan == "lagged-tiles" ? femm::NativeLaggedNewton::TrialLimit : 0;
@@ -1579,23 +1583,37 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                 backend.setNativeAssemblyPartition(partition, {}, true,
                     plan == "implicit" ? femm::NativeRecovery::Implicit : femm::NativeRecovery::KeepFactors,
                     options.qualification != "fresh");
-            else if (plan == "tiles" || plan == "triples")
+            else if (plan == "tiles" || plan == "triples") {
                 backend.setNativeNewtonPartition(partition, false, {}, true);
-            else {
+                if (options.newtonAMD)
+                    backend.setNativeNewtonCholesky(true);
+                if (options.localGram)
+                    backend.setNativeNewtonLocalGram(true);
+            } else {
                 backend.setNativeLaggedPartition(partition);
                 backend.setNativeLaggedTrialLimit(limit);
             }
         }
     }
+    xfemm_test::LocalArchive archiveLocal;
+    if (options.captureLocal)
+        archiveLocal.install(backend, options.fieldFile);
     const double setup = elapsed(start);
-    const Step steps[] = {{5.,1.25,-.625,-.625,0.}, {5.25,1.25,-.625,-.625,0.},
+    const Step standard[] = {{5.,1.25,-.625,-.625,0.}, {5.25,1.25,-.625,-.625,0.},
                           {11.25,1.25,-.625,-.625,0.}, {11.25,5.,-2.5,-2.5,0.},
                           {11.25,-1.25,.5,.25,0.}, {11.25,0.,0.,0.,0.}};
+    // Bracket the near-zero torque at 5 degrees on independently
+    // triangulated sectors. Keep identical excitations at each position.
+    const Step refinement[] = {{4.75,0.,0.,0.,0.}, {5.,0.,0.,0.,0.}, {5.25,0.,0.,0.,0.},
+                               {4.75,1.25,-.625,-.625,0.}, {5.,1.25,-.625,-.625,0.},
+                               {5.25,1.25,-.625,-.625,0.}};
+    const auto &steps = options.torqueRefinement ? refinement : standard;
     std::ofstream out(options.fieldFile, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     std::size_t air = 0, steel = 0, copper = 0, magnets = 0;
     std::size_t i = 0;
     for (const auto &step : steps) {
+        archiveLocal.point = i;
         const auto begin = Clock::now();
         if (native && !linear && !warm && i) {
             session.setNativeWarmStart(false);
@@ -1612,26 +1630,65 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         FPProc post;
         const auto &a = trial.real.value().nodal.magneticVectorPotential;
         const auto &solver = backend.solvedSolver();
-        const bool opened = native ? post.OpenNativeDocument(problem, backend)
-                                   : post.OpenDocument(problem, solver, a);
         MachineLoads load;
-        if (!opened || post.circproplist.size() != 3 || a.size() != post.meshnode.size() ||
-            post.gapDCTorqueIntegral(gap, load.torque) != FPProcError::NoError ||
-            (ring && post.gapDCForceIntegral(gap, load.fx, load.fy) != FPProcError::NoError))
-            throw std::runtime_error("cannot postprocess matched field");
-        double flux[3], voltage[3];
-        for (std::size_t j = 0; j < 3; ++j) {
-            const auto &c = post.circproplist[j];
-            if (c.CircName != std::to_string(j+1) || abs(c.Amps-CComplex(currents[j])) >= 1.e-12)
-                throw std::runtime_error("unexpected matched circuit");
-            flux[j] = post.GetFluxLinkage(j).re;
-            voltage[j] = post.GetVoltageDrop(j).re;
+        double flux[3], voltage[3], measured[3];
+        femm::NativeMachineOutputs scalar;
+        double windingFx = 0., windingFy = 0., peak = 0.;
+        if (options.nativeOutputs) {
+            scalar = femm::NativeMachineOutputs::evaluate(backend, gap, options.sectorReference,
+                                                          options.sectorReference);
+            windingFx = scalar.windingFx;
+            windingFy = scalar.windingFy;
+            peak = scalar.peakSteel;
+            if (scalar.circuits.size() != 3 || backend.nativeOutputExpansions() ||
+                scalar.gapCopies != options.instanceDivisor)
+                throw std::runtime_error("unexpected native output state");
+            load = {scalar.torque, scalar.fx, scalar.fy};
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto &c = scalar.circuits[j];
+                if (c.name != std::to_string(j+1) || std::abs(c.current-currents[j]) >= 1.e-12)
+                    throw std::runtime_error("unexpected native output circuit");
+                measured[j] = c.current;
+                flux[j] = c.linkage;
+                voltage[j] = c.voltage;
+            }
+        } else {
+            const bool opened = native ? post.OpenNativeDocument(problem, backend)
+                                       : post.OpenDocument(problem, solver, a);
+            if (!opened || post.circproplist.size() != 3 || a.size() != post.meshnode.size() ||
+                post.gapDCTorqueIntegral(gap, load.torque) != FPProcError::NoError ||
+                post.gapDCForceIntegral(gap, load.fx, load.fy) != FPProcError::NoError)
+                throw std::runtime_error("cannot postprocess matched field");
+            if (options.sectorReference) {
+                for (auto &label : post.blocklist)
+                    label.IsSelected = label.InCircuit >= 0;
+                windingFx = post.BlockIntegral(11).re;
+                windingFy = post.BlockIntegral(12).re;
+                for (const auto &e : post.meshelem)
+                    if (post.blockproplist.at(e.blk).BHpoints)
+                        peak = std::max(peak, std::hypot(e.B1.re, e.B2.re));
+            }
+            for (std::size_t j = 0; j < 3; ++j) {
+                const auto &c = post.circproplist[j];
+                if (c.CircName != std::to_string(j+1) || abs(c.Amps-CComplex(currents[j])) >= 1.e-12)
+                    throw std::runtime_error("unexpected matched circuit");
+                measured[j] = c.Amps.re;
+                flux[j] = post.GetFluxLinkage(j).re;
+                voltage[j] = post.GetVoltageDrop(j).re;
+            }
         }
         const auto postTime = elapsed(postStart);
         const auto pointTime = elapsed(begin);
         const auto &stats = solver.planarStatistics;
         const auto &attempt = backend.nativeSolveReport();
         const auto &r = attempt.first;
+        if (options.newtonAMD) {
+            if (r.newtonSteps.empty() || r.linearIterations)
+                throw std::runtime_error("expected direct Newton");
+            for (const auto &step : r.newtonSteps)
+                if (step.direct.factors != 1)
+                    throw std::runtime_error("missing direct factor");
+        }
         if (native && (r.status != femm::NativeStaticSolveReport::Status::Converged ||
             attempt.coldRetry.status != femm::NativeStaticSolveReport::Status::NotRun ||
             r.seedUsed != (warm && i > 0) || session.materializationCount() ||
@@ -1640,13 +1697,19 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
             throw std::runtime_error("unexpected matched session or convergence state");
         const auto d = session.diagnostics(true);
         if (!i) {
-            for (const auto &e : post.meshelem) {
-                const auto &name = post.blockproplist.at(e.blk).BlockName;
-                if (name == "Air") ++air;
-                else if (name == "1117 Steel") ++steel;
-                else if (name == "36 AWG") ++copper;
-                else if (name == "NdFeB 40 MGOe") ++magnets;
-                else throw std::runtime_error("unknown material on matched mesh");
+            const auto count = [&](const std::string &name, std::size_t n) {
+                if (name == "Air") air += n;
+                else if (name == "1117 Steel") steel += n;
+                else if (name == "36 AWG") copper += n;
+                else if (name == "NdFeB 40 MGOe") magnets += n;
+                else if (n) throw std::runtime_error("unknown material on matched mesh");
+            };
+            if (options.nativeOutputs) {
+                for (std::size_t k = 0; k < scalar.materialElements.size(); ++k)
+                    count(solver.blockproplist.at(k).BlockName, scalar.materialElements[k]);
+            } else {
+                for (const auto &e : post.meshelem)
+                    count(post.blockproplist.at(e.blk).BlockName, 1);
             }
             for (const auto *axis : {&trial.real->nodal.x, &trial.real->nodal.y}) {
                 if (axis->size() != a.size())
@@ -1657,10 +1720,13 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         out.write(reinterpret_cast<const char *>(a.data()), a.size()*sizeof(double));
         std::cout << std::setprecision(17) << "qualification point=" << i
                   << " method=" << options.method << " plan=" << plan << " mode=" << options.qualification
+                  << " gram_patterns=" << backend.nativeGramPatterns()
                   << " steel=" << options.matched
                   << " petsc=" << (femm::default_backend_kind() == femm::BackendKind::Petsc)
                   << " template=" << options.templateOrdering << " gamg_reuse=" << options.multigrid
-                  << " nodes=" << a.size() << " triangles=" << post.meshelem.size()
+                  << " nodes=" << a.size() << " triangles=" << air+steel+copper+magnets
+                  << " gap_copies=" << scalar.gapCopies << " gap_anti=" << scalar.antiperiodic
+                  << " native_outputs=" << options.nativeOutputs << " expansions=" << backend.nativeOutputExpansions()
                   << " air=" << air << " steel_elements=" << steel << " coils=" << copper << " magnets=" << magnets
                   << " angle_deg=" << step.angle << " rows=" << (r.retainedDofs ? r.retainedDofs : a.size())
                   << " mesh_s=" << (i ? 0. : report.meshSeconds) << " setup_s=" << (i ? 0. : setup)
@@ -1673,6 +1739,10 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                   << " stored_bytes=" << d.storedBytes
                   << " expanded_bytes=" << d.expandedBytes << " torque=" << load.torque
                   << " fx=" << load.fx.re << " fy=" << load.fy.re;
+        if (options.torqueRefinement)
+            std::cout << " age_intervals=" << post.agelist.at(0).totalArcElements;
+        if (options.sectorReference)
+            std::cout << " winding_fx=" << windingFx << " winding_fy=" << windingFy << " peak_T=" << peak;
         if (native && !linear) {
             printNewtonWork(attempt, limit);
         } else {
@@ -1688,12 +1758,42 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         }
         for (int j = 0; j < 3; ++j)
             std::cout << " name" << j << "=" << j+1 << " " << "ABC"[j] << "=" << currents[j]
-                      << " current" << j << "=" << post.circproplist[j].Amps.re
+                      << " current" << j << "=" << measured[j]
                       << " flux" << j << "=" << flux[j] << " voltage" << j << "=" << voltage[j];
         std::cout << std::endl;
         ++i;
     }
     out.close();
+}
+
+// Diagnostic control only. Rounded mesher coordinates on two cuts can
+// differ within the weld tolerance. A closed ring chooses a single node
+// at each join, whereas an open sector retains both end coordinates.
+void alignSeams(const femm::tiled::TiledModel &model, femm::mesh::InstancedMesh &mesh)
+{
+    const auto geometry = femm::tiled::validateTiledModel(model);
+    if (!geometry.succeeded())
+        throw std::runtime_error("invalid tiled geometry");
+    for (std::size_t i = 0; i < mesh.templates.size(); ++i) {
+        const auto &repeat = model.tiles.at(i).repeat;
+        const auto step = femm::mesh::RigidTransform2D::rotationAbout(
+            repeat.centerXMetres, repeat.centerYMetres, geometry.tiles.at(i).pitchDegrees);
+        auto &tile = mesh.templates[i];
+        const auto &lead = tile.seams.at(0).orderedNodes;
+        const auto &trail = tile.seams.at(1).orderedNodes;
+        if (lead.empty() || lead.size() != trail.size())
+            throw std::runtime_error("incompatible template seams");
+        for (std::size_t j = 0; j < lead.size(); ++j) {
+            const auto &a = tile.localMesh.nodes.at(lead[j]);
+            auto &b = tile.localMesh.nodes.at(trail[j]);
+            double x, y;
+            step.applyPoint(a.x, a.y, x, y);
+            if (!(std::hypot(x-b.x, y-b.y) <= femm::mesh::InstancedMeshWeldToleranceMetres))
+                throw std::runtime_error("seam alignment exceeds weld tolerance");
+            b.x = x;
+            b.y = y;
+        }
+    }
 }
 
 Report runTiled(const Options &options, const std::string &method)
@@ -1711,13 +1811,16 @@ Report runTiled(const Options &options, const std::string &method)
         throw std::runtime_error("could not parse tiled model: " + options.tiled);
 
     // Optionally shrink the machine to a sector by dividing every tile's repeat
-    // count. The closure becomes periodic so the sector is a valid open model.
+    // count. Use the declared seam sign for the newly exposed cuts.
     if (options.instanceDivisor > 1) {
         for (auto &tile : model.tiles) {
             if (tile.repeat.count % options.instanceDivisor != 0)
                 throw std::runtime_error("instance divisor does not divide tile count");
             tile.repeat.count /= options.instanceDivisor;
             tile.repeat.closure = femm::tiled::Closure::Periodic;
+            for (const auto &b : model.boundaryProps)
+                if (b->BdryName == tile.seamBoundary && b->BdryFormat == 5)
+                    tile.repeat.closure = femm::tiled::Closure::Antiperiodic;
         }
         for (auto &override : model.overrides) {
             std::size_t count = 0;
@@ -1808,6 +1911,8 @@ Report runTiled(const Options &options, const std::string &method)
                                  (meshed.diagnostics.empty()
                                       ? options.tiled
                                       : meshed.diagnostics.front().message));
+    if (options.sectorReference)
+        alignSeams(model, meshed.instanced);
 
     auto solver = std::make_shared<FSolverAnalysisBackend>();
     solver->setNativeVolumeBatching(options.batchVolume);
@@ -1964,7 +2069,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--native-outputs] [--sector-reference] [--torque-refinement] [--newton-amd [--capture-local | --local-gram]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -1993,6 +2098,18 @@ int main(int argc, char **argv)
             if (!(size >> options.tileSize) || !size.eof() || !(options.tileSize > 0.))
                 return 2;
         }
+        else if (argument == "--torque-refinement")
+            options.torqueRefinement = true;
+        else if (argument == "--sector-reference")
+            options.sectorReference = true;
+        else if (argument == "--native-outputs")
+            options.nativeOutputs = true;
+        else if (argument == "--local-gram")
+            options.localGram = true;
+        else if (argument == "--capture-local")
+            options.captureLocal = true;
+        else if (argument == "--newton-amd")
+            options.newtonAMD = true;
         else if (argument == "--matched") {
             if (!options.matched.empty() || i+4 >= argc || !options.reuseSweep.empty())
                 return 2;
@@ -2121,6 +2238,18 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (options.torqueRefinement && (options.matched != "nonlinear" ||
+        options.instanceDivisor != 6 || options.qualification != "cold" ||
+        options.reusePartition != "ordinary" || options.sectorReference || options.nativeOutputs))
+        return 2;
+    if ((options.nativeOutputs || options.sectorReference) && (options.matched.empty() || options.method != "native"))
+        return 2;
+    if ((options.captureLocal || options.localGram) &&
+        (!options.newtonAMD || options.instanceDivisor != 1 || (options.captureLocal && options.localGram)))
+        return 2;
+    if (options.newtonAMD && (options.matched != "nonlinear" || options.method != "native" ||
+                              options.reusePartition != "tiles" || options.multigrid))
+        return 2;
     if (options.tileSize && options.method == "conventional")
         return 2;
     if (!options.matched.empty()) {

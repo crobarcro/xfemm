@@ -6,6 +6,9 @@
 #include "CMaterialProp.h"
 #include "CPointProp.h"
 #include "linsolve/backend_factory.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeTraceCholesky.h"
+#endif
 #include "linsolve/PetscLinearSystemBackend.h"
 
 #include <algorithm>
@@ -188,6 +191,30 @@ void FSolverAnalysisBackend::positionAirGaps(const PreparedAnalysis &prepared)
             if (gap.positionRings(entry.second.innerAngle, entry.second.outerAngle))
                 ++m_couplingRegenerations;
         }
+}
+
+void FSolverAnalysisBackend::setNativeNewtonCholesky(bool enabled)
+{
+    if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton))
+        throw std::invalid_argument("Cholesky requires an exact Newton partition");
+#ifndef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (enabled)
+        throw std::runtime_error("Newton Cholesky requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#endif
+    m_newtonCholesky = enabled;
+}
+
+void FSolverAnalysisBackend::setNativeNewtonLocalGram(bool enabled)
+{
+    if (enabled && (!m_condenseNewton || m_hybridNewton || m_laggedNewton || m_twoWorkers || !m_symbolicCache))
+        throw std::invalid_argument("sparse Gram requires serial exact Newton with symbolic reuse");
+#ifndef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (enabled)
+        throw std::runtime_error("sparse Gram requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#endif
+    if (enabled != m_newtonGram && m_symbolicCache)
+        m_symbolicCache.emplace();
+    m_newtonGram = enabled;
 }
 
 void FSolverAnalysisBackend::configureNativeMethod(
@@ -610,9 +637,20 @@ bool FSolverAnalysisBackend::runNativeAttempt(
     };
     std::unique_ptr<LinearSystemBackend<double>> retained;
     NativeNewtonCondensation newton;
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    std::unique_ptr<trace::Direct> direct;
+    if (m_newtonCholesky) {
+        if (m_nativeMultigrid)
+            throw std::invalid_argument("interface Cholesky cannot use GAMG");
+        direct = std::make_unique<trace::Direct>();
+        newton.cholesky = direct.get();
+    }
+#endif
     // Copy only shared handles to immutable patterns. Do not publish a
     // replacement from a rejected iteration or unsuccessful attempt.
     auto symbolic = m_symbolicCache;
+    if (symbolic)
+        symbolic->gram = m_newtonGram;
     if (m_condenseNewton) {
         newton.symbolic = symbolic ? &*symbolic : nullptr;
         newton.hybrid = m_hybridNewton;
@@ -624,6 +662,7 @@ bool FSolverAnalysisBackend::runNativeAttempt(
         newton.verifySteps = m_verifyNewtonSteps;
         newton.observeTangent = m_observeTangent;
         newton.observeTrace = m_observeTrace;
+        newton.observeSchur = m_observeSchur;
     } else if (m_solveRetained)
         retained = createTrace();
     if (m_solver->Static2DNative(view, instanceLabelBase, *system, airGapPositions,
@@ -651,6 +690,7 @@ std::unique_ptr<FSolver> FSolverAnalysisBackend::expandNativePostprocessingGeome
         throw std::logic_error("post-processing requires a completed native session solve");
 
     const auto &view = *m_nativeView;
+    m_outputExpansions.fetch_add(1, std::memory_order_relaxed);
     mesh::SolverMesh geometry;
     geometry.nodes.resize(view.nodeCount());
     std::vector<std::size_t> logicalToDof(view.nodeCount());
