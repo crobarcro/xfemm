@@ -219,3 +219,37 @@ for b in legacy petsc; do
         --output-on-failure -R "^($tests)$"
 done
 ```
+
+## Six-point AMD follow-up
+
+The archived [summary](amd-summary.csv) and [point records](amd.csv)
+come from the two full-ring nonlinear cases only. Use the completed
+history and matched banks from the reproduction steps above. Build
+the current `instanced_solver_benchmark` with
+`-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON` and the same Release, pinned Tangle
+and PETSc settings. See [AMD dependencies and licensing](../newton-amd.md#opt-in-from-c).
+Use the same relative paths to the controls as when generating the banks.
+
+```sh
+export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/openblas-pthread:${LD_LIBRARY_PATH:-}
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python3 -B docs/benchmarks/history/amd.py ../history ../matched/results ../history
+```
+
+The runner adds `--newton-amd` to the warm native tiles command. It
+uses separate `tiles-amd` exports and checks both existing tiled
+controls and the corrected untiled physical diagnostics. Use a fresh
+output bank or remove only the four generated `tiles-amd.ok` markers
+when retiming after changing the executable. Forward and reverse
+denote the resolution order for the follow-up. Times from the earlier
+builds are archived measurements.
+
+The original AMD timings used solver revision
+`df501e5db204d1aaf4a2035883fe3166e9903392` with a separate copy of
+the benchmark client. That client called
+`backend.setNativeNewtonCholesky(true)` after configuring exact tiles
+and checked one direct factor per step and zero Krylov iterations.
+The checked-in flag performs those same operations. The hardware and
+BLAS configuration match the [live AMD study](../newton-amd.md).
+The earlier control used the reference BLAS stack. The previous
+packed and historical linked PCG kernels use their own sparse loops.

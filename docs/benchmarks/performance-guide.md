@@ -1,10 +1,13 @@
 # Machine performance at comparable mesh sizes
 
-**Since before instancing, the six-point nonlinear full-ring workflow
-has sped up 12.4× coarse and 14.6× dense** against a corrected historical
-build. Today's untiled solver alone was 3.2× and 3.4× faster.
-See the [historical comparison](#from-pre-instancing-xfemm-to-the-current-solver)
-for the intermediate stages, memory and accuracy.
+**With scalar machine outputs, the six-point nonlinear full ring took
+23.95 s coarse and 52.13 s dense** using one worker. These are 55.9×
+and 80.9× faster than [corrected pre-instancing xfemm](#six-point-scalar-outputs)
+at comparable resolution. They include all preceding solver changes.
+The [native output query](native-outputs.md) removed about
+17–19% of full-ring time on the output clock and reduced peak process
+memory by 30–39%. It leaves the default solver and expanded FPProc
+available.
 
 **On the 60° sector**, the best six-point nonlinear times came from warm
 GAMG, with gains of 5.44× coarse and 5.66× dense over historical xfemm.
@@ -37,6 +40,20 @@ ring method by 19% coarse and 16% dense. Warm GAMG won both nonlinear
 sectors. The eccentric ring results below show why resolution and the
 choice of control matter.
 
+**On the dense eccentric ring**, the [packed nine-position comparison](packed-boundary.md)
+includes both PETSc air-gap preallocation and sparse fixed-boundary
+elimination. Serial exact Newton finished 14–22% sooner than the fastest
+ordinary solver. The two-worker experiment saved another 15–16% against
+serial exact. On the [coarse ring](coarse-packed-boundary.md) the helper
+took 5.7% longer / 2.8% less. Keep it opt-in, particularly where an
+outer optimisation already runs simulations in parallel.
+
+**With optional AMD Cholesky**, the [live nine-position study](newton-amd.md)
+reduced the mean end-to-end time of serial exact Newton from 128.04 to
+68.78 s coarse and from 330.06 to 215.77 s dense. These are savings of
+46.3% and 34.6% on matched meshes. The [earlier replay](trace-replay.md)
+timed only the reduced equations. The default solver is unchanged.
+
 [5 A storage replay](#did-the-earlier-speedup-reproduce) ·
 [Cold results](#loaded-cold-solves-zero-current-and-saturation) ·
 [Solver changes](#solver-and-assembly-changes) ·
@@ -54,7 +71,7 @@ alone do not guarantee equal accuracy, particularly for torque.
 
 ## From pre-instancing xfemm to the current solver
 
-**On the dense nonlinear ring, six operating points went from 70.3
+**In the original comparison, dense nonlinear runs went from 70.3
 minutes to 4.8 minutes.** On identical untiled triangles, current xfemm took
 20.7 minutes. Warm native GAMG took 6.6
 minutes on the comparable tiled mesh. Warm exact tiles brought that to
@@ -102,6 +119,81 @@ than warm GAMG, though the dense peak still exceeded the historical
 untiled peak by 81 MiB. The memory reduction reported for a single
 cold native solve does not extend to every repeated workflow.
 
+### Six-point AMD follow-up
+
+With the optional direct interface, the dense workflow went from
+70 min 17 s to 2 min 6 s. These are **complete concentric runs**
+including meshing, preparation, six solutions and post-processing.
+The nine-position eccentric measurements use different steel, motion
+and seed rules and do not enter these ratios.
+
+| Ring | Corrected historical s | Earlier packed exact s | AMD forward / reverse s | AMD mean s | Gain vs historical | Gain vs earlier exact | Peak MiB historical → AMD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Coarse | 1,338.77 | 107.60 | 34.45 / 34.39 | 34.42 | 38.89× | 3.13× | 252 → 293 |
+| Dense | 4,217.50 | 287.90 | 129.14 / 122.44 | 125.79 | 33.53× | 2.29× | 529 → 618 |
+
+We ran the two AMD resolutions in both orders with one worker and
+single-threaded OpenBLAS. The other columns use the [archived controls](history/history-summary.csv)
+above. Ratios divide means. These runs were separated in time on a
+shared host. The improvement over earlier exact includes intervening
+changes such as prescribed-boundary handling. It cannot be attributed
+solely to the interface solver.
+
+The untiled and tiled meshes have 101,773 and 101,784 nodes coarse,
+240,870 and 240,906 dense. Against expanded and earlier packed controls
+on the same triangles, the largest absolute potential difference was
+1.26e−10 and torque differed by at most 2.63e−10 N·m. The independent
+untiled drawings differed by up to 0.1984 N·m coarse and 0.02892 N·m
+dense. Similar node counts leave a measurable discretisation error.
+
+[All 24 points](history/amd.csv) · [Run summaries](history/amd-summary.csv) ·
+[Reproduction](history/README.md#six-point-amd-follow-up)
+
+### Six-point local elimination
+
+The [private factor experiment](local-replay.md) changes the way each
+tile forms its contribution to the interface equations. It keeps the
+AMD interface solver, H1, H2, warm-start policy, post-processing and
+one worker. These are means of two complete runs in opposite method
+orders. The native column repeats the AMD control for this comparison.
+
+| Ring | Corrected historical s | AMD with native tiles s | AMD with sparse Gram s | Gain vs historical | Gain vs native tiles | Peak MiB historical / native / Gram |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse | 1,338.77 | 41.51 | 31.31 | 42.76× | 1.33× | 252 / 278 / 283 |
+| Dense | 4,217.50 | 168.66 | 63.07 | 66.87× | 2.67× | 529 / 591 / 587 |
+
+The [historical times](history/history-summary.csv) come from the
+earlier matched untiled runs. These cumulative gains include the
+whole project and host variability. The dense control moved from
+125.79 to 168.66 s between studies despite reproducing the same
+field exports. Do not multiply speed ratios from separate studies.
+Even including two extra dense Newton steps, the new method led at
+every cumulative point. The [point records](local-live.csv) include
+the independent untiled physical differences as well as the errors
+on identical meshes. Different triangulations still limit agreement
+with the untiled drawing.
+
+### Six-point scalar outputs
+
+The same AMD interface and sparse Gram solver ran with either
+expanded FPProc or a native query for torque, both force components,
+currents, linkage and voltages. Each method used identical fields and
+triangles. Reported times include all six solutions and their outputs.
+The historical column uses the matched untiled controls above.
+
+| Ring | Historical s | New FPProc control s | Native outputs s | Gain vs historical | Gain vs FPProc | Peak MiB historical / FPProc / native |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse | 1,338.77 | 30.27 | 23.95 | 55.90× | 1.26× | 252 / 283 / 194 |
+| Dense | 4,217.50 | 70.94 | 52.13 | 80.90× | 1.36× | 529 / 587 / 361 |
+
+On dense meshes, output time fell from 14.02 to 0.33 s. The solve
+clock also varied between processes, so only 13.69 s of the observed
+18.81 s saving is directly attributable to output time. The historical
+ratios compare measurements taken at different times. See the
+[paired passes and errors](native-outputs.md) for the narrower claim
+supported by the new experiment. Requests requiring full FPProc
+geometry still incur its cost.
+
 ### Sector over six points
 
 The periodic 60° model contains one rotor tile and six stator tiles.
@@ -109,6 +201,35 @@ These are direct sector timings. The same six drives are applied to the
 untiled sector and to the tiled one, so the unbalanced phase excitation
 also repeats every 60°. A local fault that breaks periodicity needs the
 full ring.
+
+The [sector output study](sector-outputs.md) compares native queries
+with expanded FPProc on both resolutions and both seam signs. The
+historical comparison further below retains its original post-processing path.
+The new query reports whole-machine torque and modelled winding
+quantities separately. The following periodic results isolate the
+output change on two useful solver paths. Each arrow runs from
+expanded FPProc to native outputs in a fresh six-point study.
+
+| Steel and solver | Sector | Post-processing s | Total s | Peak MiB | Post saving / original total |
+|---|---|---:|---:|---:|---:|
+| Linear implicit tiles | Coarse | 0.99 → 0.020 | 2.94 → 1.62 | 63.6 → 41.1 | 32.9% |
+| Linear implicit tiles | Dense | 2.21 → 0.050 | 8.45 → 5.85 | 121.8 → 70.6 | 25.6% |
+| Nonlinear GAMG | Coarse | 1.33 → 0.020 | 20.83 → 18.66 | 76.2 → 53.0 | 6.3% |
+| Nonlinear GAMG | Dense | 1.73 → 0.046 | 33.75 → 37.55 | 134.1 → 86.4 | 5.0% |
+
+The last column holds solver time fixed. The observed totals include
+solve variation and come from a single pair per case. Across all
+28 pairs the post-processing clock and peak memory fell every time.
+The total rose in four nonlinear cases, including dense GAMG here.
+The [aligned ring checks](sector-outputs.md#measured-agreement) also
+show why sub-micrometre differences at a weld matter for small forces.
+The [input precision study](seam-precision.md) traced the discrepancy
+to Tangle's conversion of in-memory records to text. Conversion took
+about 0.41 ms per pair of templates, once per mesh. Correcting precision
+is more important here than optimising the conversion time.
+The [subsequent Tangle upgrade](tangle-roundtrip.md) changes the mesh.
+These timings and the historical count checks below describe the
+six-digit build. Recalibrate the controls before timing the new meshes.
 
 | Mesh | Untiled nodes | Tiled nodes | Difference | Untiled triangles | Tiled triangles |
 |---|---:|---:|---:|---:|---:|
@@ -622,6 +743,51 @@ as validated material predictions.
 
 ## Eccentric ring over nine positions
 
+### Live reduced-interface comparison
+
+Each column below uses its own two-pass mean from the same
+[single-worker comparison](newton-amd.md). It includes the prescribed
+boundary and PETSc assembly improvements. The last column compares
+identical exact Newton partitions with a different interface solver.
+Both direct runs led from the first position on each mesh.
+
+| Mesh | Ordinary packed s | Global GAMG s | Template GAMG s | Exact packed s | Exact AMD s | Saving vs exact packed |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse | 218.07 | 138.08 | 150.21 | 128.04 | 68.78 | 46.3% |
+| Dense | 788.93 | 398.68 | 378.28 | 330.06 | 215.77 | 34.6% |
+
+### Live local elimination comparison
+
+With the same AMD interface and new matched controls, [sparse Gram
+updates](local-replay.md) also paid back at the first eccentric
+position. Time includes editing and validating the moving coordinates.
+The two orders use the same nine positions. There is no corresponding
+pre-project eccentric simulation.
+
+| Mesh | Mean native tiles s | Mean sparse Gram s | Saving | Peak MiB native → Gram |
+|---|---:|---:|---:|---:|
+| Coarse | 69.56 | 52.89 | 24.0% | 287.8 → 292.6 |
+| Dense | 239.90 | 108.08 | 54.9% | 591.2 → 584.9 |
+
+### Native output comparison
+
+The [output-only change](native-outputs.md) retained peak steel B
+as well as torque, forces and the circuit quantities. The control
+and candidate used the same sparse Gram solver. All moved positions
+started cold. The separate rejection check and unchanged warm repeat
+are excluded from total time.
+
+| Ring | Output time s, expanded → native | Complete time s, expanded → native | Peak MiB, expanded → native |
+|---|---:|---:|---:|
+| Coarse | 9.257 → 0.564 | 52.17 → 38.17 | 292.8 → 203.5 |
+| Dense | 19.767 → 1.190 | 106.21 → 87.66 | 584.9 → 358.9 |
+
+### Earlier stator-fixed comparison
+
+Use the matched controls within each study. The older measurements
+below predate the current assembly improvements and use a different
+BLAS configuration.
+
 The [coarse runs](coarse-motion-summary.csv) backfill the [dense
 stator-fixed study](fixed-motion.md). Both use annealed carbon steel
 forgings, a bonded NdFeB magnet, 5 A balanced drive, 50 µm world-fixed
@@ -684,11 +850,57 @@ matrix finalisation took less than 0.23 s over all nine poses.
 | Template | 400.55 → 304.20 | 435.32 → 337.00 | 706.8 → 676.7 |
 | Global | 423.69 → 304.40 | 495.51 → 277.56 | 754.4 → 676.0 |
 
-Serial exact now took 18.8% / 18.5% longer than the fastest ordinary
+Before the packed boundary change, serial exact took 18.8% / 18.5% longer than the fastest ordinary
 path on the dense moving ring. The two-worker prototype took 0.4%
 longer / 4.1% less. Neither showed a consistent end-to-end win over
 the updated ordinary solver. The coarse, sector and historical tables
 above retain their original measurements.
+
+### Prescribed segment values
+
+The [next dense-ring measurement](packed-boundary.md) isolated the
+cost of imposing fixed values **before** PCG packs the matrix. At the
+closing seam, template ordering gives a bandwidth of 212,476. The real
+solver probed this range for each boundary endpoint. A sparse traversal
+now gathers the incoming entries for all fixed segment values in one
+pass and applies the same ordered RHS shifts.
+
+| Native path | Total s before → after, run 1 | Total s before → after, reverse | Peak MiB after, maximum |
+|---|---:|---:|---:|
+| Ordinary packed | 693.43 → 635.41 | 688.21 → 610.84 | 444.3 |
+| Serial exact | 328.85 → 252.91 | 330.91 → 233.14 | 611.4 |
+| Two-worker exact | 266.70 → 214.60 | 265.97 → 196.81 | 607.3 |
+| Template GAMG control | 295.04 | 297.18 | 658.3 |
+| Global GAMG control | 292.87 | 312.48 | 675.4 |
+
+All six scalar/sparse pairs saved over 99% of segment elimination time.
+Serial exact beat the fastest ordinary cumulative time from position
+two in the first run and position one in reverse. The two-worker
+prototype met the original target in both orders here.
+
+The [matched coarse rerun](coarse-packed-boundary.md) used the same
+two boundary implementations on 101,784 nodes. These totals cover the
+same nine positions as the dense runs above.
+
+| Coarse native path | Total s before → after, run 1 | Total s before → after, reverse | Peak MiB after, maximum |
+|---|---:|---:|---:|
+| Ordinary packed | 263.31 → 275.71 | 261.76 → 235.54 | 204.4 |
+| Serial exact | 152.46 → 122.11 | 147.26 → 118.33 | 264.8 |
+| Two-worker exact | 167.16 → 129.13 | 153.47 → 114.97 | 265.4 |
+| Template GAMG control | 160.80 | 134.43 | 302.6 |
+| Global GAMG control | 151.50 | 132.30 | 300.7 |
+
+Sparse serial exact saved 19.4% / 10.6% against the best ordinary
+solver. The helper missed the 10% target against serial in both
+orders. Ordinary packed assembly improved twice, but linear time
+varied enough to cancel that gain in run 1.
+
+For a genetic algorithm, start with one worker per simulation. The
+[four-CPU pool test](coarse-packed-boundary.md#four-independent-jobs-on-four-cpus)
+completed 91–93 sweeps/hour with four serial jobs and 94–95 with four
+jobs using helpers. Restricting the pool to two jobs with helpers
+reduced throughput to 61–65 sweeps/hour. Compare whole batches on
+the intended host before choosing how to distribute CPUs.
 
 ### Two-worker experiment
 
@@ -697,7 +909,9 @@ and one helper building private Newton contributions before inserting
 them in owner order. The table uses its own freshly timed serial control.
 Both runs used identical fields and Newton trajectories within each
 resolution. The experiment required a 10% end-to-end saving in both
-orders. Only one of four measurements reached it. Keep the serial path.
+orders. Only one of the original four measurements reached it.
+The [later rerun](#prescribed-segment-values) compares the two paths
+after both assembly improvements.
 
 | Ring | Serial total s | Paired total s | Paired vs serial | Serial → paired peak MiB, maximum |
 |---|---:|---:|---:|---:|
@@ -721,6 +935,10 @@ that each technique extends. A simulation can combine several rows.
 | [H3 disk cache](../meshed-template-cache.md) | In-memory sessions | Save validated template meshes between processes. A reader still builds occurrence maps, boundaries and solver state. A changed mesher or input requires a new cache. |
 | [Native results](../native-instanced-results.md) | Expanding before obtaining any result | Read solver-order fields through the logical mapping. Detailed FPProc measurements can still expand the field and geometry. Including this cost changes the economics of short sweeps. |
 | [Packed PCG](packed-pcg.md) | Linked sparse rows and SSOR | Pack the assembled sparse rows for repeated real PCG passes. This trades conversion and extra memory for more sequential access, while preserving the iteration sequence within one ordering. |
+| [Sparse segment elimination](packed-boundary.md) | Scalar band scans for fixed endpoints | Index the earlier rows for fixed columns in one traversal of the assembled upper triangle. Replay endpoints in order, preserving repeated values, diagonal entries and RHS shifts. The temporary index is released before PCG. |
+| [AMD Cholesky](newton-amd.md) | Packed PCG on the exact Newton interface | Pack the constrained interface in sparse column form, order it by approximate minimum degree and reuse the symbolic factor within one attempt. Numerically refactor each tangent before recovering and checking the full field. |
+| [Local sparse Gram](local-replay.md) | Native LDL and both triangular solves for each boundary column | Order each tile with METIS, refactor with simplicial LDL and form the Schur contribution from sparse forward solves. Keep a full triangular solve for the load and for recovery. Reuse only the symbolic analysis between Newton steps. |
+| [Native scalar outputs](native-outputs.md) | Open an expanded FPProc document at every point | Read the positioned air-gap stencil and sum winding moments directly on the logical mesh. This keeps the same harmonic, wire and fill calculations and avoids allocating post-processing nodes, elements and smoothing caches for these outputs. |
 | [Template ordering](../template-ordering.md) | Global Cuthill–McKee (CM) or reversed CM | Traverse each template with reverse CM once. Replay the order, numbering each weld on first visit. This saves setup work but the closing seam can span much of the matrix. |
 | [PETSc CG and GAMG](../native-multigrid.md) | Packed PCG or PETSc incomplete LU (ILU) | Use a multilevel preconditioner on the assembled graph. Reusable GAMG can keep interpolation across Newton updates within an attempt. An entire hierarchy is not carried across moving geometries. |
 | [Native PETSc air-gap preallocation](petsc-assembly.md) | Uniform 16-entry sparse row allowance | Reserve additional space on air-gap rows in solver order for overlapping five-node windows on both rings. The allocation changes before assembly. The graph, arithmetic and iteration history stay the same. |
@@ -743,7 +961,7 @@ that each technique extends. A simulation can combine several rows.
 | [N1–N3 moving air](linear-motion.md) | Uniform tile ownership | Let moving air panels own private rows or leave the collar global. The first choice reduces trace size. The second isolates changed air from reusable interiors. Compare both explicit and implicit recovery with ordinary solves. |
 | [N4–N6 combined sessions](motion-cost.md) | Separate motion and nonlinear experiments | Combine validated absolute poses, circuit updates, nonlinear elimination and eligibility checks. Public session selectors expose qualified combinations. N6 isolates full-ring costs with a rotor-fixed offset and ovality. |
 | [Stator-fixed sweep](fixed-motion.md) | N6 warm rotor-relative motion | Turn through one pole pitch with a fixed world offset. Revalidate coordinates at every move, retain symbolic information, clear the warm field and compare with both reusable GAMG orderings plus H1/H2. The magnet and steel also change. |
-| [O2 paired elimination](#two-worker-experiment) | Serial exact Newton | Build two private tile corrections concurrently, then merge them in the same deterministic order. Only local work can overlap. The speed target was missed at both resolutions. |
+| [O2 paired elimination](#two-worker-experiment) | Serial exact Newton | Build two private tile corrections concurrently, then merge them in the same deterministic order. Only local work can overlap. The latest dense rerun passed the speed target after sparse segment elimination. |
 
 ## How to choose
 
@@ -855,6 +1073,7 @@ The model precision for the original cold workload is 10⁻⁸.
 ```bash
 cmake -G Ninja -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
   -DXFEMM_USE_PETSc=ON -DXFEMM_MESHER_BACKEND=Tangle \
+  -DXFEMM_TANGLE_REVISION=b5d51ad8639526a83576b42aee5ce1ef82d96e9b \
   -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON
 cmake --build build --target instanced_solver_benchmark native_machine_g5_5_test
 python3 -B docs/benchmarks/test_native_qualification.py

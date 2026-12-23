@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace femm {
@@ -166,6 +167,14 @@ public:
     /** Impose a Dirichlet value at node i, eliminating the corresponding
      *  row and column (and adjusting the RHS). */
     virtual void set_value(int i, Scalar x) = 0;
+
+    /** Equivalent to consecutive set_value calls in input order. Repeated
+     * rows can have different values and must retain their original order. */
+    virtual void set_values(const std::vector<std::pair<int, Scalar>> &values)
+    {
+        for (const auto &value : values)
+            set_value(value.first, value.second);
+    }
 
     /** Constrain nodes a and b to share a variable: equal for periodic
      *  boundaries, opposite for antiperiodic boundaries. */

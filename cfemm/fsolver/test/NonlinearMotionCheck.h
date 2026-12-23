@@ -3,6 +3,7 @@
 
 #include "FSolverAnalysisBackend.h"
 #include "NativeEquivalence.h"
+#include "NativeMachineOutputs.h"
 #include "fpproc.h"
 #include "mesh/PlanarLoad.h"
 
@@ -62,7 +63,7 @@ inline void measureMotion(NonlinearField &field, FPProc &post, const std::string
 // solved state. The next repeat also tests survival of the private seed.
 inline void rejectMotion(femm::AnalysisSession &session, femm::FSolverAnalysisBackend &backend,
                          const std::string &gap, femm::AnalysisSession::RotorMotion bad,
-                         const NonlinearField &before)
+                         const NonlinearField &before, bool nativeOutputs = false)
 {
     const auto view = session.logicalView();
     const auto angles = session.airGapPositioning();
@@ -74,6 +75,16 @@ inline void rejectMotion(femm::AnalysisSession &session, femm::FSolverAnalysisBa
         requireMotion(std::string(e.what()).find("clearance") != std::string::npos &&
                       view == session.logicalView() && angles == session.airGapPositioning() &&
                       backend.hasNativeSessionResult(),"rejected motion changed geometry or field");
+    }
+    if (nativeOutputs) {
+        const auto out = femm::NativeMachineOutputs::evaluate(backend, gap, true);
+        requireMotion(out.fx == before.load.fx && out.fy == before.load.fy &&
+                      out.torque == before.load.torque && out.peakSteel == before.peak &&
+                      out.circuits.size() == before.flux.size(), "rejection damaged native results");
+        for (std::size_t i = 0; i < before.flux.size(); ++i)
+            requireMotion(out.circuits[i].linkage == before.flux[i] &&
+                          out.circuits[i].voltage == before.voltage[i], "rejection damaged winding");
+        return;
     }
     FPProc post;
     requireMotion(post.OpenNativeDocument(session.model().problem(),backend),"lost solution on rejection");

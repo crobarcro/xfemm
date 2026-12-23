@@ -1,0 +1,9 @@
+mesh,motion,part,comparisons,tiles,duplicate_kii,previous_kii,previous_operator,previous_rhs,previous_all
+coarse,concentric,rotor,282,288,0,0,0,0,0
+coarse,concentric,stator,1692,1728,0,0,0,0,0
+coarse,eccentric,rotor,420,426,0,0,0,0,0
+coarse,eccentric,stator,2520,2556,0,0,0,0,0
+dense,concentric,rotor,288,294,0,0,0,0,0
+dense,concentric,stator,1728,1764,0,0,0,0,0
+dense,eccentric,rotor,414,420,0,0,0,0,0
+dense,eccentric,stator,2484,2520,0,0,0,0,0

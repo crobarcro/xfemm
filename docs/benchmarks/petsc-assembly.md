@@ -1,5 +1,11 @@
 # PETSc air-gap assembly on the moving full ring
 
+**Follow-up.** The [packed boundary study](packed-boundary.md)
+repeated this comparison after accelerating endpoint elimination on
+the packed paths. Serial and paired exact Newton then beat the
+ordinary PETSc controls in both orders. The figures below isolate
+the earlier PETSc change.
+
 **Reserving sparse storage for the air-gap stencil cut assembly time
 by 82–87% and nine-position elapsed time by 23–44%.** Peak RSS also
 fell. For this workload, ordinary PETSc with GAMG is now a better

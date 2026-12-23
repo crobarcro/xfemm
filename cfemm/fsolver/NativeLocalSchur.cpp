@@ -1,4 +1,7 @@
 #include "NativeLocalSchur.h"
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+#include "NativeLocalCholesky.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -210,6 +213,9 @@ void NativeLocalSchur::solvePanel(std::vector<double> &values, std::size_t width
 
 std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) const
 {
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (local) return local->solve(std::move(rhs));
+#endif
     if (rhs.size() != numeric->pivots.size())
         throw std::invalid_argument("wrong local interior RHS size");
     solvePanel(rhs, 1);
@@ -217,8 +223,9 @@ std::vector<double> NativeLocalSchur::solveInterior(std::vector<double> rhs) con
 }
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
-                                   std::size_t panelWidth, bool implicit, NativeSymbolicCache *symbolic)
-    : NativeLocalSchur(domain, block, panelWidth, nullptr, implicit, symbolic)
+                                   std::size_t panelWidth, bool implicit, NativeSymbolicCache *symbolic,
+                                   NativeLocalTimings *timings)
+    : NativeLocalSchur(domain, block, panelWidth, nullptr, implicit, symbolic, timings)
 {}
 
 std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block) const
@@ -245,7 +252,8 @@ std::vector<double> NativeLocalSchur::condenseLoad(const NativeLocalBlock &block
 
 NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &block,
                                    std::size_t panelWidth, std::shared_ptr<const Factor> existing,
-                                   bool implicit, NativeSymbolicCache *symbolic)
+                                   bool implicit, NativeSymbolicCache *symbolic,
+                                   NativeLocalTimings *timings)
     : numeric(std::move(existing))
 {
     const auto n = block.interior;
@@ -256,6 +264,23 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
     if (!implicit && b && b >= std::numeric_limits<std::size_t>::max() / b)
         throw std::length_error("local Schur block too large");
     traceSize = implicit ? 0 : b;
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    if (symbolic && symbolic->gram) {
+        if (implicit || numeric)
+            throw std::logic_error("sparse Gram requires explicit Newton elimination");
+        NativeLocalTimings elapsed;
+        local = std::make_shared<NativeLocalCholesky>(CHOLMOD_METIS, true);
+        auto &analysis = symbolic->analyses[domain];
+        auto result = local->condense(block, 0, packed, reduced, elapsed, &analysis);
+        reusedPattern = !result.analyses;
+        patternBytes = analysis->bytes();
+        factorTime = result.setup + result.factor;
+        localEntries = result.factorEntries;
+        // Stored simplicial values, row indices and column metadata.
+        localBytes = result.factorSlots * (sizeof(double) + sizeof(int)) + (6*n + 5)*sizeof(int);
+        return;
+    }
+#endif
     packed.resize(offset(traceSize));
     std::vector<std::vector<Entry>> coupling(traceSize);
     for (std::size_t i = 0; i < count; ++i) {
@@ -305,7 +330,11 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         }
         factorTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     }
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start;
+    if (timings) start = Clock::now();
     reduced = condenseLoad(block);
+    if (timings) timings->load = std::chrono::duration<double>(Clock::now() - start).count();
     if (implicit || !n || !b)
         return;
 
@@ -321,11 +350,18 @@ NativeLocalSchur::NativeLocalSchur(std::size_t domain, const NativeLocalBlock &b
         for (std::size_t c = 0; c < width; ++c)
             for (const auto &entry : coupling[first + c])
                 work[entry.first * width + c] = entry.second;
+        if (timings) start = Clock::now();
         solvePanel(work, width);
+        if (timings) {
+            const auto now = Clock::now();
+            timings->panel += std::chrono::duration<double>(now - start).count();
+            start = now;
+        }
         for (std::size_t c = 0; c < width; ++c)
             for (std::size_t i = 0; i <= first + c; ++i)
                 for (const auto &entry : coupling[i])
                     packed[offset(first + c) + i] -= entry.second * work[entry.first * width + c];
+        if (timings) timings->update += std::chrono::duration<double>(Clock::now() - start).count();
         first += width;
     }
     checkFinite(packed);

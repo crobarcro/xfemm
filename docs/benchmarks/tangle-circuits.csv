@@ -1,0 +1,86 @@
+run,test,metric_group,values
+circuit_full_balanced,circuit_full_balanced,G5.7 START,"mode=full angle_deg=5 currents_A=(0,-0,-0)"
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=materialized solve_s=248.11 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=native solve_s=79.6916 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,C6,phase=0 A=0 Wb=-1.2208e-07 V=0
+circuit_full_balanced,circuit_full_balanced,C6,phase=1 A=-0 Wb=2.21177e-07 V=0
+circuit_full_balanced,circuit_full_balanced,C6,phase=2 A=-0 Wb=-9.96733e-08 V=0
+circuit_full_balanced,circuit_full_balanced,G5.5 full,"angle_deg=5 currents_A=(0,-0,-0) A_max_delta=2.38614e-12 B_max_delta_T=4.29548e-10 H_max_delta_A_per_m=9.75757e-06 nnz=970278 max_flux_delta_Wb=5.80092e-14 max_force_delta_N=2.39699e-10 max_torque_delta_Nm=3.12114e-11 AGE_torque_Nm=-0.003082"
+circuit_full_balanced,circuit_full_balanced,G5.7 START,"mode=full angle_deg=5 currents_A=(0.125,-0.0625,-0.0625)"
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=materialized solve_s=223.39 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=native solve_s=58.7487 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,C6,phase=0 A=0.125 Wb=0.00595411 V=72.5453
+circuit_full_balanced,circuit_full_balanced,C6,phase=1 A=-0.0625 Wb=-0.00297609 V=-36.2727
+circuit_full_balanced,circuit_full_balanced,C6,phase=2 A=-0.0625 Wb=-0.00297643 V=-36.2727
+circuit_full_balanced,circuit_full_balanced,G5.5 full,"angle_deg=5 currents_A=(0.125,-0.0625,-0.0625) A_max_delta=3.17548e-12 B_max_delta_T=4.73575e-10 H_max_delta_A_per_m=1.15772e-05 nnz=970278 max_flux_delta_Wb=1.03099e-13 max_force_delta_N=2.13545e-10 max_torque_delta_Nm=3.14758e-11 AGE_torque_Nm=-0.00308213"
+circuit_full_balanced,circuit_full_balanced,G5.7 START,"mode=full angle_deg=5 currents_A=(1.25,-0.625,-0.625)"
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=materialized solve_s=298.819 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=native solve_s=131.447 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,C6,phase=0 A=1.25 Wb=0.0595418 V=725.453
+circuit_full_balanced,circuit_full_balanced,C6,phase=1 A=-0.625 Wb=-0.0297627 V=-362.727
+circuit_full_balanced,circuit_full_balanced,C6,phase=2 A=-0.625 Wb=-0.0297632 V=-362.727
+circuit_full_balanced,circuit_full_balanced,G5.5 full,"angle_deg=5 currents_A=(1.25,-0.625,-0.625) A_max_delta=2.97744e-12 B_max_delta_T=4.56121e-10 H_max_delta_A_per_m=1.10175e-05 nnz=970278 max_flux_delta_Wb=1.00232e-13 max_force_delta_N=2.12667e-10 max_torque_delta_Nm=3.3121e-11 AGE_torque_Nm=-0.00308224"
+circuit_full_balanced,circuit_full_balanced,G5.7 START,"mode=full angle_deg=5 currents_A=(5,-2.5,-2.5)"
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=materialized solve_s=254.81 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=native solve_s=81.1229 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,G5.7,steel_elements=202320 high_current_rms_delta_B_T=0.212315 rms_nonlinear_departure_T=0.0101862
+circuit_full_balanced,circuit_full_balanced,C6,phase=0 A=5 Wb=0.238137 V=2901.81
+circuit_full_balanced,circuit_full_balanced,C6,phase=1 A=-2.5 Wb=-0.119036 V=-1450.91
+circuit_full_balanced,circuit_full_balanced,C6,phase=2 A=-2.5 Wb=-0.119037 V=-1450.91
+circuit_full_balanced,circuit_full_balanced,G5.5 full,"angle_deg=5 currents_A=(5,-2.5,-2.5) A_max_delta=8.15868e-13 B_max_delta_T=5.96126e-10 H_max_delta_A_per_m=8.45433e-06 nnz=970278 max_flux_delta_Wb=2.2829e-14 max_force_delta_N=7.41335e-10 max_torque_delta_Nm=6.01658e-11 AGE_torque_Nm=-0.00307698"
+circuit_full_balanced,circuit_full_balanced,G5.7 START,"mode=full angle_deg=12.5 currents_A=(-7.65404e-17,-1.08253,1.08253)"
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=materialized solve_s=253.527 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,SOLVED,path=native solve_s=125.724 static_assemblies=9
+circuit_full_balanced,circuit_full_balanced,C6,phase=0 A=-7.65404e-17 Wb=-0.000316599 V=-4.44212e-14
+circuit_full_balanced,circuit_full_balanced,C6,phase=1 A=-1.08253 Wb=-0.0511813 V=-628.261
+circuit_full_balanced,circuit_full_balanced,C6,phase=2 A=1.08253 Wb=0.0515126 V=628.261
+circuit_full_balanced,circuit_full_balanced,G5.5 full,"angle_deg=12.5 currents_A=(-7.65404e-17,-1.08253,1.08253) A_max_delta=7.14508e-13 B_max_delta_T=3.56819e-10 H_max_delta_A_per_m=1.1461e-05 nnz=970278 max_flux_delta_Wb=1.32096e-13 max_force_delta_N=4.32434e-10 max_torque_delta_Nm=3.95861e-12 AGE_torque_Nm=-1.35734"
+circuit_full_balanced,circuit_full_balanced,G5.5 PASS,fixture=RNFoundry-f4d42805 sector_divisor=1 instances=42 nodes=243108 elements=482976 positions=5 native_stored_bytes=2269158 materialized_equivalent_bytes=38808400
+circuit_full_balanced,circuit_full_balanced,CTest resources,wall_s=1952.96 peak_KiB=1996472
+circuit_full_electrical,circuit_full_electrical,G5.7 START,"mode=full angle_deg=0 currents_A=(0,0,0)"
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=materialized solve_s=223.694 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=native solve_s=84.352 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 A=0 Wb=-3.40074 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 A=0 Wb=3.40033 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 A=0 Wb=9.41755e-05 V=0
+circuit_full_electrical,circuit_full_electrical,G5.5 full,"angle_deg=0 currents_A=(0,0,0) A_max_delta=2.32762e-13 B_max_delta_T=1.99233e-10 H_max_delta_A_per_m=7.33876e-06 nnz=970278 max_flux_delta_Wb=2.73559e-13 max_force_delta_N=7.84874e-10 max_torque_delta_Nm=7.45411e-12 AGE_torque_Nm=0.0154873"
+circuit_full_electrical,circuit_full_electrical,G5.7 START,"mode=full angle_deg=5 currents_A=(0,0,0)"
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=materialized solve_s=206.199 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=native solve_s=86.3885 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 A=0 Wb=-3.74495 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 A=0 Wb=1.85068 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 A=0 Wb=1.85069 V=0
+circuit_full_electrical,circuit_full_electrical,G5.5 full,"angle_deg=5 currents_A=(0,0,0) A_max_delta=2.38614e-12 B_max_delta_T=4.29548e-10 H_max_delta_A_per_m=9.75757e-06 nnz=970278 max_flux_delta_Wb=5.35572e-13 max_force_delta_N=2.39699e-10 max_torque_delta_Nm=3.12114e-11 AGE_torque_Nm=-0.003082"
+circuit_full_electrical,circuit_full_electrical,G5.7 START,"mode=full angle_deg=10 currents_A=(0,0,0)"
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=materialized solve_s=243.41 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=native solve_s=75.5055 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 A=0 Wb=-3.40033 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 A=0 Wb=-9.41755e-05 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 A=0 Wb=3.40074 V=0
+circuit_full_electrical,circuit_full_electrical,G5.5 full,"angle_deg=10 currents_A=(0,0,0) A_max_delta=2.80527e-12 B_max_delta_T=3.32623e-10 H_max_delta_A_per_m=6.84214e-06 nnz=970278 max_flux_delta_Wb=7.50699e-13 max_force_delta_N=3.91402e-10 max_torque_delta_Nm=6.71447e-12 AGE_torque_Nm=0.0154873"
+circuit_full_electrical,circuit_full_electrical,G5.7 START,"mode=full angle_deg=60 currents_A=(0,0,0)"
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=materialized solve_s=186.017 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=native solve_s=66.6192 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 A=0 Wb=-3.40074 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 A=0 Wb=3.40033 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 A=0 Wb=9.41755e-05 V=0
+circuit_full_electrical,circuit_full_electrical,G5.5 full,"angle_deg=60 currents_A=(0,0,0) A_max_delta=2.86063e-12 B_max_delta_T=3.18643e-10 H_max_delta_A_per_m=4.99457e-06 nnz=970278 max_flux_delta_Wb=1.2701e-13 max_force_delta_N=6.06855e-10 max_torque_delta_Nm=1.16277e-11 AGE_torque_Nm=0.0154873"
+circuit_full_electrical,circuit_full_electrical,G5.7 START,"mode=full angle_deg=5 currents_A=(1.25,0,0)"
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=materialized solve_s=174.069 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=native solve_s=76.4392 static_assemblies=9
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 A=1.25 Wb=-2.84055 V=725.453
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 A=0 Wb=1.77514 V=0
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 A=0 Wb=1.77515 V=0
+circuit_full_electrical,circuit_full_electrical,G5.5 full,"angle_deg=5 currents_A=(1.25,0,0) A_max_delta=1.97409e-12 B_max_delta_T=4.80341e-10 H_max_delta_A_per_m=9.76165e-06 nnz=970278 max_flux_delta_Wb=4.34319e-13 max_force_delta_N=4.36226e-10 max_torque_delta_Nm=2.70325e-11 AGE_torque_Nm=-0.00191647"
+circuit_full_electrical,circuit_full_electrical,G5.7 START,"mode=full angle_deg=12.5 currents_A=(-1.25,0.5,0.25)"
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=materialized solve_s=224.239 static_assemblies=10
+circuit_full_electrical,circuit_full_electrical,SOLVED,path=native solve_s=89.0882 static_assemblies=10
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 A=-1.25 Wb=-3.62138 V=-725.453
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 A=0.5 Wb=-0.451022 V=290.181
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 A=0.25 Wb=3.89821 V=145.091
+circuit_full_electrical,circuit_full_electrical,G5.5 full,"angle_deg=12.5 currents_A=(-1.25,0.5,0.25) A_max_delta=4.3609e-12 B_max_delta_T=1.0725e-09 H_max_delta_A_per_m=9.53366e-06 nnz=970278 max_flux_delta_Wb=1.19427e-12 max_force_delta_N=1.06479e-09 max_torque_delta_Nm=5.70424e-11 AGE_torque_Nm=-34.8173"
+circuit_full_electrical,circuit_full_electrical,C6,phase=0 emf_per_rad_s=-0.00236599
+circuit_full_electrical,circuit_full_electrical,C6,phase=1 emf_per_rad_s=19.483
+circuit_full_electrical,circuit_full_electrical,C6,phase=2 emf_per_rad_s=-19.4843
+circuit_full_electrical,circuit_full_electrical,G5.5 PASS,fixture=RNFoundry-f4d42805 sector_divisor=1 instances=42 nodes=243108 elements=482976 positions=6 native_stored_bytes=2269158 materialized_equivalent_bytes=38808400
+circuit_full_electrical,circuit_full_electrical,CTest resources,wall_s=1922.01 peak_KiB=2459900

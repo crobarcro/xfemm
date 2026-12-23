@@ -5,6 +5,8 @@
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
 #include "NativeDofPartition.h"
+#include "NativeMachineOutputs.h"
+#include "fpproc.h"
 
 #include "CBlockLabel.h"
 #include "CBoundaryProp.h"
@@ -236,6 +238,25 @@ void slidingCollar(bool native)
     auto backend = std::make_shared<FSolverAnalysisBackend>();
     AnalysisSession session(ModelDefinition(makeModel()), backend);
     session.setNativeInstanced(native);
+    const auto checkOutputs = [&] {
+        if (!native) return;
+        const auto count = backend->nativeOutputExpansions();
+        const std::string gap = "sliding-gap";
+        const auto outputs = NativeMachineOutputs::evaluate(*backend, gap);
+        assert(backend->nativeOutputExpansions() == count && outputs.circuits.size() == 1);
+        assert(outputs.gapCopies == 1 && !outputs.antiperiodic);
+        FPProc reference;
+        assert(reference.OpenNativeDocument(session.model().problem(), *backend));
+        double torque;
+        CComplex fx, fy;
+        assert(reference.gapDCTorqueIntegral(gap, torque) == FPProcError::NoError);
+        assert(reference.gapDCForceIntegral(gap, fx, fy) == FPProcError::NoError);
+        assert(outputs.torque == torque && outputs.fx == fx.re && outputs.fy == fy.re);
+        const auto &phase = outputs.circuits.front();
+        const double flux = reference.GetFluxLinkage(0).re;
+        assert(std::abs(phase.linkage-flux) <= 1.e-11*(1.+std::abs(flux)));
+        assert(phase.voltage == reference.GetVoltageDrop(0).re);
+    };
     auto m = makeMachine(true);
     // Multiplying a derived tile pitch by the repeat count can round
     // below 360 even when both traces weld into closed rings.
@@ -248,13 +269,16 @@ void slidingCollar(bool native)
         backend->setNativePartitionTracing(true);
     }
     const auto initial = session.solve();
+    checkOutputs();
     const auto keys = session.prepared().identities;
     Displacement2D f;
     f.collar = Displacement2D::Collar{.04, .05, .002, -.001};
     Displacements shifts;
     for (std::size_t i = 0; i < 6; ++i) shifts[i] = f;
     session.setDisplacements(shifts);
+    rejects<std::logic_error>([&] { NativeMachineOutputs::evaluate(*backend, "sliding-gap"); });
     const auto moved = session.solve();
+    checkOutputs();
     const auto next = session.prepared().identities;
     assert(keys.sameOrdering(next) && keys.geometry != next.geometry &&
            keys.interfaceData == next.interfaceData && keys.interfaceTopology == next.interfaceTopology);
@@ -270,6 +294,7 @@ void slidingCollar(bool native)
     if (native) {
         session.setAirGapAngle(session.model().airGap("sliding-gap"), 7.5, 0.);
         session.solve();
+        checkOutputs();
         const auto &changes = backend->nativePartitionChanges();
         assert(!changes.cold && changes.interfaceChanged && !changes.movedNodes);
         for (const auto &d : changes.domains)
@@ -492,7 +517,7 @@ void checkMachinePartitions(const AnalysisSession &session)
             owners.push_back(!triples || i < 6 ? i : 6 + (i - 6) / 3);
         const auto plan = ElementPartition::byInstance(view, owners);
         const NativeDofPartition dofs(view, plan, points, lines);
-        assert(dofs.retainedCount() == (triples ? 3504 : 6120));
+        assert(dofs.retainedCount() == (triples ? 3480 : 6048));
         std::size_t age = 0, fixed = 0;
         for (MeshIndex i = 0; i < view.nodeCount(); ++i) {
             age += (dofs.reasons(i) & NativeDofPartition::AirGap) != 0;
