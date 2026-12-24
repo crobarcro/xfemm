@@ -337,7 +337,33 @@ mfemm_setup('ForceMexRecompile', true)  % Forces recompilation of MEX files
 
 ---
 
+## Native magnetic sessions
+
+Use the [session options and examples](docs/native-session-options.md)
+as the reference for C++, Python, MATLAB and Octave. For tiled planar DC
+models use Tangle and enable `setNativeInstanced` before `setNativeSolver`.
+Keep `ordinary` as the control. Compare `linear`, `explicit` and `implicit`
+on linear problems, and `newton`, `hybrid` and `lagged` on supported
+nonlinear problems. The serial `newton-amd` and `newton-gram` tile methods
+require `XFEMM_ENABLE_NEWTON_CHOLMOD`. Gram also needs METIS. Check
+`instancedInfo` for availability and preserve explicit errors on unsupported
+combinations. Exercise builds with and without the optional dependency.
+
+Record template ordering, warm-start eligibility, stiffness caching (H1),
+volume batching (H2) and PETSc GAMG interpolation reuse independently.
+Disable reusable GAMG before selecting implicit, lagged or direct methods.
+Compare `machineOutputs` against expanded FPProc on the same trial. Check
+that scalar queries leave `nativeOutputExpansions` unchanged. Keep worker
+count and BLAS threads explicit. Preserve serial defaults and keep
+experimental Gram traversal and row reuse switches in the benchmark tools.
+
 ## Performance comparisons
+
+Start with the [performance report](docs/benchmarks/performance-guide.md)
+and its linked data and reproduction commands. The
+[two-pass Gram study](docs/benchmarks/gram-two-pass.md) separates local
+kernel time from whole sweeps. Zero internal counters on its unprofiled
+path mean unmeasured work.
 
 Always benchmark like for like. Before interpreting timings, check geometry,
 extent and symmetry, node and element counts, regional mesh density and
