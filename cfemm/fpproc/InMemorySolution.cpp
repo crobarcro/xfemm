@@ -77,7 +77,8 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
         // MuMax also acts as the DC incremental-permeability flag, so clear it
         // for ordinary problems after copying the complete material state.
         item.MuMax = problem.PrevType ? source.MuMax : 0.;
-        item.clearSlopes();
+        // Preparing a curve replaces its B-H data, so keep the solver's slopes:
+        // GetSlopes then leaves an already prepared material unchanged.
         item.GetSlopes(2. * std::acos(-1.) * Frequency);
         if (item.BHpoints > 0 && item.slope.size() < static_cast<std::size_t>(item.BHpoints))
             throw std::runtime_error("could not prepare nonlinear material slopes");
