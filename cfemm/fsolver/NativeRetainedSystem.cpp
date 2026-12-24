@@ -190,8 +190,13 @@ void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBloc
     if (previous && block.interior) {
         schur = next.acquire(domain, block, *previous, reuse, projected, implicit);
     } else {
-        if (!fresh)
-            fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit, symbolicCache);
+        if (!fresh) {
+            // Serial Newton only. Parallel build times are reported per lane.
+            NativeLocalTimings phases;
+            fresh = std::make_shared<NativeLocalSchur>(domain, block, 32, implicit,
+                                                       symbolicCache, symbolicCache ? &phases : nullptr);
+            reuse.phases += phases;
+        }
         schur = fresh;
         if (block.interior) {
             ++reuse.factorBuilds;
@@ -209,6 +214,7 @@ void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBloc
     if (observeSchur)
         observeSchur(domain, block, *schur);
     ++reuse.loadBuilds;
+    const auto insertion = RetainedClock::now();
     const auto &rhs = fresh ? fresh->load() : projected;
     for (std::size_t j = 0; j < trace.size(); ++j) {
         addLoad(trace[j], rhs[j]);
@@ -220,6 +226,8 @@ void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBloc
                 add(trace[i], trace[j], schur->coefficient(i, j));
         }
     }
+    const auto staging = RetainedClock::now();
+    reuse.phases.insertion += std::chrono::duration<double>(staging - insertion).count();
     if (recovering() && block.interior) {
         RecoveryBlock saved;
         saved.domain = domain;
@@ -248,7 +256,9 @@ void NativeRetainedSystem::insertBlock(std::size_t domain, const NativeLocalBloc
         }
         recoveryBlocks.push_back(std::move(saved));
     }
-    schurSeconds += std::chrono::duration<double>(RetainedClock::now() - start).count();
+    const auto end = RetainedClock::now();
+    reuse.phases.staging += std::chrono::duration<double>(end - staging).count();
+    schurSeconds += std::chrono::duration<double>(end - start).count();
 }
 
 void NativeRetainedSystem::prescribe(int row, double value)
@@ -309,6 +319,7 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
     NativeSymbolicCache *symbolic, NativeBlockCache *linear, bool twoWorkers,
     const NativeSchurObserver &observe)
 {
+    const auto extraction = RetainedClock::now();
     if (observe && linear)
         throw std::invalid_argument("local capture requires exact Newton");
     if ((symbolic || twoWorkers) && linear)
@@ -365,7 +376,12 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
     });
     if (crossesDomains)
         throw std::invalid_argument("Newton edge joins two private domains");
-    const auto prepare = [](Domain &d) {
+    // Extraction precedes the existing local clock. Include constrained
+    // trace entries, private blocks and per-domain boundary indexing.
+    system.reuse.phases.extraction = std::chrono::duration<double>(
+        RetainedClock::now() - extraction).count();
+    const auto prepare = [&](Domain &d) {
+        const auto begin = RetainedClock::now();
         auto &b = d.block;
         std::sort(d.boundary.begin(), d.boundary.end());
         d.boundary.erase(std::unique(d.boundary.begin(), d.boundary.end()), d.boundary.end());
@@ -376,6 +392,8 @@ NativeRetainedSystem NativeRetainedSystem::extractNewton(
         for (const auto &entry : d.coupling)
             b.rows[std::get<0>(entry)].upper.emplace_back(
                 b.index(std::get<1>(entry), true), std::get<2>(entry));
+        system.reuse.phases.extraction += std::chrono::duration<double>(
+            RetainedClock::now() - begin).count();
     };
 
     // Each lane owns its map of immutable pattern handles. Only the caller

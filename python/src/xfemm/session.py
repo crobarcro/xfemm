@@ -93,10 +93,24 @@ class FemmSession:
                         rotorAirMaterial: str = "") -> None:
         """Select ordinary, linear, explicit, implicit, newton, hybrid or lagged.
 
+        Optional newton-amd and newton-gram require CHOLMOD and tiles.
+
         Enable native instancing first. For panels or global partitions
         supply the rotor air material name. See docs/native-session-options.md.
         """
         self._require_open().set_native_solver(method, partition, rotorAirMaterial)
+
+    def setNativeStiffnessCache(self, enabled: bool) -> None:
+        """Cache rotation-invariant element stiffness during native assembly."""
+        self._require_open().set_native_stiffness_cache(enabled)
+
+    def setNativeVolumeBatching(self, enabled: bool) -> None:
+        """Group native volume assembly by template and element."""
+        self._require_open().set_native_volume_batching(enabled)
+
+    def setNativeMultigrid(self, enabled: bool) -> None:
+        """Request reusable GAMG for native PETSc solves."""
+        self._require_open().set_native_multigrid(enabled)
 
     def setTemplateOrdering(self, enabled: bool) -> None:
         """Select template ordering before the first native solve."""
@@ -138,6 +152,16 @@ class FemmSession:
             return native.solve()
         except (RuntimeError, ValueError) as exc:
             raise SolverError(str(exc)) from exc
+
+    def machineOutputs(self, gap: str = "", peak: bool = False,
+                       windingForce: bool = False) -> dict[str, Any]:
+        """Read native DC series circuits and optional machine loads without expansion.
+
+        Pass the circular gap name for full-machine torque and net force.
+        Modelled winding force and peak nonlinear steel B are opt-in.
+        Unrequested quantities are zero. All results use SI units.
+        """
+        return self._require_open().machine_outputs(gap, peak, windingForce)
 
     def result(self) -> dict[str, Any]:
         native = self._require_open()

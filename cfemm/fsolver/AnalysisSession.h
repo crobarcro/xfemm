@@ -20,7 +20,7 @@ namespace femm {
 
 namespace mesh { class ElementPartition; }
 
-enum class NativeMethod { Ordinary, Linear, Explicit, Implicit, Newton, Hybrid, Lagged };
+enum class NativeMethod { Ordinary, Linear, Explicit, Implicit, Newton, Hybrid, Lagged, NewtonAMD, NewtonGram };
 
 struct CircuitId {
     std::size_t value;
@@ -444,6 +444,7 @@ public:
     AnalysisDiagnostics diagnostics(bool includeExpanded = false) const;
     void synchronize();
     TrialSolution solve();
+    void validateTrial(const TrialSolution &solution) const;
     std::shared_ptr<const AcceptedState> acceptSolution(const TrialSolution &solution);
 
 private:

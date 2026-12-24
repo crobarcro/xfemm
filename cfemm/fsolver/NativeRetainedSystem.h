@@ -22,6 +22,7 @@ struct NativePairStatistics {
 
 struct NativeReuseStatistics {
     NativePairStatistics workers;
+    NativeLocalTimings phases;
     // Actual lookup source for each cached, nonempty interior. Owner IDs
     // explain hits but never participate in numerical equivalence.
     enum class Source { Built, SameOwner, OtherOwner, WithinSolve, NotRequested };

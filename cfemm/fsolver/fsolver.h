@@ -114,6 +114,7 @@ struct NativeNewtonStep {
     // Local wall time includes insertion. With two workers factorSeconds
     // is the sum of both lanes and can exceed this wall time.
     NativePairStatistics workers;
+    NativeLocalTimings phases;
     double localSeconds = 0., traceAssemblySeconds = 0., traceSeconds = 0., recoverySeconds = 0.;
     double preconditionerSetupSeconds = 0., discardedSeconds = 0., snapshotSeconds = 0.;
     // Full Newton refactors on symbolic hits. Hybrid may reuse exact

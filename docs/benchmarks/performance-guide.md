@@ -1,5 +1,360 @@
 # Machine performance at comparable mesh sizes
 
+## Results with round-trip Tangle coordinates
+
+For a **six-point nonlinear full ring**, the new one-worker run with
+sparse Gram elimination, AMD interface Cholesky and scalar outputs took
+**73.43 s coarse and 191.93 s dense**. Which baseline you choose matters.
+
+| Same six operating points | Coarse ring | Dense ring |
+|---|---:|---:|
+| Current untiled packed PCG, cold | 1,011.88 s | 3,540.87 s |
+| Same tiled triangles, warm packed PCG | 294.54 s | 1,516.93 s |
+| Same tiled triangles, warm PETSc GAMG | 296.96 s | 972.81 s |
+| Gram + scalar vs current untiled | 13.78× | 18.45× |
+| Gram + scalar vs warm packed | 4.01× | 7.90× |
+| Gram + scalar vs warm GAMG | 4.04× | 5.07× |
+
+**Read these as observed ratios for the whole workflow.** The untiled
+comparison changes meshing, ordering, assembly, seed policy, equations
+solved and post-processing together. Even the two warm controls include
+expanded FPProc. For a solver comparison with the same outputs, compare
+the warm rows with **Gram** in the table below. That took 67.09 and
+232.76 s. The detailed profile shows where the work went.
+
+The node counts agree within **0.05%** in each pair. The triangulations
+differ between the two drawings. For changes within the tiled solver,
+the tests require the same coordinates and regional counts. Each
+configuration ran once on a shared host. Solver time varied even for
+identical work, so small gains and exact rankings need repeats. The
+legacy host timings are [kept separately](#cross-mesh-checks-and-historical-controls).
+
+[Six-point data](precision-series.csv) · [Totals](precision-series-summary.csv) ·
+[Motion data](precision-motion.csv) · [Motion totals](precision-motion-summary.csv) ·
+[Runner](precision_baseline.py) · [Reproduction](#reproduce-the-precision-baseline) ·
+[Earlier studies](#archived-performance-studies)
+
+## Mesh pairs after the precision change
+
+| Mesh | Path | Nodes | Triangles | Air | Steel | Coils | Magnets | Stored MiB | Expanded MiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Coarse 60° | Untiled | 19,052 | 37,333 | 7,936 | 15,134 | 13,972 | 291 | 2.91 | 2.91 |
+| Coarse 60° | Packed | 19,047 | 37,302 | 14,005 | 13,348 | 9,612 | 337 | 0.84 | 2.88 |
+| Dense 60° | Untiled | 40,313 | 79,776 | 11,202 | 36,106 | 31,913 | 555 | 6.15 | 6.15 |
+| Dense 60° | Packed | 40,330 | 79,760 | 20,270 | 33,702 | 24,810 | 978 | 1.80 | 6.12 |
+| Coarse 360° | Untiled | 101,773 | 201,717 | 28,644 | 87,496 | 83,840 | 1,737 | 15.50 | 15.50 |
+| Coarse 360° | Packed | 101,736 | 200,484 | 66,504 | 75,348 | 56,988 | 1,644 | 1.07 | 15.45 |
+| Dense 360° | Untiled | 240,870 | 479,728 | 69,338 | 215,290 | 191,438 | 3,662 | 36.71 | 36.71 |
+| Dense 360° | Packed | 240,948 | 478,548 | 121,896 | 199,872 | 150,876 | 5,904 | 2.15 | 36.68 |
+
+**Packed** here identifies the tiled geometry common to every native
+method. MiB in this table are mesh storage estimates. The timing tables
+give measured peak process RSS. Tiling reduces dense ring mesh storage
+from 36.68 to 2.15 MiB, but algebra and work arrays still scale with the
+full field. There are six rotor and 36 stator instances on the ring,
+one rotor and six stator instances on the periodic 60° sector.
+
+The conventional drawings keep the historical 15° coarse control and
+28° dense control with label diameter limits of 2.3875 mm (sector) and
+2.09375 mm (ring). We searched on **counts only** after the
+[Tangle precision fix](tangle-roundtrip.md). Coarse tile settings are
+15.006° and 1.260825 mm for the sector, 15.03° and 1.440225 mm for
+the ring. Dense tiles use 29.966° and 29.99° respectively with no size
+override. These settings apply to the comparison and leave the
+fixtures and production defaults unchanged.
+
+### Reading the new tables
+
+* Times are seconds. Total charges setup including meshing once, plus
+  every point including edits, solve and output queries. Diagnostic
+  binary exports are outside this clock. Setup, solve and outputs alone
+  omit some point overhead. The CSV includes the mesh, ordering,
+  assembly and linear clocks, work counts and first sustained crossover
+  against both controls where applicable. Each ratio is control total
+  divided by row total. Above one means faster.
+* Use the [six drives](#reading-the-six-point-tables) in order. At
+  5°, 5.25° and 11.25° the currents are (1.25, −0.625, −0.625) A.
+  At 11.25° follow with (5, −2.5, −2.5), (−1.25, 0.5, 0.25) and
+  zero. Linear relative permeability is 1777. The nonlinear 1117 Steel
+  curve exercises saturation and can extrapolate. Use the separate
+  in-range motion study for material interpretation.
+* Untiled starts each point cold. Native rows use template ordering,
+  stiffness caching and batched volume assembly. The first solve is
+  cold with five warm starts thereafter. Packed uses legacy packed PCG.
+  GAMG uses PETSc with reusable interpolation within each solve. Model
+  precision is 10⁻¹². PETSc uses `-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000`.
+* Linear Schur uses implicit tiles on the sector and explicit tiles on
+  the ring. Newton uses exact tile elimination. AMD changes the interface
+  solve to sparse Cholesky and retains the 32-column local panels.
+  Gram keeps that interface and uses METIS-ordered simplicial LDL
+  with sparse forward products locally. Both refactor current tangents.
+  [Session options](../native-session-options.md) explain how to opt in.
+* All rows measure torque, net force and three phase circuits.
+  **+ scalar** queries these directly on the native field. Other rows
+  open FPProc. Repeated sectors report full-machine torque and zero
+  symmetry-implied net force. Neither the sector timings nor the sector
+  net forces represent an eccentric full ring.
+
+### Linear steel, six points
+
+| Mesh | Path | Setup | Solve | Outputs | Total | Peak MiB | vs untiled | Previous | vs previous |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Coarse 60° | Untiled | 0.50 | 5.49 | 1.14 | 7.16 | 49.7 | 1.00× | — | — |
+| Coarse 60° | Packed | 0.11 | 5.82 | 1.43 | 7.42 | 53.2 | 0.97× | Untiled | 0.97× |
+| Coarse 60° | GAMG | 0.13 | 10.81 | 1.62 | 12.56 | 68.7 | 0.57× | Packed | 0.59× |
+| Coarse 60° | Implicit | 0.11 | 3.58 | 1.65 | 5.42 | 65.4 | 1.32× | Packed | 1.37× |
+| Coarse 60° | Schur + scalar | 0.13 | 3.00 | 0.04 | 3.21 | 41.0 | 2.23× | Implicit | 1.69× |
+| Dense 60° | Untiled | 1.29 | 14.56 | 2.32 | 18.23 | 85.1 | 1.00× | — | — |
+| Dense 60° | Packed | 0.25 | 18.02 | 4.71 | 23.17 | 93.6 | 0.79× | Untiled | 0.79× |
+| Dense 60° | GAMG | 0.31 | 20.17 | 2.83 | 23.32 | 113.0 | 0.78× | Packed | 0.99× |
+| Dense 60° | Implicit | 0.31 | 12.47 | 4.50 | 17.45 | 122.0 | 1.04× | Packed | 1.33× |
+| Dense 60° | Schur + scalar | 0.21 | 9.58 | 0.07 | 9.98 | 70.4 | 1.83× | Implicit | 1.75× |
+| Coarse 360° | Untiled | 3.20 | 74.24 | 7.16 | 85.08 | 209.7 | 1.00× | — | — |
+| Coarse 360° | Packed | 0.16 | 46.96 | 9.91 | 57.34 | 206.6 | 1.48× | Untiled | 1.48× |
+| Coarse 360° | GAMG | 0.10 | 37.55 | 9.26 | 46.93 | 252.7 | 1.81× | Packed | 1.22× |
+| Coarse 360° | Explicit | 0.10 | 30.79 | 10.42 | 41.66 | 294.9 | 2.04× | Packed | 1.38× |
+| Coarse 360° | Schur + scalar | 0.10 | 31.71 | 0.45 | 32.56 | 184.3 | 2.61× | Explicit | 1.28× |
+| Dense 360° | Untiled | 7.75 | 348.73 | 34.37 | 393.07 | 432.7 | 1.00× | — | — |
+| Dense 360° | Packed | 0.22 | 193.86 | 32.25 | 227.22 | 464.6 | 1.73× | Untiled | 1.73× |
+| Dense 360° | GAMG | 0.30 | 308.12 | 36.39 | 344.82 | 590.8 | 1.14× | Packed | 0.66× |
+| Dense 360° | Explicit | 0.23 | 73.94 | 33.00 | 108.16 | 620.1 | 3.63× | Packed | 2.10× |
+| Dense 360° | Schur + scalar | 0.28 | 73.81 | 0.81 | 75.72 | 361.3 | 5.19× | Explicit | 1.43× |
+
+For linear problems the initial factorisation can dominate a short
+series. On the dense ring the explicit solve clock fell to 73.94 s
+from 193.86 s with warm packed PCG. FPProc then cost 33.00 s. The
+scalar query took 0.81 s on the same recovered fields.
+
+### Nonlinear steel, six points
+
+| Mesh | Path | Setup | Solve | Outputs | Total | Peak MiB | vs untiled | Previous | vs previous |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Coarse 60° | Untiled | 0.64 | 78.78 | 1.34 | 80.84 | 58.7 | 1.00× | — | — |
+| Coarse 60° | Packed | 0.12 | 40.16 | 1.74 | 42.07 | 55.9 | 1.92× | Untiled | 1.92× |
+| Coarse 60° | GAMG | 0.12 | 42.83 | 1.93 | 44.88 | 76.7 | 1.80× | Packed | 0.94× |
+| Coarse 60° | Newton | 0.12 | 37.66 | 1.71 | 39.57 | 69.0 | 2.04× | Packed | 1.06× |
+| Coarse 60° | GAMG + scalar | 0.09 | 30.40 | 0.05 | 30.55 | 54.7 | 2.65× | GAMG | 1.47× |
+| Coarse 60° | AMD | 0.09 | 30.10 | 1.83 | 32.09 | 74.8 | 2.52× | Newton | 1.23× |
+| Coarse 60° | AMD + scalar | 0.13 | 29.14 | 0.03 | 29.36 | 67.9 | 2.75× | AMD | 1.09× |
+| Dense 60° | Untiled | 1.59 | 173.66 | 3.76 | 179.17 | 117.1 | 1.00× | — | — |
+| Dense 60° | Packed | 0.19 | 103.04 | 4.29 | 107.70 | 95.0 | 1.66× | Untiled | 1.66× |
+| Dense 60° | GAMG | 0.23 | 84.07 | 3.83 | 88.14 | 134.5 | 2.03× | Packed | 1.22× |
+| Dense 60° | Newton | 0.23 | 108.26 | 4.68 | 113.35 | 124.0 | 1.58× | Packed | 0.95× |
+| Dense 60° | GAMG + scalar | 0.19 | 94.60 | 0.13 | 94.96 | 86.6 | 1.89× | GAMG | 0.93× |
+| Dense 60° | AMD | 0.23 | 106.90 | 5.17 | 112.47 | 132.5 | 1.59× | Newton | 1.01× |
+| Dense 60° | AMD + scalar | 0.18 | 69.99 | 0.08 | 70.35 | 102.3 | 2.55× | AMD | 1.60× |
+| Coarse 360° | Untiled | 5.79 | 989.21 | 16.07 | 1011.88 | 252.9 | 1.00× | — | — |
+| Coarse 360° | Packed | 0.14 | 280.30 | 13.74 | 294.54 | 207.5 | 3.44× | Untiled | 3.44× |
+| Coarse 360° | GAMG | 0.11 | 284.38 | 12.46 | 296.96 | 298.3 | 3.41× | Packed | 0.99× |
+| Coarse 360° | AMD | 0.18 | 98.23 | 14.12 | 113.13 | 278.6 | 8.94× | Packed | 2.60× |
+| Coarse 360° | Gram | 0.10 | 53.61 | 13.10 | 67.09 | 274.3 | 15.08× | AMD | 1.69× |
+| Coarse 360° | Gram + scalar | 0.11 | 72.37 | 0.56 | 73.43 | 191.4 | 13.78× | Gram | 0.91× |
+| Dense 360° | Untiled | 21.94 | 3468.45 | 48.43 | 3540.87 | 653.4 | 1.00× | — | — |
+| Dense 360° | Packed | 0.31 | 1463.16 | 52.40 | 1516.93 | 479.3 | 2.33× | Untiled | 2.33× |
+| Dense 360° | GAMG | 0.36 | 930.52 | 41.91 | 972.81 | 681.8 | 3.64× | Packed | 1.56× |
+| Dense 360° | AMD | 0.27 | 378.41 | 36.03 | 415.63 | 619.7 | 8.52× | Packed | 3.65× |
+| Dense 360° | Gram | 0.28 | 182.34 | 48.97 | 232.76 | 592.3 | 15.21× | AMD | 1.79× |
+| Dense 360° | Gram + scalar | 0.54 | 188.59 | 1.58 | 191.93 | 358.5 | 18.45× | Gram | 1.21× |
+
+For small sectors keep GAMG and AMD as alternatives. On the dense
+sector AMD with FPProc took 112.47 s against GAMG's 88.14 s. AMD with
+scalar queries took 70.35 s. Its solve clock alone changed from 106.90
+to 69.99 s despite identical fields, so attributing that entire gain to
+post-processing would be misleading. On the coarse ring Gram's scalar
+query cut the output clock from 13.10 to 0.56 s and peak RSS from
+274.3 to 191.4 MiB. Its solve clock grew by 18.76 s and its total grew
+by 6.34 s. This illustrates the size of the timing uncertainty.
+
+### Eccentric ring, nine positions
+
+| Mesh | Path | Setup | Edit | Solve | Outputs | Total | Peak MiB | vs best GAMG | Mean incl setup |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Coarse | Template GAMG | 0.15 | 9.89 | 375.85 | 21.91 | 407.81 | 314.5 | 1.00× | 45.31 |
+| Coarse | Global GAMG | 0.12 | 9.38 | 377.21 | 20.84 | 407.55 | 313.0 | 1.00× | 45.28 |
+| Coarse | AMD | 0.11 | 8.77 | 105.15 | 15.30 | 129.32 | 301.7 | 3.15× | 14.37 |
+| Coarse | Gram | 0.09 | 11.37 | 113.21 | 21.27 | 145.94 | 295.4 | 2.79× | 16.22 |
+| Coarse | Gram + scalar | 0.14 | 10.39 | 83.58 | 1.19 | 95.30 | 206.2 | 4.28× | 10.59 |
+| Dense | Template GAMG | 0.25 | 37.94 | 3427.50 | 65.74 | 3531.43 | 685.7 | 0.61× | 392.38 |
+| Dense | Global GAMG | 0.19 | 23.36 | 2071.23 | 42.52 | 2137.30 | 652.7 | 1.00× | 237.48 |
+| Dense | AMD | 0.25 | 35.44 | 546.07 | 58.35 | 640.10 | 595.2 | 3.34× | 71.12 |
+| Dense | Gram | 0.21 | 32.88 | 205.71 | 51.34 | 290.14 | 597.6 | 7.37× | 32.24 |
+| Dense | Gram + scalar | 0.22 | 30.98 | 151.80 | 2.27 | 185.28 | 350.8 | 11.54× | 20.59 |
+
+The denominator uses the faster GAMG ordering at each size. On the
+dense ring template GAMG needed 15,896 linear iterations across 79
+assemblies, versus 4,033 across 79 in the [archived study](newton-amd-summary.csv).
+Global ordering still needed 14,499 iterations on these same new
+triangles. This merits a separate multigrid investigation. The counts
+alone cannot identify a cause. The global control ran later under
+lighter load. Its 8.8% reduction in iterations cannot explain its
+entire 39.5% wall-time improvement. Coarse counts were 3,945 template
+and 3,878 global. The direct methods used 81 assemblies coarse and 80
+dense. Dense Gram local work fell to 85.67 s from 423.11 s with
+panels, while assembly stayed near 42 s. With the same Gram field
+the native output query cost 2.27 s against 51.34 s in FPProc.
+The two solve clocks also differed by almost 54 s.
+
+Use the [fixed-offset recipe](fixed-motion.md) on a separate mesh
+shared by all five paths at each resolution. The coarse ring has
+102,462 nodes and 5,430 retained rows, the dense ring 243,108 and
+6,048. There is no untiled timing for this distorted geometry.
+The stator-fixed offset is +50 µm in x with 50 µm two-lobed rotor
+ovality at 22.5°. The drive is (5, −2.5, −2.5) A. Advance by 3.75°
+from 0° through 30°. Physical motion invalidates the warm field at
+each step. The clearance rejection and unchanged warm repeat verify
+state handling outside the nine timed points. The 29-point annealed
+carbon steel curve and bonded NdFeB 10 MGOe magnet keep the trial and
+converged steel fields within the checked B-H range. The runner checks
+both material libraries and monotonicity of the natural cubic spline.
+
+### Inside the direct Newton solves
+
+| Mesh | Path | Assembly | Extract | Local | Convert | Analyse | Factor | Load | Schur | Insert | Stage | Interface | Recover |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Coarse 60° | AMD | 12.22 | 0.56 | 11.12 | — | — | 4.03 | 0.13 | 5.78 | 0.62 | 0.07 | 3.16 | 0.12 |
+| Dense 60° | AMD | 40.72 | 1.82 | 53.85 | — | — | 23.96 | 0.63 | 27.11 | 0.95 | 0.15 | 4.98 | 0.61 |
+| Coarse 360° | AMD | 12.45 | 4.37 | 55.85 | — | — | 18.85 | 0.87 | 31.20 | 2.74 | 0.40 | 9.05 | 0.75 |
+| Coarse 360° | Gram | 9.85 | 3.70 | 18.95 | 0.57 | 0.94 | 5.01 | 0.53 | 9.61 | 1.63 | 0.28 | 7.93 | 0.60 |
+| Dense 360° | AMD | 29.88 | 12.21 | 292.07 | — | — | 144.69 | 3.39 | 133.52 | 3.88 | 0.89 | 14.85 | 3.34 |
+| Dense 360° | Gram | 36.83 | 14.17 | 78.09 | 1.89 | 6.08 | 26.07 | 2.40 | 35.71 | 3.98 | 1.01 | 17.56 | 3.02 |
+| Coarse moving | AMD | 13.51 | 4.76 | 58.35 | — | — | 21.19 | 0.90 | 30.61 | 2.73 | 0.43 | 11.63 | 0.87 |
+| Coarse moving | Gram | 21.62 | 7.85 | 39.69 | 1.22 | 1.36 | 9.39 | 1.12 | 21.31 | 3.72 | 0.68 | 17.69 | 1.15 |
+| Dense moving | AMD | 42.32 | 16.79 | 423.11 | — | — | 212.96 | 5.46 | 188.85 | 5.98 | 1.33 | 21.11 | 4.46 |
+| Dense moving | Gram | 41.75 | 16.69 | 85.67 | 2.07 | 3.69 | 29.60 | 2.75 | 40.71 | 4.59 | 1.20 | 19.61 | 3.46 |
+
+Read **Local** as the parent clock. It includes conversion, symbolic
+analysis or pattern reuse, factorisation, the load solve, local Schur
+work, insertion into the retained equations, staging for recovery and
+unitemised overhead. The panel factor clock combines symbolic and
+numerical work. Its Schur clock sums panel solves and updates. On Gram,
+Factor is numeric including pivot checks, Schur includes sparse forward
+solves and products, and the CSV's `factor_s` sums Analyse and Factor.
+Extraction and local boundary indexing precede Local. Interface is the
+reduced solve. Matrix assembly, retained system construction and final
+recovery have separate clocks. These are selected components of solve
+time. Avoid summing parents and children.
+
+On the dense concentric ring with FPProc, local elimination fell from
+292.07 to 78.09 s. Factorisation and the Schur products explain most
+of this. At 35.71 s the sparse products alone now cost about as much
+as full assembly (36.83 s). Extracting local blocks cost 14.17 s,
+compared with 17.56 s solving the interface. The next experiment should
+profile the sparse forward products separately from their accumulation,
+then evaluate whether fixed index maps can reduce repeated extraction
+and conversion. Compare memory per concurrent simulation as well as wall
+time. Keep inner parallelism optional for optimisation pools.
+
+### Checks against identical triangles
+
+| Case | Field | Torque | Fx | Fy | Linkage | Voltage |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse 60° linear | 7.16e-13 | 1.30e-10 | 0.00e+00 | 0.00e+00 | 2.77e-13 | 2.84e-13 |
+| Dense 60° linear | 1.13e-12 | 1.42e-10 | 0.00e+00 | 0.00e+00 | 6.73e-14 | 3.41e-13 |
+| Coarse 360° linear | 3.52e-13 | 9.98e-11 | 4.71e-09 | 3.14e-09 | 8.76e-13 | 9.09e-13 |
+| Dense 360° linear | 7.29e-13 | 3.53e-11 | 1.96e-09 | 2.59e-09 | 9.58e-13 | 9.09e-13 |
+| Coarse 60° nonlinear | 1.79e-12 | 4.71e-12 | 0.00e+00 | 0.00e+00 | 6.49e-15 | 2.84e-13 |
+| Dense 60° nonlinear | 1.38e-12 | 6.66e-12 | 0.00e+00 | 0.00e+00 | 8.45e-15 | 3.41e-13 |
+| Coarse 360° nonlinear | 5.07e-13 | 1.92e-12 | 9.05e-11 | 9.16e-11 | 1.42e-14 | 9.09e-13 |
+| Dense 360° nonlinear | 6.94e-13 | 3.81e-12 | 9.30e-11 | 1.11e-10 | 3.31e-14 | 9.09e-13 |
+| Coarse moving | 7.48e-14 | 3.14e-13 | 2.28e-11 | 2.97e-11 | 1.09e-14 | 4.55e-13 |
+| Dense moving | 1.01e-13 | 9.25e-13 | 2.54e-11 | 2.93e-11 | 1.68e-14 | 2.27e-12 |
+
+These are maximum absolute differences across points and compared
+methods. The control is the warm packed field on concentric meshes
+and template GAMG for motion. Units are Wb/m for planar A, N m for torque, N
+for force, Wb turns for linkage and V for voltage. The existing
+[acceptance checks](native_qualification.py) apply after matching the
+node sets bijectively. For each scalar/FPProc pair we also require
+bitwise-identical coordinates and fields, unchanged iterations and
+air-gap loads, exact currents, linkage within 10⁻¹⁰, voltage within
+10⁻⁹ and zero native expansions.
+
+### Cross-mesh checks and historical controls
+
+| Mesh and steel | Old seconds | Old MiB | Δ Torque | Δ Fx | Δ Fy | Δ Linkage | Δ Voltage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Coarse 60° linear | 8.81 | 47.8 | 0.168 | 0 | 0 | 0.000121 | 5.68e-13 |
+| Dense 60° linear | 21.19 | 82.5 | 0.0228 | 0 | 0 | 1.68e-05 | 4.55e-13 |
+| Coarse 360° linear | 137.18 | 206.9 | 0.215 | 0.293 | 0.431 | 0.00136 | 9.09e-13 |
+| Dense 360° linear | 429.70 | 432.0 | 0.0169 | 0.756 | 0.141 | 4.72e-05 | 1.82e-12 |
+| Coarse 60° nonlinear | 88.81 | 55.6 | 0.165 | 0 | 0 | 6.28e-05 | 5.68e-13 |
+| Dense 60° nonlinear | 193.20 | 117.4 | 0.0238 | 0 | 0 | 9.73e-06 | 4.55e-13 |
+| Coarse 360° nonlinear | 1338.77 | 251.6 | 0.209 | 0.288 | 0.482 | 0.00118 | 9.09e-13 |
+| Dense 360° nonlinear | 4217.50 | 529.1 | 0.0211 | 0.752 | 0.147 | 4.25e-05 | 1.82e-12 |
+
+Δ columns give maximum absolute differences between the tiled packed
+and the current untiled sweep, with the same units as above. There is
+no nodewise comparison across independent meshes. The tiled air region
+gets more elements and the coils fewer. Even at matched node count,
+the two drawings have different discretisation errors. Dense torque
+differences shrink considerably. Force differences near a cancelling
+resultant need a separate [redraw and refinement check](tangle-roundtrip.md).
+
+**Old** is the mean time and larger RSS of the two archived
+[bugfixed pre-instancing runs](history/README.md), including the AGE,
+circuit and linked PCG corrections. All eight current untiled drawing
+hashes and binary exports of coordinates and six fields matched both
+archived orders exactly. This validates the numerical link to the old
+control. The wall clocks come from different runs under different
+loads. Dividing them would confound host variation with solver changes.
+
+### Reproduce the precision baseline
+
+Use the new runner from this checkout. It verifies drawing and exported
+field hashes against the archive, actual mesh counts, operating points,
+solver status, warm seed use, material counts, numerical equivalence and
+the nesting of the local clocks. Preserve the results directory and
+relative path for validation. The six-point lanes resume from matching
+command and input markers. The motion lane reruns all ten processes.
+Use a fresh directory after changing binaries. The report reads raw files
+without regenerating inputs.
+
+The solver was built from master `7cc21b3` plus profiling commit
+`45d4d2c`. The untiled lane started on master during the profiler build.
+Its conventional path is unchanged. The pinned Tangle revision is
+`9e22684246e7e5b7998bf5b11b4bd6d56bfda5bc`, with round-trip coordinates
+and template cache format 2. No persistent template cache was supplied.
+The runner uses the [checked-in drawings](../../mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md)
+and records SHA-256 for the exact generated inputs. Dependencies include
+Python with NumPy and SciPy, GNU time and timeout, a complex PETSc build
+and SuiteSparse with Supernodal CHOLMOD and METIS.
+
+```bash
+cmake -G Ninja -S cfemm -B build-precision -DCMAKE_BUILD_TYPE=Release \
+  -DXFEMM_USE_PETSc=ON -DXFEMM_MESHER_BACKEND=Tangle \
+  -DTANGLE_PROVIDER=fetch -DXFEMM_ENABLE_EXTENDED_MACHINE_TESTS=ON \
+  -DXFEMM_ENABLE_NEWTON_CHOLMOD=ON -DXFEMM_ENABLE_TRACE_REPLAY=ON
+cmake --build build-precision --target instanced_solver_benchmark native_machine_g5_5_test
+python3 -B docs/benchmarks/test_native_qualification.py
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+runner=docs/benchmarks/precision_baseline.py
+root=precision-results
+for lane in main ordinary condensed motion; do
+  python3 -B "$runner" "$lane" "$root" || exit 1
+done
+python3 -B "$runner" report "$root" --output "$root/tables"
+```
+
+The commands above serialize the lanes for timing on a quiet host. The
+reported run overlapped up to four single-worker lanes on a shared Xeon
+Platinum 8573C VM with four CPUs of quota and 16 GiB. It used GCC 14.2,
+Release (`-O3 -DNDEBUG`), PETSc 3.22.5 complex, one MPI rank, CHOLMOD
+5.3.1 and one BLAS/OpenMP thread. Each sweep has its own process and
+GNU time peak RSS, including verification and exports. The 70-minute
+limit applies per process. Low-priority binding builds and tests ran
+during parts of the dense controls. No affinity was set. Run each lane
+once in separate shells for concurrent throughput. The extra AMD
+sector pairs were run after the other condensed cases. The two global-ordering
+motion controls ran together after the original four lanes. This is one
+observation per configuration. For close calls, repeat in both orders
+on an idle machine.
+
+## Archived performance studies
+
+All tables below retain their original sources, mesh settings and timing
+controls. References to “current” or “today” below are relative to each
+study. For the post-merge comparisons use the tables above.
+
 **With scalar machine outputs, the six-point nonlinear full ring took
 23.95 s coarse and 52.13 s dense** using one worker. These are 55.9×
 and 80.9× faster than [corrected pre-instancing xfemm](#six-point-scalar-outputs)

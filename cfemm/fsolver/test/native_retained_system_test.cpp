@@ -165,7 +165,7 @@ void analyticalNewton()
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
     femm::trace::Direct amd;
 #endif
-    NativeSymbolicCache cache;
+    NativeSymbolicCache cache, serialPatterns;
     const auto global = mesh::ElementPartition::Global;
     std::unique_ptr<NativeLaggedNewton> lagged;
     std::vector<double> u{.5, -.25, .25, 0.};
@@ -210,7 +210,13 @@ void analyticalNewton()
             for (int j = 0; j < 4; ++j)
                 close(x[j], expected[j] - (correction ? u[j] : 0.));
             const auto result = NativeRetainedSystem::solveNewtonStep(
-                *field, *trace, {7, global, 9, global}, 1.e-13);
+                *field, *trace, {7, global, 9, global}, 1.e-13, &serialPatterns);
+            const auto &t = result.reuse.phases;
+            // Extraction precedes the existing local clock. These other
+            // intervals are disjoint subsets of it, even on symbolic hits.
+            check(t.extraction >= 0. && t.forwardEntries == 0 && t.gram == 0.);
+            check(t.insertion + t.staging + t.load + t.panel + t.update +
+                  result.reuse.factorSeconds <= result.schurSeconds + 1.e-10);
             check(result.recovered && result.reuse.factorBuilds == 2 &&
                   !result.reuse.factorHits && result.residual < 1.e-11);
             std::vector<double> recovered(x.begin(), x.end());

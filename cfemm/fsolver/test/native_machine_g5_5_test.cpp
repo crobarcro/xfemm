@@ -7,6 +7,7 @@
  * assume a redraw model is pointwise comparable with an AGE motion model.
  * Fixture provenance: mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md
  */
+#include "LocalProfile.h"
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
@@ -1918,6 +1919,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         const auto work = xfemm_test::checkNewtonWork(r,exact ? Path::Exact : Path::Ordinary);
         double local = 0., traceAssembly = 0., traceSolve = 0., traceResidual = 0.;
         std::size_t symbolic = 0, schur = 0, loads = 0;
+        NativeLocalTimings phases;
         NativePairStatistics workers;
         NativeTraceStatistics direct;
         std::size_t corrections = 0;
@@ -1938,6 +1940,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
             workers.callerSeconds += step.workers.callerSeconds;
             workers.helperSeconds += step.workers.helperSeconds;
             workers.imbalanceSeconds += step.workers.imbalanceSeconds;
+            phases += step.phases;
             local += step.localSeconds;
             traceAssembly += step.traceAssemblySeconds;
             traceSolve += step.traceSeconds;
@@ -1990,6 +1993,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
                   << " expand_s=" << expansion << " post_s=" << post << " point_s=" << point
                   << " reject_check_s=" << reject << " peak_T=" << field.peak
                   << " fx=" << field.load.fx << " fy=" << field.load.fy << " torque=" << field.load.torque;
+        if (amd) xfemm_test::printLocalProfile(std::cout, phases);
         if (amd)
             std::cout << " trace_analyses=" << direct.analyses << " trace_factors=" << direct.factors
                       << " trace_slots=" << direct.slots << " corrections=" << corrections

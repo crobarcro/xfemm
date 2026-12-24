@@ -5,6 +5,7 @@
 
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
+#include "NativeMachineOutputs.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
 #include "TriangleMesherBackend.h"
@@ -99,6 +100,9 @@ public:
     }
 
     void setTemplateOrdering(bool enabled) { m_solver->setTemplateOrdering(enabled); }
+    void setNativeStiffnessCache(bool enabled) { m_solver->setNativeStiffnessCache(enabled); }
+    void setNativeVolumeBatching(bool enabled) { m_solver->setNativeVolumeBatching(enabled); }
+    void setNativeMultigrid(bool enabled) { m_solver->setNativeMultigrid(enabled); }
 
     void instanceRotational(double centerX, double centerY, double instanceCount,
                             double totalAngle)
@@ -116,6 +120,7 @@ public:
                                 "meshTopologyIdentity", "materializationCount",
                                 "instanceCount", "viewGenerationCount", "nativeOrderingBuildCount",
                                 "postProcessorReady", "minimumClearanceMetres", "minimumAreaRatio",
+                                "newtonCholmod", "nativeOutputExpansions",
                                 "minimumAngleDegrees", "movementRejected"};
         mxArray *out = mxCreateStructMatrix(1, 1, sizeof(fields)/sizeof(fields[0]), fields);
         mxSetField(out, 0, "templateTopologyIdentity",
@@ -140,6 +145,8 @@ public:
         mxSetField(out, 0, "minimumAngleDegrees", mxCreateDoubleScalar(state.quality.minimumAngleDegrees));
         mxSetField(out, 0, "movementRejected",
                    mxCreateLogicalScalar(state.placement == femm::AnalysisDiagnostics::Placement::Rejected));
+        mxSetField(out, 0, "newtonCholmod", mxCreateLogicalScalar(m_solver->newtonCholmodAvailable()));
+        mxSetField(out, 0, "nativeOutputExpansions", mxCreateDoubleScalar(m_solver->nativeOutputExpansions()));
         mxSetField(out, 0, "postProcessorReady",
                    mxCreateLogicalScalar(m_trial && !m_nativePostPending && !m_externalPost));
         return out;
@@ -313,6 +320,32 @@ mxArray *trialStruct(SessionGateway &gateway)
     return out;
 }
 
+mxArray *machineOutputsStruct(const femm::NativeMachineOutputs &values)
+{
+    const char *fields[] = {"circuits", "gapCopies", "antiperiodic", "torque", "fx", "fy",
+                            "peakSteel", "windingFx", "windingFy"};
+    mxArray *out = mxCreateStructMatrix(1, 1, sizeof(fields)/sizeof(fields[0]), fields);
+    const char *columns[] = {"name", "current", "voltage", "linkage"};
+    mxArray *circuits = mxCreateStructMatrix(values.circuits.size(), 1, 4, columns);
+    for (std::size_t i = 0; i < values.circuits.size(); ++i) {
+        const auto &c = values.circuits[i];
+        mxSetField(circuits, i, "name", mxCreateString(c.name.c_str()));
+        mxSetField(circuits, i, "current", mxCreateDoubleScalar(c.current));
+        mxSetField(circuits, i, "voltage", mxCreateDoubleScalar(c.voltage));
+        mxSetField(circuits, i, "linkage", mxCreateDoubleScalar(c.linkage));
+    }
+    mxSetField(out, 0, "circuits", circuits);
+    mxSetField(out, 0, "gapCopies", mxCreateDoubleScalar(values.gapCopies));
+    mxSetField(out, 0, "antiperiodic", mxCreateLogicalScalar(values.antiperiodic));
+    mxSetField(out, 0, "torque", mxCreateDoubleScalar(values.torque));
+    mxSetField(out, 0, "fx", mxCreateDoubleScalar(values.fx));
+    mxSetField(out, 0, "fy", mxCreateDoubleScalar(values.fy));
+    mxSetField(out, 0, "peakSteel", mxCreateDoubleScalar(values.peakSteel));
+    mxSetField(out, 0, "windingFx", mxCreateDoubleScalar(values.windingFx));
+    mxSetField(out, 0, "windingFy", mxCreateDoubleScalar(values.windingFy));
+    return out;
+}
+
 mxArray *solveStatusStruct(const SessionGateway &gateway)
 {
     const auto &trial = gateway.trial();
@@ -323,7 +356,8 @@ mxArray *solveStatusStruct(const SessionGateway &gateway)
                             "rightHandSideAssemblyCount", "nativeInstanced", "warmStartUsed",
                             "nativeSolver", "nativePartition", "coldRetry",
                             "assemblies", "iterations", "retainedDofs", "factorBuilds",
-                            "factorHits", "symbolicHits", "laggedBuilds", "residual"};
+                            "factorHits", "symbolicHits", "laggedBuilds", "interfaceFactors", "gramPatterns",
+                            "stiffnessReuses", "volumeBatches", "residual"};
     mxArray *out = mxCreateStructMatrix(1, 1, sizeof(fields)/sizeof(fields[0]), fields);
     mxSetField(out, 0, "success", mxCreateLogicalScalar(true));
     mxSetField(out, 0, "id", mxCreateDoubleScalar(static_cast<double>(trial.id)));
@@ -348,8 +382,13 @@ mxArray *solveStatusStruct(const SessionGateway &gateway)
     mxSetField(out, 0, "factorHits", mxCreateDoubleScalar(stats.factorHits));
     mxSetField(out, 0, "symbolicHits", mxCreateDoubleScalar(stats.symbolicHits));
     mxSetField(out, 0, "laggedBuilds", mxCreateDoubleScalar(stats.laggedBuilds));
+    mxSetField(out, 0, "interfaceFactors", mxCreateDoubleScalar(stats.interfaceFactors));
+    mxSetField(out, 0, "gramPatterns", mxCreateDoubleScalar(stats.gramPatterns));
     mxSetField(out, 0, "residual", mxCreateDoubleScalar(stats.residual));
     const auto &first = solver.nativeSolveReport().first;
+    const auto &work = stats.coldRetry ? solver.nativeSolveReport().coldRetry : first;
+    mxSetField(out, 0, "stiffnessReuses", mxCreateDoubleScalar(work.stiffnessReuses));
+    mxSetField(out, 0, "volumeBatches", mxCreateDoubleScalar(work.volumeBatches));
     mxSetField(out, 0, "warmStartUsed",
                mxCreateLogicalScalar(first.seedUsed &&
                                      first.status == femm::NativeStaticSolveReport::Status::Converged));
@@ -383,14 +422,25 @@ try {
     else if (command == "mesh") {
         const auto count = session.prepareMesh();
         if (nlhs) plhs[0] = mxCreateDoubleScalar(count);
+    } else if (command == "machineoutputs") {
+        if (nrhs != 5 || nlhs != 1)
+            throw std::invalid_argument("expected gap, peak and winding force flags and one output");
+        session.validateTrial(gateway->trial());
+        plhs[0] = machineOutputsStruct(femm::NativeMachineOutputs::evaluate(
+            gateway->solver(), stringValue(prhs[2], "gap"), booleanValue(prhs[3]), booleanValue(prhs[4])));
     } else if (command == "nativesolver") {
         if (nrhs != 5 || nlhs) throw std::invalid_argument("expected method, partition and air material");
         session.setNativeSolver(stringValue(prhs[2], "method"), stringValue(prhs[3], "partition"),
                                 stringValue(prhs[4], "rotor air material"));
         gateway->reject();
-    } else if (command == "templateordering") {
-        if (nrhs != 3 || nlhs) throw std::invalid_argument("expected one ordering flag");
-        gateway->setTemplateOrdering(booleanValue(prhs[2]));
+    } else if (command == "templateordering" || command == "nativestiffnesscache" ||
+               command == "nativevolumebatching" || command == "nativemultigrid") {
+        if (nrhs != 3 || nlhs) throw std::invalid_argument("expected one boolean flag");
+        const bool enabled = booleanValue(prhs[2]);
+        if (command == "templateordering") gateway->setTemplateOrdering(enabled);
+        else if (command == "nativestiffnesscache") gateway->setNativeStiffnessCache(enabled);
+        else if (command == "nativevolumebatching") gateway->setNativeVolumeBatching(enabled);
+        else gateway->setNativeMultigrid(enabled);
     } else if (command == "eccentric") {
         if (nrhs != 5 || nlhs || !mxIsStruct(prhs[4]) || mxGetNumberOfElements(prhs[4]) != 1 ||
             mxIsComplex(prhs[3]))

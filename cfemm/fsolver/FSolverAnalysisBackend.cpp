@@ -217,18 +217,36 @@ void FSolverAnalysisBackend::setNativeNewtonLocalGram(bool enabled)
     m_newtonGram = enabled;
 }
 
+bool FSolverAnalysisBackend::newtonCholmodAvailable()
+{
+#ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
+    return true;
+#else
+    return false;
+#endif
+}
+
 void FSolverAnalysisBackend::configureNativeMethod(
     NativeMethod method, std::shared_ptr<const mesh::ElementPartition> plan)
 {
+    const bool direct = method == NativeMethod::NewtonAMD || method == NativeMethod::NewtonGram;
+    // Reject before replacing the current plan or clearing its warm seed.
+    if (direct && !newtonCholmodAvailable())
+        throw std::runtime_error("Newton Cholesky requires XFEMM_ENABLE_NEWTON_CHOLMOD");
+#ifdef XFEMM_MEX_ISOLATE_CHOLMOD
+    if (direct) (void)trace::cholmod(); // Validate the runtime library before committing the change.
+#endif
     const bool linear = method == NativeMethod::Explicit || method == NativeMethod::Implicit;
     setNativeLinearQualification(linear || method == NativeMethod::Linear);
     m_nativeSeed.clear();
     if (linear)
         setNativeAssemblyPartition(std::move(plan), {}, true,
             method == NativeMethod::Explicit ? NativeRecovery::KeepFactors : NativeRecovery::Implicit, true);
-    else if (method == NativeMethod::Newton)
+    else if (method == NativeMethod::Newton || direct) {
         setNativeNewtonPartition(std::move(plan), false, {}, true);
-    else if (method == NativeMethod::Hybrid)
+        if (direct) setNativeNewtonCholesky(true);
+        if (method == NativeMethod::NewtonGram) setNativeNewtonLocalGram(true);
+    } else if (method == NativeMethod::Hybrid)
         setNativeHybridPartition(std::move(plan));
     else if (method == NativeMethod::Lagged)
         setNativeLaggedPartition(std::move(plan));
@@ -241,6 +259,7 @@ FSolverAnalysisBackend::NativeStatistics FSolverAnalysisBackend::nativeStatistic
     NativeStatistics out;
     if (!hasNativeSessionResult()) return out;
     const auto &report = nativeSolveReport();
+    if (m_newtonGram) out.gramPatterns = nativeGramPatterns();
     out.coldRetry = report.coldRetry.status == NativeStaticSolveReport::Status::Converged;
     const auto &r = out.coldRetry ? report.coldRetry : report.first;
     out.assemblies = r.assemblies;
@@ -253,6 +272,7 @@ FSolverAnalysisBackend::NativeStatistics FSolverAnalysisBackend::nativeStatistic
         out.factorBuilds += step.factorBuilds;
         out.factorHits += step.factorHits;
         out.symbolicHits += step.symbolicHits;
+        out.interfaceFactors += step.direct.factors;
         out.laggedBuilds += step.laggedBuilds;
     }
     return out;

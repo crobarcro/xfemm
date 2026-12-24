@@ -138,7 +138,9 @@ arbitrary point queries, block integrals, energy and general circuit
 handling. This study covered series labels and periodic full-ring
 loads. The [sector follow-up](sector-outputs.md) checks periodic and
 antiperiodic cuts and adds optional winding forces. Parallel windings,
-AC, axisymmetry and language bindings remain outside this query.
+AC and axisymmetry remain outside this query. The
+[session bindings](../native-session-options.md#optional-direct-solves-and-scalar-outputs)
+now expose these scalars in Python, MATLAB and Octave.
 Solver defaults and the regular FPProc entry points are unchanged.
 
 The remaining output clock is below 1.5% of each measured total.

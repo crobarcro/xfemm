@@ -1,6 +1,7 @@
 """Exercise the public session with the same full annulus as the MEX tests."""
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -128,3 +129,59 @@ def test_recovery_and_switching(tmp_path):
         s.setNativeSolver("ordinary")
         s.setNativeInstanced(False)
         assert not s.solve()["nativeInstanced"]
+
+
+def test_machine_outputs_and_direct_newton():
+    with FemmSession(MODEL) as s:
+        drive(s)
+        with pytest.raises(RuntimeError):
+            s.machineOutputs()
+        s.solve()
+        with pytest.raises(ValueError, match="air gap"):
+            s.machineOutputs("missing")
+        circuits = s.machineOutputs()
+        assert circuits["gapCopies"] == 0 and circuits["peakSteel"] == 0
+        direct = s.machineOutputs("band", peak=True, windingForce=True)
+        assert direct["gapCopies"] == 1 and direct["peakSteel"] > 0
+        assert np.hypot(direct["windingFx"], direct["windingFy"]) > 0
+        info = s.instancedInfo()
+        if "-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON" in os.getenv("CMAKE_ARGS", "").split():
+            assert info["newtonCholmod"]
+        assert not info["postProcessorReady"] and info["nativeOutputExpansions"] == 0
+        assert circuits["circuits"] == direct["circuits"]
+        np.testing.assert_allclose([direct[k] for k in ("fx", "fy", "torque")], loads(s), atol=1e-10)
+        assert len(direct["circuits"]) == 3
+        for c in direct["circuits"]:
+            np.testing.assert_allclose([c["current"], c["voltage"], c["linkage"]],
+                                       s.getcircuitprops(c["name"]), atol=1e-10)
+        reference = s.result()["A"]
+        s.setNativeStiffnessCache(True)
+        s.setNativeVolumeBatching(True)
+        s.setNativeMultigrid(False)
+        for method in ("newton-amd", "newton-gram"):
+            with pytest.raises(ValueError, match="partition"):
+                s.setNativeSolver(method, "global", "air")
+            if not info["newtonCholmod"]:
+                with pytest.raises(RuntimeError, match="XFEMM_ENABLE_NEWTON_CHOLMOD"):
+                    s.setNativeSolver(method)
+                assert s.machineOutputs("band")["torque"] == direct["torque"]
+                continue
+            s.setNativeSolver(method)
+            status = s.solve()
+            assert status["nativeSolver"] == method and status["interfaceFactors"] > 0
+            assert (status["gramPatterns"] > 0) == (method == "newton-gram")
+            assert not status["warmStartUsed"] and not status["coldRetry"]
+            assert s.machineOutputs("band")["torque"] == pytest.approx(direct["torque"], abs=1e-6)
+            np.testing.assert_allclose(s.result()["A"], reference, atol=1e-7)
+            assert s.solve()["warmStartUsed"]
+        s.setNativeSolver("newton")
+        status = s.solve()
+        assert status["gramPatterns"] == status["interfaceFactors"] == 0
+        assert status["stiffnessReuses"] > 0 and status["volumeBatches"] > 0
+        np.testing.assert_allclose(s.result()["A"], reference, atol=1e-7)
+        s.setTime(1.)
+        with pytest.raises(ValueError, match="stale"):
+            s.machineOutputs()
+        s.setCircuit("slot", "current", 32)
+        with pytest.raises(RuntimeError):
+            s.machineOutputs()

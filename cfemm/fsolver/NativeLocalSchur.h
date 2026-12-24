@@ -31,12 +31,29 @@ class NativeSymbolicCache {
     std::map<std::size_t, std::shared_ptr<const Pattern>> domains;
 };
 
-// Optional replay breakdown. Panel solve excludes scattering the sparse
+// Local solve and replay breakdown. Panel solve excludes scattering the sparse
 // coupling, and update includes only the packed Schur subtraction.
 struct NativeLocalTimings {
     double load = 0., panel = 0., update = 0.;
     double conversion = 0., gram = 0.;
     std::size_t forwardEntries = 0;
+    double analysis = 0., numeric = 0.;
+    double extraction = 0., insertion = 0., staging = 0.;
+
+    NativeLocalTimings &operator+=(const NativeLocalTimings &other) {
+        load += other.load;
+        panel += other.panel;
+        update += other.update;
+        conversion += other.conversion;
+        gram += other.gram;
+        forwardEntries += other.forwardEntries;
+        analysis += other.analysis;
+        numeric += other.numeric;
+        extraction += other.extraction;
+        insertion += other.insertion;
+        staging += other.staging;
+        return *this;
+    }
 };
 
 // Diagnostic real SPD interior factorisation. All indices presented to the

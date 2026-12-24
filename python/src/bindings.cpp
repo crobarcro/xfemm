@@ -5,6 +5,7 @@
 
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
+#include "NativeMachineOutputs.h"
 #include "FemmReader.h"
 #include "TangleMesherBackend.h"
 #include "TriangleMesherBackend.h"
@@ -90,6 +91,8 @@ public:
         out["instanceCount"] = instanced ? instanced->instances.size() : 0;
         out["materializationCount"] = m_session->materializationCount();
         out["viewGenerationCount"] = m_session->viewGenerationCount();
+        out["newtonCholmod"] = m_solver->newtonCholmodAvailable();
+        out["nativeOutputExpansions"] = m_solver->nativeOutputExpansions();
         out["nativeOrderingBuildCount"] = m_solver->nativeOrderingBuildCount();
         const auto state = m_session->diagnostics();
         out["minimumClearanceMetres"] = state.quality.minimumClearanceMetres.value_or(NAN);
@@ -107,6 +110,9 @@ public:
     }
 
     void setTemplateOrdering(bool enabled) { m_solver->setTemplateOrdering(enabled); }
+    void setNativeStiffnessCache(bool enabled) { m_solver->setNativeStiffnessCache(enabled); }
+    void setNativeVolumeBatching(bool enabled) { m_solver->setNativeVolumeBatching(enabled); }
+    void setNativeMultigrid(bool enabled) { m_solver->setNativeMultigrid(enabled); }
 
     void setEccentricPosition(const std::string &name, double angle,
                               const std::map<std::string, double> &values)
@@ -183,10 +189,41 @@ public:
         out["factorHits"] = stats.factorHits;
         out["symbolicHits"] = stats.symbolicHits;
         out["laggedBuilds"] = stats.laggedBuilds;
+        out["interfaceFactors"] = stats.interfaceFactors;
+        out["gramPatterns"] = stats.gramPatterns;
         out["residual"] = stats.residual;
         const auto &first = m_solver->nativeSolveReport().first;
+        const auto &work = stats.coldRetry ? m_solver->nativeSolveReport().coldRetry : first;
+        out["stiffnessReuses"] = work.stiffnessReuses;
+        out["volumeBatches"] = work.volumeBatches;
         out["warmStartUsed"] = first.seedUsed &&
                                first.status == femm::NativeStaticSolveReport::Status::Converged;
+        return out;
+    }
+
+    py::dict machineOutputs(const std::string &gap, bool peak, bool windingForce) const
+    {
+        m_session->validateTrial(requireTrial());
+        const auto values = femm::NativeMachineOutputs::evaluate(*m_solver, gap, peak, windingForce);
+        py::list circuits;
+        for (const auto &c : values.circuits) {
+            py::dict row;
+            row["name"] = c.name;
+            row["current"] = c.current;
+            row["voltage"] = c.voltage;
+            row["linkage"] = c.linkage;
+            circuits.append(row);
+        }
+        py::dict out;
+        out["circuits"] = circuits;
+        out["gapCopies"] = values.gapCopies;
+        out["antiperiodic"] = values.antiperiodic;
+        out["torque"] = values.torque;
+        out["fx"] = values.fx;
+        out["fy"] = values.fy;
+        out["peakSteel"] = values.peakSteel;
+        out["windingFx"] = values.windingFx;
+        out["windingFy"] = values.windingFy;
         return out;
     }
 
@@ -349,6 +386,10 @@ PYBIND11_MODULE(_xfemm, module)
         .def("set_rotational_instances", &PythonSession::setRotationalInstances)
         .def("set_instance_override", &PythonSession::setInstanceOverride)
         .def("instanced_info", &PythonSession::instancedInfo)
+        .def("machine_outputs", &PythonSession::machineOutputs)
+        .def("set_native_stiffness_cache", &PythonSession::setNativeStiffnessCache)
+        .def("set_native_volume_batching", &PythonSession::setNativeVolumeBatching)
+        .def("set_native_multigrid", &PythonSession::setNativeMultigrid)
         .def("set_native_solver", &PythonSession::setNativeSolver)
         .def("set_template_ordering", &PythonSession::setTemplateOrdering)
         .def("set_eccentric_position", &PythonSession::setEccentricPosition)

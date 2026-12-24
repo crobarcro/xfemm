@@ -1,4 +1,4 @@
-function Test_femmsession_motion ()
+function Test_femmsession_motion (expectedCholmod)
 %TEST_FEMMSESSION_MOTION Check native motion and trial lifetime on a full ring.
     root = fileparts (mfilename ('fullpath'));
     file = fullfile (root, 'tiled_motion.json');
@@ -17,14 +17,58 @@ function Test_femmsession_motion ()
     s.setCircuit ('slot', 'current', 31);
     s.setEccentricPosition ('band', 13.125, motion);
     % Compare both methods on the same generated mesh.
+    if strcmpi (getenv ('XFEMM_SOLVER_BACKEND'), 'petsc')
+        s.setNativeMultigrid (true);
+    end
     ordinary = s.solve ();
+    direct = s.machineOutputs ('band', true, true);
+    info = s.instancedInfo ();
+    if nargin, assert (info.newtonCholmod == expectedCholmod); end
+    assert (~info.postProcessorReady && info.nativeOutputExpansions == 0);
+    assert (direct.gapCopies == 1 && direct.peakSteel > 0 && numel (direct.circuits) == 3);
+    assert (hypot (direct.windingFx, direct.windingFy) > 0);
+    circuits = s.machineOutputs ();
+    assert (circuits.gapCopies == 0 && isequal (circuits.circuits, direct.circuits));
+    mustFail (@() s.machineOutputs ('missing'));
     reference = s.result ();
     [ox, oy] = s.gapintegral ('band', 1);
     ot = s.gapintegral ('band', 0);
+    assert (norm ([direct.fx - ox, direct.fy - oy, direct.torque - ot], inf) < 1e-10);
+    for i = 1:numel (direct.circuits)
+        c = direct.circuits(i);
+        props = s.getcircuitprops (c.name);
+        assert (norm ([c.current; c.voltage; c.linkage] - props(:), inf) < 1e-10);
+    end
+    s.setNativeStiffnessCache (true);
+    s.setNativeVolumeBatching (true);
+    s.setNativeMultigrid (false);
+    for name = {'newton-amd', 'newton-gram'}
+        mustFail (@() s.setNativeSolver (name{1}, 'global', 'air'));
+        if ~info.newtonCholmod
+            mustFail (@() s.setNativeSolver (name{1}));
+            after = s.machineOutputs ('band');
+            assert (after.torque == direct.torque);
+            continue;
+        end
+        s.setNativeSolver (name{1});
+        status = s.solve ();
+        assert (strcmp (status.nativeSolver, name{1}) && status.interfaceFactors > 0);
+        assert ((status.gramPatterns > 0) == strcmp (name{1}, 'newton-gram'));
+        assert (~status.warmStartUsed && ~status.coldRetry);
+        after = s.machineOutputs ('band');
+        assert (abs (after.torque - ot) < 1e-6);
+        check = s.result ();
+        assert (norm (reference.A - check.A, inf) < 1e-7);
+        repeat = s.solve ();
+        assert (repeat.warmStartUsed);
+    end
     s.setNativeSolver ('newton', 'panels', 'air');
+    mustFail (@() s.machineOutputs ());
     first = s.solve ();
     assert (strcmp (first.nativeSolver, 'newton') && strcmp (first.nativePartition, 'panels'));
     assert (~first.warmStartUsed && ~first.coldRetry && first.residual <= 1e-11);
+    assert (first.stiffnessReuses > 0 && first.volumeBatches > 0);
+    assert (first.gramPatterns == 0 && first.interfaceFactors == 0);
     assert (first.factorBuilds > 0 && first.symbolicHits > 0 && first.retainedDofs < first.nodeCount);
     trial = s.result ();
     [fx, fy] = s.gapintegral ('band', 1);

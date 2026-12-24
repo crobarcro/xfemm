@@ -603,7 +603,8 @@ void AnalysisSession::addInstanceRegionOverride(
 
 static bool isNewtonMethod(const std::string &name)
 {
-    return name == "newton" || name == "hybrid" || name == "lagged";
+    return name == "newton" || name == "newton-amd" || name == "newton-gram" ||
+           name == "hybrid" || name == "lagged";
 }
 
 static std::shared_ptr<mesh::ElementPartition> nativePartitionPlan(
@@ -646,6 +647,7 @@ void AnalysisSession::setNativeSolver(const std::string &name, const std::string
     static const std::map<std::string, Method> methods{
         {"ordinary", Method::Ordinary}, {"linear", Method::Linear},
         {"explicit", Method::Explicit}, {"implicit", Method::Implicit},
+        {"newton-amd", Method::NewtonAMD}, {"newton-gram", Method::NewtonGram},
         {"newton", Method::Newton}, {"hybrid", Method::Hybrid}, {"lagged", Method::Lagged}};
     const auto it = methods.find(name);
     if (it == methods.end())
@@ -655,6 +657,7 @@ void AnalysisSession::setNativeSolver(const std::string &name, const std::string
     const bool global = partition == "global";
     const bool full = method == Method::Ordinary || method == Method::Linear;
     if ((split && partition != "panels" && !global) || (split && full) ||
+        (split && (method == Method::NewtonAMD || method == Method::NewtonGram)) ||
         (method == Method::Hybrid && partition == "panels") || (method == Method::Lagged && global))
         throw std::invalid_argument("unsupported native solver and partition combination");
     const bool namedAir = !rotorAirMaterial.empty();
@@ -1464,12 +1467,17 @@ TrialSolution AnalysisSession::solve()
     return result;
 }
 
-std::shared_ptr<const AcceptedState> AnalysisSession::acceptSolution(const TrialSolution &solution)
+void AnalysisSession::validateTrial(const TrialSolution &solution) const
 {
     if (!m_pendingTransforms.empty() || solution.sessionId != m_sessionId ||
         solution.modelRevision != m_modelRevision || solution.parameterRevision != m_parameterRevision ||
         solution.id == 0)
         throw std::invalid_argument("trial solution is stale or does not belong to this session");
+}
+
+std::shared_ptr<const AcceptedState> AnalysisSession::acceptSolution(const TrialSolution &solution)
+{
+    validateTrial(solution);
     if (isNewtonMethod(m_nativeSolver))
         throw std::invalid_argument("Newton methods use native warm starts instead of accepted states");
     auto accepted = std::make_shared<AcceptedState>(AcceptedState{solution.modelRevision,

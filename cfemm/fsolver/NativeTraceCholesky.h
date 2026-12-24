@@ -3,7 +3,7 @@
 
 // Internal to CHOLMOD-enabled builds and the standalone replay. One
 // context per Newton attempt. Never share a mutable factor across solves.
-#include <cholmod.h>
+#include "NativeCholmod.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -62,7 +62,7 @@ class Direct {
     std::size_t entries = 0;
 public:
     Direct(int ordering = CHOLMOD_AMD, bool cache = true, bool ldl = false) : reuse(cache), order(ordering) {
-        require(cholmod_start(&common), "CHOLMOD initialization failed");
+        require(cholmod().start(&common), "CHOLMOD initialization failed");
         common.nmethods = 1;
         common.method[0].ordering = order;
         common.postorder = order != CHOLMOD_NATURAL;
@@ -73,8 +73,8 @@ public:
     Direct(const Direct &) = delete;
     Direct &operator=(const Direct &) = delete;
     ~Direct() {
-        cholmod_free_factor(&factor, &common);
-        cholmod_finish(&common);
+        cholmod().free_factor(&factor, &common);
+        cholmod().finish(&common);
     }
 
     // Internal access for the local LDLᵀ Schur experiment only.
@@ -94,12 +94,12 @@ public:
         b.xtype = CHOLMOD_REAL;
         b.dtype = CHOLMOD_DOUBLE;
         Values answer(b.nzmax);
-        cholmod_dense *x = cholmod_solve(CHOLMOD_A, factor, &b, &common);
+        cholmod_dense *x = cholmod().solve(CHOLMOD_A, factor, &b, &common);
         require(x != nullptr, "CHOLMOD solve failed");
         const auto *solution = static_cast<const double *>(x->x);
         for (std::size_t j = 0; j < width; ++j)
             std::copy_n(solution + j*x->d, b.nrow, answer.begin() + j*b.nrow);
-        cholmod_free_dense(&x, &common);
+        cholmod().free_dense(&x, &common);
         return answer;
     }
 
@@ -120,12 +120,12 @@ public:
         a.xtype = CHOLMOD_REAL;
         a.dtype = CHOLMOD_DOUBLE;
         if (cache || !reuse || !factor || !(previous == pattern)) {
-            cholmod_free_factor(&factor, &common);
+            cholmod().free_factor(&factor, &common);
             if (cache && *cache && (*cache)->plan->ordering == order && (*cache)->key == pattern) {
-                factor = cholmod_copy_factor((*cache)->plan.get(), &common);
+                factor = cholmod().copy_factor((*cache)->plan.get(), &common);
                 require(factor && common.status == CHOLMOD_OK, "symbolic copy failed");
             } else {
-                factor = cholmod_analyze(&a, &common);
+                factor = cholmod().analyze(&a, &common);
                 require(factor && common.status == CHOLMOD_OK && factor->ordering == order,
                         "requested symbolic ordering unavailable");
                 if (cache) {
@@ -133,11 +133,11 @@ public:
                             "expected simplicial symbolic factor");
                     auto analysis = std::make_shared<Analysis>();
                     analysis->key = pattern;
-                    analysis->plan.reset(cholmod_copy_factor(factor, &common), [](cholmod_factor *p) {
+                    analysis->plan.reset(cholmod().copy_factor(factor, &common), [](cholmod_factor *p) {
                         cholmod_common workspace{};
-                        cholmod_start(&workspace);
-                        cholmod_free_factor(&p, &workspace);
-                        cholmod_finish(&workspace);
+                        cholmod().start(&workspace);
+                        cholmod().free_factor(&p, &workspace);
+                        cholmod().finish(&workspace);
                     });
                     require(analysis->plan && common.status == CHOLMOD_OK, "symbolic copy failed");
                     *cache = std::move(analysis);
@@ -149,7 +149,7 @@ public:
         }
         r.setup = seconds(start);
         const auto numeric = Clock::now();
-        require(cholmod_factorize(&a, factor, &common) && common.status == CHOLMOD_OK &&
+        require(cholmod().factorize(&a, factor, &common) && common.status == CHOLMOD_OK &&
                 factor->minor == a.nrow, "CHOLMOD factorization failed");
         require(bool(factor->is_ll) == bool(common.final_ll) &&
                 bool(factor->is_super) == (common.supernodal == CHOLMOD_SUPERNODAL),
