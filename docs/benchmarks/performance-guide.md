@@ -184,9 +184,15 @@ The denominator uses the faster GAMG ordering at each size. On the
 dense ring template GAMG needed 15,896 linear iterations across 79
 assemblies, versus 4,033 across 79 in the [archived study](newton-amd-summary.csv).
 Global ordering still needed 14,499 iterations on these same new
-triangles. The [multigrid investigation](https://github.com/crobarcro/xfemm/issues/167)
-tracks possible causes. Iteration counts alone cannot identify a cause.
-The global control ran later under
+triangles. The [#167 replay and paired sweeps](gamg-iterations.md) traced most
+of the excess to an underestimated spectral range in the finest
+Chebyshev smoother. Increasing both PETSc estimation limits to 30
+reduced the dense counts to 4,386 template and 4,437 global. Against
+fresh serial controls this cut end-to-end time from 1,301 to 519 s
+and from 1,402 to 621 s respectively. Coarse runs slowed by 12–21%
+and both sizes used more memory. The defaults remain unchanged.
+
+In the original precision series, the global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its
 entire 39.5% wall-time improvement. Coarse counts were 3,945 template
 and 3,878 global. The direct methods used 81 assemblies coarse and 80
