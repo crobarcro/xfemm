@@ -9,6 +9,7 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import gamg_study
 import gram_study
 import local_replay
 import precision_baseline
@@ -22,6 +23,21 @@ from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_gamg_guard(self):
+        records = ("guard pose=0 step=0 active=1 upper=2.3 passes=5 bound_s=0.01\n"
+                   "guard pose=0 step=1 active=1 upper=2.0 passes=1 bound_s=0.01\n"
+                   "guard pose=1 step=0 active=0 upper=2.1 passes=2 bound_s=0.01\n")
+        with TemporaryDirectory() as root:
+            log = Path(root) / "guard.log"
+            log.write_text(records)
+            self.assertEqual(len(gamg_study.check_guard(log, [2, 1, 0])), 3)
+            for old, new in (("step=1", "step=2"), ("passes=5", "passes=3"),
+                             ("active=0", "active=1"), ("step=1 active=1", "step=1 active=0"),
+                             ("upper=2.1", "upper=nan"), ("bound_s=0.01", "bound_s=-1")):
+                log.write_text(records.replace(old, new))
+                with self.assertRaises(ValueError, msg=old):
+                    gamg_study.check_guard(log, [2, 1, 0])
+
     def test_local_replay(self):
         expected = [(0, 0, 0, part) for part in ("rotor", "stator")]
         rows = []

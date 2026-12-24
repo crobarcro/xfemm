@@ -1890,7 +1890,7 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         check(fixed && petsc && session.logicalView(), "expected fixed PETSc study");
         if (!repeat)
             gamg::begin(*session.logicalView(), global, pose,
-                        capture == "--capture-gamg" && !pose ? file : "");
+                        capture == "--capture-gamg" && !pose ? file : "", capture == "--guard-gamg");
 #endif
         const auto edit = seconds(begin);
         const auto solveStart = Clock::now();
@@ -3369,7 +3369,9 @@ void runMachine(const std::string &path, const std::string &originalPath,
 int main(int argc, char **argv)
 {
 #ifdef XFEMM_GAMG_STUDY
-    if (argc >= 2 && std::string(argv[1]) == "--replay")
+    if (argc == 2 && std::string(argv[1]) == "--test-guard")
+        return gamg::testGuard();
+    if (argc >= 2 && (std::string(argv[1]) == "--replay" || std::string(argv[1]) == "--guard-replay"))
         return gamg::replay(argc, argv);
 #endif
     if (argc >= 3 && (std::string(argv[2]) == "--warm-start" ||
@@ -3415,6 +3417,7 @@ int main(int argc, char **argv)
 #ifdef XFEMM_GAMG_STUDY
                                     std::string(argv[5]) == "--capture-gamg" ||
                                     std::string(argv[5]) == "--first-gamg" ||
+                                    std::string(argv[5]) == "--guard-gamg" ||
 #endif
                                     std::string(argv[5]) == "--gram-native-outputs" ||
                                     std::string(argv[5]).find("--gram-study=") == 0 ||

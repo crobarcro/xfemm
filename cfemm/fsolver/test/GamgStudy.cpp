@@ -21,10 +21,122 @@ static std::string prefix;
 static std::vector<unsigned char> region;
 static std::vector<PetscInt> permutation;
 
-void begin(const femm::mesh::LogicalMeshView &v, bool global, int pose, const std::string &capture)
+// A positive diagonal scaling bounds the spectral radius of the Jacobi
+// iteration matrix B = I - D^-1 A by max_i (|B| w)_i / w_i. Refine the
+// weights only when the ordinary row sums give a large bound.
+struct Guard {
+    // A diagonally dominant row gives a bound of two. Allow the usual
+    // 10% Chebyshev margin before intervening. This is a trigger heuristic.
+    static constexpr double trigger = 2.2;
+    double upper = 0., seconds = 0.;
+    int passes = 0;
+    bool active = false;
+
+    bool measure(PetscInt n, const PetscInt *rows, const PetscInt *cols, const PetscScalar *a)
+    {
+        std::vector<double> w(n,1.), next(n);
+        for (int pass = 1; pass <= 5; ++pass) {
+            double radius = 0.;
+            for (PetscInt i = 0; i < n; ++i) {
+                double diag = 0., sum = 0.;
+                for (PetscInt k = rows[i]; k < rows[i+1]; ++k) {
+                    if (PetscImaginaryPart(a[k]) != 0.) return false;
+                    const double value = PetscRealPart(a[k]);
+                    if (i == cols[k]) diag = value;
+                    else sum += std::abs(value)*w[cols[k]];
+                }
+                if (!(diag > 0.) || !std::isfinite(diag)) return false;
+                const double y = sum/diag;
+                if (!std::isfinite(y)) return false;
+                radius = std::max(radius,y/w[i]);
+                next[i] = std::max(1.,y);
+            }
+            passes = pass;
+            upper = 1. + radius;
+            if (upper <= trigger) break;
+            w.swap(next);
+        }
+        // Once explicit eigenvalues have been installed, keep refreshing
+        // them on every changed matrix until this nonlinear attempt ends.
+        active = active || upper > trigger;
+        return true;
+    }
+
+    PetscErrorCode apply(KSP ksp, Mat A, PC pc)
+    {
+        const auto start = Clock::now();
+        PetscBool ok;
+        PetscCall(PetscObjectTypeCompare((PetscObject)pc,PCGAMG,&ok));
+        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "guard requires GAMG");
+        PetscCall(PetscObjectTypeCompare((PetscObject)A,MATSEQAIJ,&ok));
+        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "guard requires sequential AIJ");
+        const PetscInt *rows, *cols;
+        const PetscScalar *a;
+        PetscInt n;
+        PetscCall(MatGetRowIJ(A,0,PETSC_FALSE,PETSC_FALSE,&n,&rows,&cols,&ok));
+        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "no CSR structure");
+        PetscCall(MatSeqAIJGetArrayRead(A,&a));
+        const bool valid = measure(n,rows,cols,a);
+        PetscCall(MatSeqAIJRestoreArrayRead(A,&a));
+        PetscCall(MatRestoreRowIJ(A,0,PETSC_FALSE,PETSC_FALSE,&n,&rows,&cols,&ok));
+        PetscCheck(valid, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "expected real matrix with positive diagonal");
+        seconds = std::chrono::duration<double>(Clock::now()-start).count();
+        if (!active) return 0;
+        PetscCall(KSPSetUp(ksp));
+        PetscCall(PCSetUp(pc));
+        PetscInt levels;
+        PetscCall(PCMGGetLevels(pc,&levels));
+        PetscCheck(levels > 1, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected multilevel GAMG");
+        KSP fine;
+        PetscCall(PCMGGetSmoother(pc,levels-1,&fine));
+        PetscCall(PetscObjectTypeCompare((PetscObject)fine,KSPCHEBYSHEV,&ok));
+        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected Chebyshev smoother");
+        PC jacobi;
+        PetscCall(KSPGetPC(fine,&jacobi));
+        PetscCall(PetscObjectTypeCompare((PetscObject)jacobi,PCJACOBI,&ok));
+        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected Jacobi scaling");
+        PCJacobiType type;
+        PetscCall(PCJacobiGetType(jacobi,&type));
+        PetscCheck(type == PC_JACOBI_DIAGONAL, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected diagonal scaling");
+        // Preserve PETSc's 0.1 : 1.1 interval ratio.
+        PetscCall(KSPChebyshevSetEigenvalues(fine,upper,upper/11.));
+        return 0;
+    }
+};
+
+// Two symmetric positive definite systems with known scaled spectra.
+// Exercise both sides of the trigger, refresh, reset and invalid input.
+int testGuard()
+{
+    const PetscInt rows[] = {0,3,6,9}, cols[] = {0,1,2,0,1,2,0,1,2};
+    PetscScalar low[] = {1,-.25,0, -.25,1,0, 0,0,1};
+    const PetscScalar high[] = {1,.75,.75, .75,1,.75, .75,.75,1};
+    Guard g;
+    if (!g.measure(3,rows,cols,low) || g.active || g.passes != 1 || g.upper != 1.25) return 1;
+    if (!g.measure(3,rows,cols,high) || !g.active || g.passes != 5 || g.upper != 2.5) return 1;
+    if (!g.measure(3,rows,cols,low) || !g.active || g.upper != 1.25) return 1;
+    g = {};
+    if (!g.measure(3,rows,cols,low) || g.active) return 1;
+    // Positive diagonal congruence preserves the scaled spectrum but
+    // makes the first unweighted bound loose (1 + 0.75 * (2 + 4)).
+    const PetscScalar scaled[] = {1,1.5,3, 1.5,4,6, 3,6,16};
+    if (!g.measure(3,rows,cols,scaled) || !g.active || g.upper < 2.5 || g.upper >= 5.5) return 1;
+    low[0] = 0.;
+    if (g.measure(3,rows,cols,low)) return 1;
+    low[0] = std::numeric_limits<double>::infinity();
+    return g.measure(3,rows,cols,low) ? 1 : 0;
+}
+
+static Guard guard;
+static bool guarded, timingOnly;
+
+void begin(const femm::mesh::LogicalMeshView &v, bool global, int pose, const std::string &capture, bool timing)
 {
     point = pose;
     step = 0;
+    guard = {};
+    guarded = timingOnly = timing;
+    if (timingOnly) return;
     prefix = capture;
     if (pose) return;
     std::size_t band;
@@ -153,6 +265,14 @@ static PetscErrorCode solve(KSP ksp, Vec b, Vec x)
     PetscCall(KSPGetOperators(ksp,&A,nullptr));
     PetscCall(KSPGetPC(ksp,&pc));
     PetscCall(KSPGetInitialGuessNonzero(ksp,&warm));
+    if (timingOnly) {
+        PetscCall(guard.apply(ksp,A,pc));
+        PetscCall(__real_KSPSolve(ksp,b,x));
+        std::cout << "guard pose=" << point << " step=" << step++ << " active=" << guard.active
+                  << " upper=" << guard.upper << " passes=" << guard.passes
+                  << " bound_s=" << guard.seconds << '\n';
+        return 0;
+    }
     PetscViewer viewer = nullptr;
     if (!prefix.empty()) {
         const auto file = prefix + "." + std::to_string(step);
@@ -181,7 +301,7 @@ static PetscErrorCode solve(KSP ksp, Vec b, Vec x)
     PetscCall(PetscLogEventGetPerfInfo(0,setup,&first));
     PetscCall(PetscLogEventGetPerfInfo(0,apply,&before));
     const auto start = Clock::now();
-
+    if (guarded) PetscCall(guard.apply(ksp,A,pc));
     PetscCall(__real_KSPSolve(ksp,b,x));
     const auto done = Clock::now();
     PetscCall(PetscLogEventGetPerfInfo(0,apply,&after));
@@ -212,6 +332,10 @@ static PetscErrorCode solve(KSP ksp, Vec b, Vec x)
               << " pc_s=" << after.time-before.time << " applies=" << after.count-before.count
               << " ksp_s=" << std::chrono::duration<double>(done-start).count() << std::endl;
     PetscCheck(reason > 0, PETSC_COMM_SELF, PETSC_ERR_NOT_CONVERGED, "Krylov failure");
+    if (guarded)
+        std::cout << "guard pose=" << point << " step=" << step << " active=" << guard.active
+                  << " upper=" << guard.upper << " passes=" << guard.passes
+                  << " bound_s=" << guard.seconds << std::endl;
     PetscCall(describe(pc,A));
     ++step;
     return 0;
@@ -300,6 +424,7 @@ static PetscErrorCode replaySteps(const std::string &file, bool permute, int cou
 
 int replay(int argc, char **argv)
 {
+    guarded = std::string(argv[1]) == "--guard-replay";
     char *end = nullptr;
     const auto steps = argc == 5 ? std::strtol(argv[4], &end, 10) : 0L;
     if (argc != 5 || (std::string(argv[3]) != "same" && std::string(argv[3]) != "permuted")

@@ -64,7 +64,7 @@ def run_series(root, subset):
                 matched.run_series(folder, *group, case, **options)
 
 
-def motion(root, mesh, variant, run, *, gram_study=None, gamg_estimate_steps=None):
+def motion(root, mesh, variant, run, *, gram_study=None, gamg_estimate_steps=None, gamg_guard=False):
     folder = root / "motion" / mesh / variant
     source = folder / "stator.json"
     model = fixed_motion.recipe()
@@ -85,6 +85,11 @@ def motion(root, mesh, variant, run, *, gram_study=None, gamg_estimate_steps=Non
             env["PETSC_OPTIONS"] += (f" -pc_gamg_esteig_ksp_max_it {gamg_estimate_steps}"
                                      f" -mg_levels_ksp_chebyshev_esteig_steps {gamg_estimate_steps}")
         cmd = ["cfemm/bin/native_machine_g5_5_test", source, mode, method, stem.with_suffix(".bin")]
+        if gamg_guard:
+            if not petsc or gamg_estimate_steps is not None:
+                raise ValueError("the spectral guard needs the standard PETSc control")
+            cmd[0] = "cfemm/bin/native_gamg_study"
+            cmd.append("--guard-gamg")
         if variant == "gram":
             cmd.append("--local-gram")
         if variant == "outputs":
