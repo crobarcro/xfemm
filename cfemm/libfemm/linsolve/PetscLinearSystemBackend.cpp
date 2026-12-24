@@ -544,10 +544,18 @@ SolveReport PetscLinearSystemBackend<Scalar>::solve(const SolveOptions &options)
     // honoured when the caller requests a warm start; -ksp_type preonly
     // (direct solve) ignores the guess and rejects a nonzero-initial-guess
     // flag, so it is never advertised for preonly.
-    for (int i = 0; i < impl.n; ++i) impl.rhsBuf[i] = to_petsc<Scalar>(m_rhsVec[i]);
+    // Direct writes to the backing buffers bypass PETSc's object state.
+    // Restore each Vec after uploading to invalidate the preceding solve's
+    // cached norms, including the denominator used in the residual report.
+    PetscScalar *values = nullptr;
+    if (VecGetArray(impl.rhs, &values)) return report;
+    for (int i = 0; i < impl.n; ++i) values[i] = to_petsc<Scalar>(m_rhsVec[i]);
+    if (VecRestoreArray(impl.rhs, &values)) return report;
     if (options.warm_start)
     {
-        for (int i = 0; i < impl.n; ++i) impl.solBuf[i] = to_petsc<Scalar>(m_solVec[i]);
+        if (VecGetArray(impl.sol, &values)) return report;
+        for (int i = 0; i < impl.n; ++i) values[i] = to_petsc<Scalar>(m_solVec[i]);
+        if (VecRestoreArray(impl.sol, &values)) return report;
         KSPType ktype = nullptr;
         KSPGetType(impl.ksp, &ktype);
         const PetscBool useGuess =
@@ -556,7 +564,7 @@ SolveReport PetscLinearSystemBackend<Scalar>::solve(const SolveOptions &options)
     }
     else
     {
-        std::fill(impl.solBuf.begin(), impl.solBuf.end(), PetscScalar(0));
+        if (VecSet(impl.sol, PetscScalar(0))) return report;
         KSPSetInitialGuessNonzero(impl.ksp, PETSC_FALSE);
     }
 
