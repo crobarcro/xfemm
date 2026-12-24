@@ -665,3 +665,13 @@ if(XFEMM_ENABLE_TRACE_REPLAY)
     add_test(NAME native_trace_replay_small COMMAND native_trace_replay --self-test)
     set_tests_properties(native_trace_replay_small PROPERTIES LABELS "solver;native;unit")
 endif()
+
+# Separate diagnostic binary. Interpose only on xfemm's outer KSPSolve
+# calls, leaving PETSc's internal smoothers and production builds alone.
+if(XFEMM_USE_PETSc AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS)
+    add_executable(native_gamg_study EXCLUDE_FROM_ALL native_machine_g5_5_test.cpp GamgStudy.cpp)
+    target_compile_definitions(native_gamg_study PRIVATE XFEMM_GAMG_STUDY)
+    target_include_directories(native_gamg_study SYSTEM PRIVATE "$<TARGET_PROPERTY:femm,INCLUDE_DIRECTORIES>")
+    target_link_options(native_gamg_study PRIVATE "-Wl,--wrap=KSPSolve")
+    target_link_libraries(native_gamg_study PRIVATE native_equivalence)
+endif()
