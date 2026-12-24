@@ -9,6 +9,10 @@
 namespace femm {
 
 class NativeLocalCholesky;
+struct NewtonRowPlan;
+
+// Opt-in diagnostics for the exact, serial sparse Gram path only.
+enum class GramStudy { Off, Split, Reach, Runs, Reserve, Indexed, Combined, FusedReach, TwoPass };
 namespace trace { struct Analysis; }
 
 // M3 keeps one immutable symbolic LDL^T plan per private domain. No
@@ -18,6 +22,8 @@ class NativeSymbolicCache {
     friend class NativeRetainedSystem;
     friend class FSolverAnalysisBackend;
     bool gram = false;
+    GramStudy study = GramStudy::Off;
+    std::shared_ptr<const NewtonRowPlan> rowPlan;
     std::map<std::size_t, std::shared_ptr<const trace::Analysis>> analyses;
     struct Pattern {
         std::vector<mesh::MeshIndex> nodes;
@@ -39,6 +45,8 @@ struct NativeLocalTimings {
     std::size_t forwardEntries = 0;
     double analysis = 0., numeric = 0.;
     double extraction = 0., insertion = 0., staging = 0.;
+    double forward = 0., product = 0., layout = 0., scatter = 0., boundary = 0.;
+    std::size_t visits = 0, products = 0, layoutBuilds = 0, layoutHits = 0, layoutBytes = 0;
 
     NativeLocalTimings &operator+=(const NativeLocalTimings &other) {
         load += other.load;
@@ -46,6 +54,16 @@ struct NativeLocalTimings {
         update += other.update;
         conversion += other.conversion;
         gram += other.gram;
+        forward += other.forward;
+        product += other.product;
+        layout += other.layout;
+        scatter += other.scatter;
+        boundary += other.boundary;
+        visits += other.visits;
+        products += other.products;
+        layoutBuilds += other.layoutBuilds;
+        layoutHits += other.layoutHits;
+        if (other.layoutBytes > layoutBytes) layoutBytes = other.layoutBytes;
         forwardEntries += other.forwardEntries;
         analysis += other.analysis;
         numeric += other.numeric;

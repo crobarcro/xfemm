@@ -64,7 +64,7 @@ def run_series(root, subset):
                 matched.run_series(folder, *group, case, **options)
 
 
-def motion(root, mesh, variant, run):
+def motion(root, mesh, variant, run, *, gram_study=None):
     folder = root / "motion" / mesh / variant
     source = folder / "stator.json"
     model = fixed_motion.recipe()
@@ -83,7 +83,7 @@ def motion(root, mesh, variant, run):
         if variant == "gram":
             cmd.append("--local-gram")
         if variant == "outputs":
-            cmd.append("--gram-native-outputs")
+            cmd.append("--gram-study=" + gram_study if gram_study else "--gram-native-outputs")
         print(stem, flush=True)
         with stem.with_suffix(".log").open("w") as log:
             subprocess.run([os.getenv("TIME_BIN", "/usr/bin/time"), "-o", stem.with_suffix(".time"),
@@ -106,13 +106,14 @@ PHASES = ("extract_s", "convert_s", "analyse_s", "numeric_s", "load_s", "panel_s
           "update_s", "gram_s", "forward_entries", "insert_s", "stage_s")
 
 
-def profile(points, summary, gram):
+def profile(points, summary, gram, *, count_forward=True):
     for p in points:
         t = {k: float(p[k]) for k in PHASES}
         if not all(np.isfinite(x) for x in t.values()) or min(t.values()) < 0 or not t["extract_s"] or not t["insert_s"]:
             raise ValueError("missing extraction or trace insertion")
         if gram:
-            if (min(t[k] for k in ("convert_s", "numeric_s", "gram_s", "forward_entries")) <= 0
+            if (min(t[k] for k in ("convert_s", "numeric_s", "gram_s")) <= 0
+                    or (t["forward_entries"] > 0) != count_forward
                     or abs(t["analyse_s"] + t["numeric_s"] - float(p["factor_s"])) > 1e-8
                     or int(p["gram_patterns"]) != 42):
                 raise ValueError("incomplete local Gram profile")

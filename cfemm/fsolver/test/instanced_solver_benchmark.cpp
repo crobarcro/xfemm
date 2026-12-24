@@ -101,7 +101,7 @@ struct Options {
     bool batchVolume = false;
     std::string stiffnessCache;
     bool setAngle = false;
-    std::string matched;
+    std::string matched, gramStudy;
     bool newtonAMD = false, captureLocal = false, localGram = false, nativeOutputs = false;
     double tileSize = 0.;
     bool qualifyNewton = false;
@@ -1593,6 +1593,8 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
                     backend.setNativeNewtonCholesky(true);
                 if (options.localGram)
                     backend.setNativeNewtonLocalGram(true);
+                if (!options.gramStudy.empty())
+                    backend.setNativeGramStudy(xfemm_test::gramStudy(options.gramStudy));
             } else {
                 backend.setNativeLaggedPartition(partition);
                 backend.setNativeLaggedTrialLimit(limit);
@@ -2073,7 +2075,7 @@ void printUsage(const char *program)
 {
     std::cout << "Native solver options [--template-ordering] [--multigrid]\n";
     std::cout << "usage: " << program
-              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--native-outputs] [--sector-reference] [--torque-refinement] [--newton-amd [--capture-local | --local-gram]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
+              << " [--tile-size LENGTH] [--matched linear|nonlinear PLAN cold|warm|fresh FIELD_FILE [--native-outputs] [--sector-reference] [--torque-refinement] [--newton-amd [--capture-local] [--local-gram [--gram-study split|reach|two-pass|fused-reach|runs|reserve|indexed|combined]]] | --verify-newton tiles|triples loaded|series|tooth|symbolic|hybrid|hybrid-tooth|warm|warm-tooth|lagged|lagged-tooth | --qualify-newton phase|tooth ordinary|tiles|triples|hybrid|lagged-tiles|lagged-triples|short-tiles|short-triples cold|warm FIELD_FILE | --qualify loads|positions ordinary|tiles|triples|implicit cold|warm|fresh FIELD_FILE | --partition-input FILE | --linear-experiment PREFIX [--verify-local | --verify-schur | --verify-retained | --verify-recovery keep|refactor [--tight-precision]] | --linear-sweep PREFIX | --reuse-sweep loads|positions tiles|triples [--cached-first] | --implicit-sweep loads|positions tiles|triples [--cached-first] [--explicit-multigrid]] [--details] [--warm-step INNER] [--template-cache FILE] [--method conventional|materialized|native|all]"
                  " [--tiled FILE] [--redraw FILE] [--repeats N]"
                  " [--instance-divisor N] [--position INNER OUTER] [--stiffness-cache on|off] [--batch-volume]\n";
 }
@@ -2108,7 +2110,10 @@ int main(int argc, char **argv)
             options.sectorReference = true;
         else if (argument == "--native-outputs")
             options.nativeOutputs = true;
-        else if (argument == "--local-gram")
+        else if (argument == "--gram-study") {
+            options.gramStudy = next("--gram-study");
+            xfemm_test::gramStudy(options.gramStudy);
+        } else if (argument == "--local-gram")
             options.localGram = true;
         else if (argument == "--capture-local")
             options.captureLocal = true;
@@ -2248,8 +2253,10 @@ int main(int argc, char **argv)
         return 2;
     if ((options.nativeOutputs || options.sectorReference) && (options.matched.empty() || options.method != "native"))
         return 2;
+    if (!options.gramStudy.empty() && !options.localGram)
+        return 2;
     if ((options.captureLocal || options.localGram) &&
-        (!options.newtonAMD || options.instanceDivisor != 1 || (options.captureLocal && options.localGram)))
+        (!options.newtonAMD || options.instanceDivisor != 1 || (options.captureLocal && !options.gramStudy.empty())))
         return 2;
     if (options.newtonAMD && (options.matched != "nonlinear" || options.method != "native" ||
                               options.reusePartition != "tiles" || options.multigrid))

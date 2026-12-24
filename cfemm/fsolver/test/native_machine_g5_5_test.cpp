@@ -1821,10 +1821,12 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     std::ofstream archive;
     int pose = 0;
     xfemm_test::LocalArchive archiveLocal;
-    const bool nativeOutputs = capture == "--gram-native-outputs";
+    const bool study = capture.find("--gram-study=") == 0;
+    const bool nativeOutputs = capture == "--gram-native-outputs" || study;
     if (capture == "--local-gram" || nativeOutputs) {
         check(fixed && variant == "amd", "sparse Gram requires the fixed AMD sweep");
         backend->setNativeNewtonLocalGram(true);
+        if (study) backend->setNativeGramStudy(xfemm_test::gramStudy(capture.substr(13)));
     } else if (capture == "--capture-local") {
         check(variant == "amd", "local capture requires the AMD sweep");
         archiveLocal.install(*backend, file);
@@ -3389,6 +3391,7 @@ int main(int argc, char **argv)
     }
     if ((argc == 5 || (argc == 6 && (std::string(argv[5]) == "--capture-trace" ||
                                     std::string(argv[5]) == "--gram-native-outputs" ||
+                                    std::string(argv[5]).find("--gram-study=") == 0 ||
                                     std::string(argv[5]) == "--local-gram" ||
                                     std::string(argv[5]) == "--capture-local"))) &&
         (std::string(argv[2]) == "--motion-cost" || std::string(argv[2]) == "--fixed-cost" ||

@@ -184,8 +184,9 @@ The denominator uses the faster GAMG ordering at each size. On the
 dense ring template GAMG needed 15,896 linear iterations across 79
 assemblies, versus 4,033 across 79 in the [archived study](newton-amd-summary.csv).
 Global ordering still needed 14,499 iterations on these same new
-triangles. This merits a separate multigrid investigation. The counts
-alone cannot identify a cause. The global control ran later under
+triangles. The [multigrid investigation](https://github.com/crobarcro/xfemm/issues/167)
+tracks possible causes. Iteration counts alone cannot identify a cause.
+The global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its
 entire 39.5% wall-time improvement. Coarse counts were 3,945 template
 and 3,878 global. The direct methods used 81 assemblies coarse and 80
@@ -238,11 +239,79 @@ On the dense concentric ring with FPProc, local elimination fell from
 292.07 to 78.09 s. Factorisation and the Schur products explain most
 of this. At 35.71 s the sparse products alone now cost about as much
 as full assembly (36.83 s). Extracting local blocks cost 14.17 s,
-compared with 17.56 s solving the interface. The next experiment should
-profile the sparse forward products separately from their accumulation,
-then evaluate whether fixed index maps can reduce repeated extraction
-and conversion. Compare memory per concurrent simulation as well as wall
-time. Keep inner parallelism optional for optimisation pools.
+compared with 17.56 s solving the interface.
+
+The [follow-up on sparse Gram products and extraction](gram-study.md)
+used fresh serial controls and the same fields. Mean total seconds
+across two method orders are shown below. The moving comparison for
+reach alone used its own controls. Compare within each pair only.
+
+| Nonlinear ring | Control | Reach alone | Change | Control | Reach + runs + row plan | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| Coarse, six points | 35.69 | 32.70 | −8.4% | 35.69 | 31.84 | −10.8% |
+| Dense, six points | 61.22 | 58.62 | −4.2% | 61.22 | 63.82 | +4.2% |
+| Coarse, nine positions | 55.74 | 51.73 | −7.2% | 51.64 | 55.63 | +7.7% |
+| Dense, nine positions | 110.00 | 105.45 | −4.1% | 136.51 | 133.38 | −2.3% |
+
+Reach visits only pivot rows reachable from a coupling column in the
+current LDL factor. It won seven of eight comparisons, with one loss on
+the coarse moving ring. On the dense six-point sweep it visited 1.86%
+of the full scan while preserving all 2.32 billion scalar products.
+Grouping consecutive products and reusing row destinations together
+with reach reduced extraction and Gram time but did not consistently
+reduce total time. The row plan alone held 4.93 MiB per dense concentric
+simulation. The next study expanded this comparison to six method orders.
+
+### Fused sparse traversal
+
+**Keep the existing Gram default.** In the [six-order comparison](gram-fused.md),
+the fused traversal visited only the rows needed by each coupling column
+and applied its products immediately. It won 8 of 24 paired sweep comparisons
+against the full scan. The two-pass version, which separates propagation
+and products, had lower average total times than fusion on all four workloads.
+
+Mean end-to-end seconds for fresh runs on the same triangles follow.
+The final column measures the change from scan to fused traversal.
+A negative number means less time.
+
+| Nonlinear ring | Original scan | Two-pass traversal | Fused traversal | Fused vs scan |
+|---|---:|---:|---:|---:|
+| Coarse, six points | 27.36 | 26.72 | 26.89 | −1.75% |
+| Dense, six points | 64.06 | 65.95 | 68.52 | +6.98% |
+| Coarse, nine positions | 46.34 | 47.09 | 49.65 | +7.14% |
+| Dense, nine positions | 104.57 | 98.82 | 106.75 | +2.09% |
+
+The dense eccentric sweep was the strongest case for two passes. It beat
+the scan in all six orders, averaging 5.50% less time. Other workloads
+were mixed. To separate kernel costs from variation elsewhere in the
+solve, we also replayed 4,368 identical local systems from the concentric
+sweeps. Fused Gram time fell by 8.1% coarse and 11.9% dense against the
+scan, yet exceeded the two-pass time by 6.9% and 8.0%. The next study isolates the effect of
+those diagnostic clocks.
+
+### Two-pass traversal without internal profiling
+
+The [two-pass comparison](gram-two-pass.md) reran each method in all
+six orders. The new option removes the inner timers and work counters.
+The two sparse methods otherwise use the same implementation. Times
+below are mean end-to-end seconds for fresh processes on the same
+triangles. Negative changes mean less time.
+
+| Nonlinear ring | Scan | Profiled two-pass | Unprofiled two-pass | Unprofiled vs scan | Unprofiled vs profiled |
+|---|---:|---:|---:|---:|---:|
+| Coarse, six points | 27.76 | 26.85 | 28.41 | +2.33% | +5.82% |
+| Dense, six points | 57.82 | 53.99 | 53.64 | −7.23% | −0.65% |
+| Coarse, nine positions | 49.33 | 49.93 | 47.58 | −3.55% | −4.70% |
+| Dense, nine positions | 99.80 | 97.79 | 95.21 | −4.61% | −2.64% |
+
+The unprofiled method beat the scan in 11 of 12 dense sweeps. Removing
+profiling alone won just 11 of 24 comparisons across both resolutions.
+Replaying identical local matrices reduced Gram time against the scan
+by 16.8% coarse and 15.4% dense. Compared with the profiled version,
+the same replay took 4.1% less time coarse and 1.8% more dense.
+The evidence favours sparse traversal for these dense rings. Keep the
+existing default until other geometries have been tested. Both variants
+are opt-in benchmark options and inner parallelism remains optional.
 
 ### Checks against identical triangles
 

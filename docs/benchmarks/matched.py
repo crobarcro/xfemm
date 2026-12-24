@@ -167,7 +167,7 @@ def series_cases(steel, div):
 
 
 def series_command(data, density, div, steel, case, *, size_divisor=None, sector_reference=False,
-                   benchmark=None, tile_size=None):
+                   benchmark=None, tile_size=None, gram_study=None, capture_local=False):
     label, _, method, plan, mode, petsc = case
     if method == "conventional":
         path, = data.glob("*.fem")
@@ -186,6 +186,10 @@ def series_command(data, density, div, steel, case, *, size_divisor=None, sector
         flags.append("--newton-amd")
     if label in ("tiles-gram", "tiles-outputs"):
         flags.append("--local-gram")
+    if capture_local:
+        flags.append("--capture-local")
+    if gram_study:
+        flags += ["--gram-study", gram_study]
     if sector_reference:
         flags.append("--sector-reference")
     if label.endswith("-outputs"):

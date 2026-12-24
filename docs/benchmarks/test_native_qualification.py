@@ -9,6 +9,7 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import gram_study
 import local_replay
 import precision_baseline
 from trace_replay import report_case, write_csv
@@ -99,6 +100,52 @@ class QualificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(([dict(ref)], wrong), baseline)
 
+    def test_gram_comparison_schedule(self):
+        for candidate, code in (("fused-reach", "F"), ("two-pass", "U")):
+            orders = {}
+            for name, mode in gram_study.comparison_schedule(candidate):
+                orders.setdefault(name, []).append(mode)
+            self.assertEqual(list(orders)[0], "CS" + code)
+            self.assertEqual(len(set(map(tuple, orders.values()))), 6)
+            for seq in orders.values():
+                self.assertCountEqual(seq, ("control", "reach", candidate))
+
+    def test_gram_study(self):
+        self.assertEqual([m for _, m in gram_study.schedule(True, "reach")],
+                         ["control", "reach", "reach", "control"])
+        order = list(gram_study.schedule(False))
+        self.assertEqual([m for run, m in order if run == "forward"],
+                         [m for run, m in reversed(order) if run == "reverse"])
+        row = dict.fromkeys(gram_study.CLOCKS, 1.)
+        row.update(dict.fromkeys(("sha256", "nodes", "rows", "stored_bytes", "angle_deg", "seed",
+                                 "corrections", "residual", "fx", "fy", "torque", "triangles"), "0"))
+        for k in ("current", "flux", "voltage"):
+            row.update({k + str(i): "0" for i in range(3)})
+        row.update(extract_s=3., gram_s=2., iterations=0, assemblies=2, builds=42,
+                   forward_entries=5, gram_products=6, visits=8, layout_builds=1,
+                   layout_hits=0, layout_bytes=100, native_outputs=1, expansions=0)
+        fields = np.ones((3, 2))
+        trial = [row], fields
+        gram_study.verify(trial, trial, "combined", False)
+        for key, value in (("layout_hits", 1), ("expansions", 1), ("visits", 4),
+                           ("product_s", 2.), ("boundary_s", 0.), ("flux0", "1")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gram_study.verify(([dict(row, **{key: value})], fields), trial, "combined", False)
+        with self.assertRaises(ValueError):
+            gram_study.verify(([row], -fields), trial, "combined", False)
+
+        fused = dict(row, layout_bytes=0, layout_builds=0, forward_s=0., product_s=0., gram_products=0)
+        gram_study.verify(([fused], fields), trial, "fused-reach", False)
+        for key, value in (("visits", 4), ("product_s", 1.), ("gram_products", 6)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gram_study.verify(([dict(fused, **{key: value})], fields), trial, "fused-reach", False)
+
+        plain = dict(fused, visits=0, forward_entries=0)
+        gram_study.verify(([plain], fields), trial, "two-pass", False)
+        for key in ("visits", "forward_entries", "gram_products", "forward_s", "product_s"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gram_study.verify(([dict(plain, **{key: 1})], fields), trial, "two-pass", False)
+
     def test_precision_clocks(self):
         row = dict.fromkeys(precision_baseline.PHASES, 0.)
         row.update(local_s=12., extract_s=4., insert_s=1., convert_s=1., analyse_s=1.,
@@ -106,6 +153,12 @@ class QualificationTests(unittest.TestCase):
         result = {}
         precision_baseline.profile([row, row], result, True)
         self.assertEqual(result["gram_s"], 12.)
+        plain = dict(row, forward_entries=0)
+        precision_baseline.profile([plain], {}, True, count_forward=False)
+        with self.assertRaises(ValueError):
+            precision_baseline.profile([plain], {}, True)
+        with self.assertRaises(ValueError):
+            precision_baseline.profile([row], {}, True, count_forward=False)
         for key, value in (("numeric_s", 0.), ("analyse_s", 3.), ("gram_patterns", 41),
                            ("local_s", 10.), ("extract_s", 0.), ("insert_s", float("nan"))):
             with self.subTest(key=key), self.assertRaises(ValueError):
