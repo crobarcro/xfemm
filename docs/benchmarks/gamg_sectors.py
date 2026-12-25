@@ -183,7 +183,10 @@ def ring_reference(root, group, run):
     data = matched.directory(directory, density, 1, steel, tiled_input=raw, read_only=True)
     first = next(gamg_study.parse(data / (case[0]+".log"), "qualification"))
     counts = int(first["nodes"]), int(first["triangles"])
-    return matched_report.series(data, density, 1, steel, case, counts=counts, **opts)
+    # Pinned Tangle preserves identical seam coordinates. First-point
+    # factors and Schur blocks can share independently, as in precision_baseline.
+    return matched_report.series(data, density, 1, steel, case, counts=counts,
+                                 matching_seams=True, **opts)
 
 
 def validate_rings(root, run):
