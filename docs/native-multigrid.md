@@ -27,6 +27,41 @@ stopping rule and all matrix, field and torque checks are unchanged.
 Explicit PETSc options including `-pc_type` and `-ksp_rtol` take precedence.
 Use `-pc_gamg_reuse_interpolation false` to rebuild interpolation every step.
 
+## Spectral guard
+
+On PETSc 3.22 and later, xfemm checks the fine-grid Chebyshev smoother
+by default for real CG systems using sequential GAMG. This applies both
+to reusable interpolation and to explicit `-pc_type gamg`. It leaves
+solver selection, tolerances, interpolation reuse and the legacy default
+unchanged. Older PETSc releases keep their previous behaviour.
+
+To use the original automatic estimates, add `-xfemm_gamg_guard false`
+to the PETSc options database. Set it before PETSc initializes, including
+in MATLAB, Octave or Python. For a shell process that already has options,
+
+```sh
+export PETSC_OPTIONS="${PETSC_OPTIONS:-} -xfemm_gamg_guard false"
+```
+
+The guard skips complex-valued problems, other Krylov methods, KSP
+diagonal scaling and other preconditioners. It respects explicit
+multigrid level settings (including numbered levels), GAMG type and
+spectral options. In particular, options starting with `-mg_` or
+`-pc_mg_` conservatively disable intervention. Setting the guard to
+true does not override exclusions. A single-level hierarchy has no
+fine smoother to change.
+
+For a real matrix with finite positive diagonal, up to five sparse
+row scans bound the largest eigenvalue after Jacobi scaling. This
+uses two temporary vectors. If the bound U still exceeds 2.2 and the
+finest smoother is Chebyshev with diagonal Jacobi, xfemm supplies
+[U/11, U]. A conservative bound may slow convergence. Each subsequent
+operator in that attempt gets a fresh bound, even after a drop below
+the trigger. A new system starts with automatic estimation. Opting out
+on a previously guarded backend discards the old hierarchy to remove
+explicit intervals. See the [derivation](benchmarks/gamg-guard.md)
+and [five-repeat study](benchmarks/gamg-repeats.md).
+
 ## Reproduction
 
 Follow the [loaded machine instructions](template-ordering.md) to prepare

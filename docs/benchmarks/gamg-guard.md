@@ -11,8 +11,9 @@ matrix-dependent alternative on the same two meshes and two orderings.
 2.50 in global order against fresh default controls.** Peak RSS fell by
 72–74 MiB. On coarse the guard left all 144 linear solves alone, with
 unchanged iteration counts and byte-identical field exports in both
-orderings. The guard remains a benchmark option. Production defaults
-are unchanged.
+orderings. These are historical measurements from the diagnostic executable.
+The [subsequent qualification](gamg-repeats.md) led to a default guard
+for [compatible GAMG solves](../native-multigrid.md#spectral-guard).
 
 ## How the guard works
 
@@ -51,7 +52,7 @@ U falls. A new pose starts with a fresh solver and clears this state.
 The coarse grids, smoothed aggregation construction, interpolation reuse,
 CG tolerance and iteration cap retain their original settings.
 
-Only the optional Linux diagnostic executable contains this code. The
+The original study used the optional Linux diagnostic executable. The
 timed path switches off matrix capture, the diagnostic PETSc event
 logger, geometry scans and residual re-evaluation. It includes the bound
 calculation, any explicit smoother setup and a per-solve record. The
@@ -164,14 +165,15 @@ starts, both seam signs, wider sectors and five altered clearances. It
 confirmed live activation and reset near the threshold. The 30° linear
 mesh benefited, while the node-matched fine mesh stayed automatic.
 On nonlinear sectors the guard intervened frequently with little change
-in iterations on many meshes. Keep the guard experimental.
+in iterations on many meshes. The [five-repeat study](gamg-repeats.md)
+assesses these slower cases.
 
 Prefer the guard for further testing of this dense case. The coarse
 and dense results split cleanly on the trigger, so this fixture alone
 does not exercise a transition partway through a live attempt. The
 small analytical tests cover activation, retained explicit mode after
 a drop in the bound, new-attempt reset, diagonal scaling and invalid
-inputs. Before exposing a production option, extend the study to other
+inputs. Future work should extend the study to other
 machine families, material contrasts and PETSc versions. Check for
 bounds far above the actual spectral maximum and underestimated
 automatic intervals that escape the trigger. Keep explicit user-specified smoother

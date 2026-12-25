@@ -198,8 +198,7 @@ dense template time from 1,562 to 550 s and dense global from 1,496 to
 600 s. Both guarded runs peaked near 610 MiB. Against the two 30-step
 estimators in that same series the guard saved 17% in template order
 and tied in global order, using 116–154 MiB less peak memory. On coarse
-it left the default fields and iteration counts unchanged. The guard
-is available only in diagnostic executables.
+it left the default fields and iteration counts unchanged. These measurements used the diagnostic guard.
 
 The [sector qualification](gamg-sectors.md) found much smaller gains.
 Across both orderings, the original 30° linear 60° sector went from
@@ -210,6 +209,15 @@ rose from 7,572 to 7,607. At 1.35 mm clearance the four coarse series
 together went from 72.78 to 65.15 s. Mesh size and activation alone do
 not predict the benefit. Compare within each geometry using the same
 steel, seed policy and outputs.
+
+The [five-repeat study](gamg-repeats.md) revisited all 11 slower
+configurations and three other worst cases. The original 11 together
+took 0.9% less time with the guard over five rounds. The worst paired
+median penalty was 4.08%. On PETSc 3.22+ the guard is now enabled for
+[compatible CG/GAMG solves](../native-multigrid.md#spectral-guard).
+For historical controls add `-xfemm_gamg_guard false` to PETSC_OPTIONS
+before PETSc initializes. The solver and preconditioner defaults
+themselves are unchanged.
 
 In the original precision series, the global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its

@@ -1,6 +1,11 @@
 # When does the PETSc GAMG guard help a sector?
 
-**Keep the guard experimental.** It recovered useful time on the original
+**Update.** The [five-repeat study](gamg-repeats.md) revisited the
+slowdowns below. Compatible GAMG solves now use the guard by default
+with an [opt-out](../native-multigrid.md#spectral-guard). In this report,
+“default” refers to the original PETSc estimates.
+
+The guard recovered useful time on the original
 30° linear mesh and at very small clearance. It also activated on almost
 every nonlinear solve, often with little effect on iteration count. The
 [earlier dense moving ring](gamg-guard.md) remains a much stronger case
@@ -137,11 +142,10 @@ in coordinates, 1.56e−11 in nodal potential, 3.93e−10 N·m in torque,
 1.15e−9 N in either force component, 1.48e−12 Wb-turn in linkage and
 1.37e−12 V in voltage. Phase currents matched exactly.
 
-## Decision for #167
+## Initial recommendation for #167 before the repeats
 
-Keep ordinary PETSc settings as the default. Use the guard as a
-diagnostic when GAMG iterations are unexpectedly high. Before an opt-in
-solver change, replay the active but unhelpful Newton matrices alongside
+The single runs motivated further testing. Replay the active but
+unhelpful Newton matrices alongside
 the 30° and narrow-clearance cases. Compare the automatic interval with
 an independent spectral estimate on the same matrices, including near
 misses below 2.2. Test a second PETSc release and an unrelated machine
