@@ -2093,6 +2093,9 @@ void printUsage(const char *program)
 
 int main(int argc, char **argv)
 {
+#ifdef XFEMM_GAMG_STUDY
+    if (!gamg::isolate()) return 1;
+#endif
     Options options;
     options.tiled = "mfemm/testing/radial_machine/data/radial_machine_tiled.json";
     options.redraw = "mfemm/testing/radial_machine/data/radial_machine_redraw_01.fem";
@@ -2300,17 +2303,17 @@ int main(int argc, char **argv)
         !options.templateCache.empty() || (options.reusePartition != "ordinary" && !options.templateOrdering)))
         return 2;
 #ifdef XFEMM_GAMG_STUDY
-    // Use only the six-point ordinary PETSc control. The two intermediate
-    // sectors contain complete pole pairs and phase periods.
     if (options.matched.empty() || options.method != "native" || !options.multigrid ||
-        options.reusePartition != "ordinary" || options.cachedFirst || options.warmStep ||
-        femm::default_backend_kind() != femm::BackendKind::Petsc ||
-        (options.instanceDivisor != 1 && options.instanceDivisor != 2 &&
-         options.instanceDivisor != 3 && options.instanceDivisor != 6))
-#else
-    if (!options.qualification.empty() && (options.cachedFirst || options.warmStep ||
-        (options.instanceDivisor != 1 && options.instanceDivisor != 6)))
+        options.reusePartition != "ordinary" || femm::default_backend_kind() != femm::BackendKind::Petsc)
+        return 2;
 #endif
+    // Both diagnostic and production GAMG controls can run 120/180 degree
+    // sectors, which contain complete pole pairs and phase periods.
+    const bool intermediate = !options.matched.empty() && options.method == "native" &&
+        options.multigrid && options.reusePartition == "ordinary" &&
+        (options.instanceDivisor == 2 || options.instanceDivisor == 3);
+    if (!options.qualification.empty() && (options.cachedFirst || options.warmStep ||
+        (options.instanceDivisor != 1 && options.instanceDivisor != 6 && !intermediate)))
         return 2;
     if ((options.explicitMultigrid && !options.implicitSweep) ||
         (options.implicitSweep && options.multigrid)) {

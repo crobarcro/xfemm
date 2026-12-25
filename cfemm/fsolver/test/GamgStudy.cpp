@@ -1,4 +1,5 @@
 #include "GamgStudy.h"
+#include "linsolve/PetscGamgGuard.h"
 #include "mesh/LogicalMeshView.h"
 #include <petscksp.h>
 
@@ -21,46 +22,17 @@ static std::string prefix;
 static std::vector<unsigned char> region;
 static std::vector<PetscInt> permutation;
 
-// A positive diagonal scaling bounds the spectral radius of the Jacobi
-// iteration matrix B = I - D^-1 A by max_i (|B| w)_i / w_i. Refine the
-// weights only when the ordinary row sums give a large bound.
-struct Guard {
-    // A diagonally dominant row gives a bound of two. Allow the usual
-    // 10% Chebyshev margin before intervening. This is a trigger heuristic.
-    static constexpr double trigger = 2.2;
-    double upper = 0., seconds = 0.;
-    int passes = 0;
-    bool active = false;
+// Only these Linux test executables wrap KSPSolve. The wrapper must own
+// the decision, including for the historical unguarded control.
+bool isolate()
+{
+    const char *opts = std::getenv("PETSC_OPTIONS");
+    const std::string value = std::string(opts ? opts : "") + " -xfemm_gamg_guard false";
+    return setenv("PETSC_OPTIONS", value.c_str(), 1) == 0;
+}
 
-    bool measure(PetscInt n, const PetscInt *rows, const PetscInt *cols, const PetscScalar *a)
-    {
-        std::vector<double> w(n,1.), next(n);
-        for (int pass = 1; pass <= 5; ++pass) {
-            double radius = 0.;
-            for (PetscInt i = 0; i < n; ++i) {
-                double diag = 0., sum = 0.;
-                for (PetscInt k = rows[i]; k < rows[i+1]; ++k) {
-                    if (PetscImaginaryPart(a[k]) != 0.) return false;
-                    const double value = PetscRealPart(a[k]);
-                    if (i == cols[k]) diag = value;
-                    else sum += std::abs(value)*w[cols[k]];
-                }
-                if (!(diag > 0.) || !std::isfinite(diag)) return false;
-                const double y = sum/diag;
-                if (!std::isfinite(y)) return false;
-                radius = std::max(radius,y/w[i]);
-                next[i] = std::max(1.,y);
-            }
-            passes = pass;
-            upper = 1. + radius;
-            if (upper <= trigger) break;
-            w.swap(next);
-        }
-        // Once explicit eigenvalues have been installed, keep refreshing
-        // them on every changed matrix until this nonlinear attempt ends.
-        active = active || upper > trigger;
-        return true;
-    }
+struct Guard : femm::detail::GamgBound {
+    double seconds = 0.;
 
     PetscErrorCode apply(KSP ksp, Mat A, PC pc)
     {
@@ -70,36 +42,14 @@ struct Guard {
         PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "guard requires GAMG");
         PetscCall(PetscObjectTypeCompare((PetscObject)A,MATSEQAIJ,&ok));
         PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "guard requires sequential AIJ");
-        const PetscInt *rows, *cols;
-        const PetscScalar *a;
-        PetscInt n;
-        PetscCall(MatGetRowIJ(A,0,PETSC_FALSE,PETSC_FALSE,&n,&rows,&cols,&ok));
-        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "no CSR structure");
-        PetscCall(MatSeqAIJGetArrayRead(A,&a));
-        const bool valid = measure(n,rows,cols,a);
-        PetscCall(MatSeqAIJRestoreArrayRead(A,&a));
-        PetscCall(MatRestoreRowIJ(A,0,PETSC_FALSE,PETSC_FALSE,&n,&rows,&cols,&ok));
+        bool valid;
+        PetscCall(scan(A, valid));
         PetscCheck(valid, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONG, "expected real matrix with positive diagonal");
         seconds = std::chrono::duration<double>(Clock::now()-start).count();
         if (!active) return 0;
-        PetscCall(KSPSetUp(ksp));
-        PetscCall(PCSetUp(pc));
-        PetscInt levels;
-        PetscCall(PCMGGetLevels(pc,&levels));
-        PetscCheck(levels > 1, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected multilevel GAMG");
-        KSP fine;
-        PetscCall(PCMGGetSmoother(pc,levels-1,&fine));
-        PetscCall(PetscObjectTypeCompare((PetscObject)fine,KSPCHEBYSHEV,&ok));
-        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected Chebyshev smoother");
-        PC jacobi;
-        PetscCall(KSPGetPC(fine,&jacobi));
-        PetscCall(PetscObjectTypeCompare((PetscObject)jacobi,PCJACOBI,&ok));
-        PetscCheck(ok, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected Jacobi scaling");
-        PCJacobiType type;
-        PetscCall(PCJacobiGetType(jacobi,&type));
-        PetscCheck(type == PC_JACOBI_DIAGONAL, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected diagonal scaling");
-        // Preserve PETSc's 0.1 : 1.1 interval ratio.
-        PetscCall(KSPChebyshevSetEigenvalues(fine,upper,upper/11.));
+        bool installed;
+        PetscCall(install(ksp, pc, installed));
+        PetscCheck(installed, PETSC_COMM_SELF, PETSC_ERR_SUP, "expected Chebyshev with diagonal Jacobi");
         return 0;
     }
 };

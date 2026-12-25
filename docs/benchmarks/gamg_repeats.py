@@ -26,11 +26,11 @@ def selected():
     return [(case, cases[case]) for case in cases if ratio(case, "total_s") > 1 or case in worst]
 
 
-def measure(root, case, original, repeat, reverse):
+def measure(root, case, original, repeat, reverse, production):
     group, order = case
     sequence = ("guard", "base") if reverse else ("base", "guard")
     with TemporaryDirectory(dir=root) as work:
-        _, totals, _ = sectors.qualify(Path(work), group, True, [(order, sequence)])
+        _, totals, _ = sectors.qualify(Path(work), group, True, [(order, sequence)], production=production)
     row = dict(**sectors.identity(group), ordering=order, repeat=repeat, first=sequence[0])
     for ref in original:
         method = ref["method"]
@@ -43,20 +43,29 @@ def measure(root, case, original, repeat, reverse):
                   "peak_KiB", "iterations", "assemblies"):
             row[method+"_"+k] = trial[k]
         if method == "guard":
-            for k in ("guarded", "solves", "bound_s", "max_A", "torque_error", "fx_error",
-                      "fy_error", "max_current", "max_flux", "max_voltage"):
+            for k in ("max_A", "torque_error", "fx_error", "fy_error", "max_current", "max_flux", "max_voltage"):
                 row[k] = trial[k]
+            if not production:
+                for k in ("guarded", "solves", "bound_s"):
+                    row[k] = trial[k]
     row["ratio"] = row["guard_total_s"]/row["base_total_s"]
     return row
 
 
-def run(root):
+def run(root, production):
     root.mkdir(parents=True, exist_ok=True)
     cases = selected()
-    with (root / "gamg-repeats.csv").open("x") as f:
+    name = "gamg-production.csv" if production else "gamg-repeats.csv"
+    with (root / name).open("x") as f:
         for r in range(5):
             for i, (case, original) in enumerate(cases):
-                row = measure(root, case, original, r+1, (i+r) % 2)
+                # Repeat the two consistent inactive slowdowns on the
+                # uninstrumented path. Cross-check the other cases once.
+                if production and r and case not in (
+                        (("coarse", "linear", 2, False, 2000), "global"),
+                        (("coarse", "linear", 6, False, 1485), "global")):
+                    continue
+                row = measure(root, case, original, r+1, (i+r) % 2, production)
                 if i == r == 0:
                     writer = csv.DictWriter(f, fieldnames=list(row), lineterminator="\n")
                     writer.writeheader()
@@ -98,8 +107,11 @@ def summarize(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--summary-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--summary-only", action="store_true")
+    mode.add_argument("--production", action="store_true")
     args = parser.parse_args()
     if not args.summary_only:
-        run(args.root)
-    summarize(args.root)
+        run(args.root, args.production)
+    if not args.production:
+        summarize(args.root)

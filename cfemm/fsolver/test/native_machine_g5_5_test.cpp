@@ -3373,6 +3373,7 @@ int main(int argc, char **argv)
         return gamg::testGuard();
     if (argc >= 2 && (std::string(argv[1]) == "--replay" || std::string(argv[1]) == "--guard-replay"))
         return gamg::replay(argc, argv);
+    if (!gamg::isolate()) return 1;
 #endif
     if (argc >= 3 && (std::string(argv[2]) == "--warm-start" ||
                       std::string(argv[2]) == "--probe-cold")) {

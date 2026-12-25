@@ -68,7 +68,7 @@ def folder(root, group):
     return root / "-".join(map(str, identity(group).values()))
 
 
-def run_one(root, group, order, method, run):
+def run_one(root, group, order, method, run, *, production=False):
     density, steel, div, _, _ = group
     data = folder(root, group) / order
     source = data / matched.i1.TILED.name
@@ -79,10 +79,12 @@ def run_one(root, group, order, method, run):
     if source.read_bytes() != raw:
         raise ValueError(f"changed input at {data}")
     case = (method, "base", "native", "ordinary", "warm", True)
-    opts = dict(benchmark=BENCH, tile_size=MESH[density][1],
-                global_order=order == "global", gamg_guard=method == "guard")
+    opts = dict(benchmark=None if production else BENCH, tile_size=MESH[density][1],
+                global_order=order == "global", gamg_guard=method == "guard" and not production)
     cmd, digest = matched.series_command(data, density, div, steel, case, **opts)
     extra = gamg_study.CASES["both"] if method == "both" else ""
+    if production and method == "base":
+        extra = "-xfemm_gamg_guard false"
     stem = data / method
     marker = stem.with_suffix(".ok")
     settings = stem.with_suffix(".options")
@@ -107,14 +109,14 @@ def run_one(root, group, order, method, run):
     return result
 
 
-def qualify(root, group, run, sequences=None):
+def qualify(root, group, run, sequences=None, *, production=False):
     rows, totals, steps = [], [], []
     variants = {}
     if sequences is None:
         sequences = (("template", METHODS), ("global", reversed(METHODS)))
     for order, sequence in sequences:
         for method in sequence:
-            variants[order, method] = run_one(root, group, order, method, run)
+            variants[order, method] = run_one(root, group, order, method, run, production=production)
     for (order, method), trial in variants.items():
         points, fields = trial
         label = dict(**identity(group), ordering=order, method=method)
@@ -123,7 +125,7 @@ def qualify(root, group, run, sequences=None):
         baseline, reference = variants[order, "base"]
         if any(p["sha256"] != baseline[0]["sha256"] for p in points):
             raise ValueError("mismatched inputs")
-        if method == "guard":
+        if method == "guard" and not production:
             # Newton's terminal residual check has no KSP solve.
             counts = [int(p["assemblies"]) - int(group[1] == "nonlinear") for p in points]
             path = folder(root, group) / order / "guard.log"
@@ -157,7 +159,7 @@ def qualify(root, group, run, sequences=None):
                   "max_voltage", "maximum"):
             if k in points[0]:
                 summary[k] = max(float(p[k]) for p in points)
-        if method == "guard":
+        if method == "guard" and not production:
             summary.update(solves=len(records), starts=sum(p["first_active"] >= 0 for p in points),
                            late=sum(p["first_active"] > 0 for p in points))
         totals.append(summary)
