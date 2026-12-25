@@ -5,6 +5,7 @@
 #include "CCircuit.h"
 #include "CMaterialProp.h"
 #include "CPointProp.h"
+#include "FemmReader.h"
 #include "linsolve/backend_factory.h"
 #ifdef XFEMM_ENABLE_NEWTON_CHOLMOD
 #include "NativeTraceCholesky.h"
@@ -14,7 +15,10 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <numeric>
+#include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 namespace femm {
 namespace {
@@ -44,6 +48,75 @@ std::vector<int> airGapRowSizes(const mesh::LogicalMeshView &view,
             for (auto node : point.nodes) reserve(node);
     }
     return sizes;
+}
+
+// Only the previous field is needed. Keep the current mesh, boundary
+// conditions and labels, which can differ from the DC bias problem.
+class BiasReader final : public SolutionReader {
+public:
+    struct Sample { double x, y, a; };
+    std::vector<Sample> samples;
+
+    explicit BiasReader(std::size_t count) : samples(count) {}
+
+    ParserResult parseSolution(std::istream &input, std::ostream &err) override
+    {
+        std::size_t count;
+        if (!(input >> count) || count != samples.size()) {
+            err << "previous solution node count differs from session mesh";
+            return F_FILE_MALFORMED;
+        }
+        std::string line;
+        std::getline(input, line);
+        for (auto &p : samples) {
+            if (!std::getline(input, line) || !(std::istringstream(line) >> p.x >> p.y >> p.a)
+                || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.a)) {
+                err << "invalid or missing previous solution node";
+                return F_FILE_MALFORMED;
+            }
+        }
+        return F_FILE_OK;
+    }
+};
+
+std::vector<double> previousPotentials(const FSolver &solver)
+{
+    const auto &nodes = solver.meshnode;
+    const auto count = nodes.size();
+    auto problem = std::make_shared<FemmProblem>(FileType::MagneticsFile);
+    std::ostringstream errors;
+    BiasReader bias(count);
+    MagneticsReader reader(problem, &bias, errors);
+    if (reader.parse(solver.previousSolutionFile) != F_FILE_OK)
+        throw std::invalid_argument("cannot load previous solution " + solver.previousSolutionFile + ": " + errors.str());
+    if (problem->Frequency != 0. || problem->problemType != solver.ProblemType)
+        throw std::invalid_argument("expected a DC solution with the same problem type");
+
+    // Node indices may differ after Cuthill-McKee ordering. Pair sorted
+    // coordinates in solver units (cm) and allow for file roundoff.
+    auto &samples = bias.samples;
+    const double scale = 100. * LengthConvMeters[problem->LengthUnits];
+    for (auto &sample : samples) {
+        sample.x *= scale;
+        sample.y *= scale;
+    }
+    std::vector<std::size_t> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    const auto xy = [](const auto &p) { return std::tie(p.x, p.y); };
+    std::sort(samples.begin(), samples.end(), [&](const auto &a, const auto &b) { return xy(a) < xy(b); });
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return xy(nodes[a]) < xy(nodes[b]); });
+    const auto matches = [](double a, double b) {
+        return std::abs(a - b) <= 1e-12 * std::max(1., std::abs(b));
+    };
+    std::vector<double> result(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto &node = nodes[order[i]];
+        if (!matches(samples[i].x, node.x) || !matches(samples[i].y, node.y) ||
+            (i && xy(samples[i]) == xy(samples[i - 1])))
+            throw std::invalid_argument("previous solution nodes do not uniquely match session mesh");
+        result[order[i]] = samples[i].a;
+    }
+    return result;
 }
 
 template<class Target, class Source>
@@ -521,6 +594,15 @@ TrialSolution FSolverAnalysisBackend::solve(const ModelDefinition &model,
         }
         m_hasNativeSessionResult = true;
         return result;
+    }
+    m_solver->Aprev.clear();
+    if (m_solver->PrevType) {
+        if (m_solver->PrevType != 1 && m_solver->PrevType != 2)
+            throw std::invalid_argument("unsupported previous solution type");
+        for (const auto &material : m_solver->blockproplist)
+            if (material.BHpoints && material.LamType > 0)
+                throw std::invalid_argument("incremental and frozen solutions require in-plane laminations");
+        m_solver->Aprev = previousPotentials(*m_solver);
     }
     auto next = femm::create_backend<double>(femm::default_backend_kind());
     if (!next)
