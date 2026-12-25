@@ -199,7 +199,17 @@ dense template time from 1,562 to 550 s and dense global from 1,496 to
 estimators in that same series the guard saved 17% in template order
 and tied in global order, using 116–154 MiB less peak memory. On coarse
 it left the default fields and iteration counts unchanged. The guard
-is available only in the benchmark executable.
+is available only in diagnostic executables.
+
+The [sector qualification](gamg-sectors.md) found much smaller gains.
+Across both orderings, the original 30° linear 60° sector went from
+876 to 583 iterations and 31.98 to 28.63 s. On the calibrated 29.966°
+linear mesh the guard stayed inactive. On that mesh with nonlinear steel
+and both seam signs, it intervened on 199 of 203 solves while iterations
+rose from 7,572 to 7,607. At 1.35 mm clearance the four coarse series
+together went from 72.78 to 65.15 s. Mesh size and activation alone do
+not predict the benefit. Compare within each geometry using the same
+steel, seed policy and outputs.
 
 In the original precision series, the global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its

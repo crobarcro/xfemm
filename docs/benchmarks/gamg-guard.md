@@ -159,16 +159,22 @@ uses different triangles and is excluded from the ratios.
 
 ## Recommendation
 
+The [sector qualification](gamg-sectors.md) subsequently exercised warm
+starts, both seam signs, wider sectors and five altered clearances. It
+confirmed live activation and reset near the threshold. The 30° linear
+mesh benefited, while the node-matched fine mesh stayed automatic.
+On nonlinear sectors the guard intervened frequently with little change
+in iterations on many meshes. Keep the guard experimental.
+
 Prefer the guard for further testing of this dense case. The coarse
 and dense results split cleanly on the trigger, so this fixture alone
 does not exercise a transition partway through a live attempt. The
 small analytical tests cover activation, retained explicit mode after
 a drop in the bound, new-attempt reset, diagonal scaling and invalid
-inputs. Before exposing a production option, test other meshes near
-the trigger, material contrasts, changing operators, sector constraints
-and other PETSc versions. Check conservative bounds that may be much
-larger than the actual spectral maximum and underestimated automatic
-intervals that escape the trigger. Keep explicit user-specified smoother
+inputs. Before exposing a production option, extend the study to other
+machine families, material contrasts and PETSc versions. Check for
+bounds far above the actual spectral maximum and underestimated
+automatic intervals that escape the trigger. Keep explicit user-specified smoother
 settings independent of any future opt-in guard.
 
 ## Reproduce
