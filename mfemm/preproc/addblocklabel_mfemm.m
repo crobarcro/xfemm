@@ -20,7 +20,7 @@ function [FemmProblem, blockind] = addblocklabel_mfemm(FemmProblem, x, y, vararg
 %  parameter-value pairs. The possible parameters are:
 %
 %   BlockType      Name of material property associated with block
-%   MaxArea        Maximum desired triangle area throughout block
+%   MaxArea        Mesh diameter in model units (nonpositive for automatic)
 %   InCircuit      Name of circuit properties associated with block
 %   MagDir         Magnetization direction
 %   InGroup        Group number of the block

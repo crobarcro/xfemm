@@ -68,6 +68,7 @@ struct TileLabel {
     int turns = 1;
     double magDir = 0.0;
     std::string magDirFctn;
+    /** Internal area limit in squared model units. Nonpositive means automatic. */
     double maxArea = 0.0;
     int group = 0;
     bool hole = false;

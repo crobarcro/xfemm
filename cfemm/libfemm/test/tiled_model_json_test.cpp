@@ -1,4 +1,5 @@
 #include "TiledModelJson.h"
+#include "CBlockLabel.h"
 #include "FemmProblem.h"
 
 #include <cmath>
@@ -160,6 +161,60 @@ bool testRoundTrip()
     return true;
 }
 
+std::string meshDocument(int version, const std::string &labels)
+{
+    return R"({"xfemm":{"format":"tiled-magnetic","version":)" + std::to_string(version) +
+           R"(},"problem":{"units":"meters"},"tiles":[{"name":"slot","geometry":{"labels":[)" +
+           labels + "]}}]}";
+}
+
+bool testMeshDiameter()
+{
+    // Compare the two input formats at the problem handed to the mesher.
+    const auto json = meshDocument(2, R"({"meshDiameter":0.0005},{"meshDiameter":0},
+                                        {"meshDiameter":-1},{})");
+    TiledModel model;
+    std::vector<TiledDiagnostic> errors;
+    REQUIRE(loadTiledModelJson(json, model, errors));
+    const auto problem = buildTileProblem(model, 0);
+    REQUIRE(problem && problem->labellist.size() == 4);
+    std::istringstream fem("0 0 1 0.0005 0 0 0 1 0\n");
+    const auto conventional = CMBlockLabel::fromStream(fem);
+    REQUIRE(std::abs(conventional.MaxArea - Pi * 0.0005 * 0.0005 / 4.) < 1e-20);
+    REQUIRE(problem->labellist[0]->MaxArea == conventional.MaxArea);
+    for (std::size_t i = 1; i < 4; ++i)
+        REQUIRE(problem->labellist[i]->MaxArea == 0.);
+
+    // v1 files already contain areas. Saving as v2 must preserve the limit.
+    REQUIRE(loadTiledModelJson(meshDocument(1, R"({"maxArea":0.0005},{"maxArea":-1})"),
+                               model, errors));
+    REQUIRE(model.tiles[0].geometry.labels[0].maxArea == 0.0005);
+    const auto upgraded = saveTiledModelJson(model);
+    REQUIRE(upgraded.find("\"version\": 2") != std::string::npos);
+    REQUIRE(upgraded.find("\"meshDiameter\"") != std::string::npos);
+    REQUIRE(upgraded.find("\"maxArea\"") == std::string::npos);
+    REQUIRE(loadTiledModelJson(upgraded, model, errors));
+    REQUIRE(std::abs(model.tiles[0].geometry.labels[0].maxArea - 0.0005) < 1e-18);
+    REQUIRE(model.tiles[0].geometry.labels[1].maxArea == 0.);
+    return true;
+}
+
+bool testInvalidMeshSize()
+{
+    for (const auto &text : {meshDocument(1, R"({"meshDiameter":0.001})"),
+                             meshDocument(2, R"({"maxArea":0.001})"),
+                             meshDocument(2, R"({"meshDiameter":1,"maxArea":1})"),
+                             meshDocument(2, R"({"meshDiameter":"small"})"),
+                             meshDocument(2, R"({"meshDiameter":1e200})"),
+                             meshDocument(2, R"({"meshDiameter":1e-200})")}) {
+        TiledModel model;
+        std::vector<TiledDiagnostic> errors;
+        REQUIRE(!loadTiledModelJson(text, model, errors));
+        REQUIRE(!errors.empty() && errors.front().category == TiledDiagnosticCategory::FileFormatError);
+    }
+    return true;
+}
+
 bool testMalformedJson()
 {
     TiledModel model;
@@ -225,7 +280,8 @@ bool testUnknownReference()
 
 int main()
 {
-    const bool ok = testRoundTrip() && testMalformedJson() && testAnalysisOptions() &&
+    const bool ok = testRoundTrip() && testMeshDiameter() && testInvalidMeshSize() &&
+                    testMalformedJson() && testAnalysisOptions() &&
                     testWrongVersion() && testUnknownReference();
     if (!ok) {
         std::cerr << "tiled model JSON tests FAILED\n";

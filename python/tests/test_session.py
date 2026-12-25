@@ -196,6 +196,26 @@ def test_rotational_fem_uses_saved_defaults_with_session_override(tmp_path):
         assert not session.solve()["nativeInstanced"]
 
 
+def test_tiled_mesh_diameter_invalidates_old_area_cache(tmp_path):
+    model = json.loads(TILED_MODEL.read_text())
+    model["tiles"][0]["repeat"].update(count=1, closure="periodic")
+    filename = tmp_path / "sector.json"
+    cache = tmp_path / "sector.xfmt"
+    filename.write_text(json.dumps(model))
+    with FemmSession(filename, template_cache=cache) as session:
+        coarse = session.mesh()
+
+    # A legacy MFEMM export stored the same number in an area field.
+    model["xfemm"]["version"] = 2
+    label = model["tiles"][0]["geometry"]["labels"][0]
+    label["meshDiameter"] = label.pop("maxArea")
+    filename.write_text(json.dumps(model))
+    with pytest.raises(XfemmError, match="template cache inputs changed"):
+        FemmSession(filename, template_cache=cache)
+    with FemmSession(filename) as session:
+        assert session.mesh() > coarse
+
+
 def test_template_cache_across_native_sessions(tmp_path):
     model = json.loads(TILED_MODEL.read_text())
     model["tiles"][0]["repeat"].update(count=6, closure="periodic")

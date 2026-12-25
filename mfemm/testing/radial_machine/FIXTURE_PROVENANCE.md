@@ -30,6 +30,11 @@ plan.
 
 ## Tiled-machine fixture
 
+The checked-in v1 JSON preserves the original area limits and benchmark
+mesh. The current generator writes v2 with the MFEMM block diameters.
+Use a separate output file for new runs. See the [mesh-size migration
+notes](../../../docs/native-session-options.md#block-mesh-size).
+
 `generate_tiled_machine_fixture.m` (this directory) decomposes the same
 12-pole / 36-slot design into one 60-degree pole-pair rotor tile repeated six
 times and one 10-degree slot tile repeated 36 times, coupled only through the
@@ -151,7 +156,7 @@ addpath('/path/to/xfemm/mfemm/testing/radial_machine');
 generate_radial_machine_fixtures('/path/to/rnfoundry', ...
                                  '/path/to/xfemm/mfemm/testing/radial_machine/data');
 generate_tiled_machine_fixture('/path/to/rnfoundry', ...
-                               '/path/to/xfemm/mfemm/testing/radial_machine/data/radial_machine_tiled.json');
+                               fullfile(tempdir(), 'radial_machine_tiled_v2.json'));
 ```
 
 The generator records no external revision in its output; update the RNFoundry

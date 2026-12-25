@@ -5,12 +5,44 @@ Start with the ordinary solver. The additional methods below are
 implementation across C++, Python, MATLAB and GNU Octave. Selecting
 a method never changes the mesher or the selected linear backend.
 
-Existing `.fem` and tiled JSON v1 defaults still apply. In particular,
+Existing `.fem` and tiled JSON solver defaults still apply. In particular,
 native instancing and warm starts are off when omitted. Tiled files
 use Tangle. N5 adds no file keys and writes no solver options to the
 input or [meshed-template cache](meshed-template-cache.md). Keep the
-same v1 file to compare methods. The public C++ headers have changed,
+same file to compare methods. The public C++ headers have changed,
 so rebuild bindings and any external C++ clients.
+
+## Block mesh size
+
+In tiled-magnetic JSON version 2, use `tiles[].geometry.labels[].meshDiameter`
+in the model's length units. This matches the fourth block-label column
+in a magnetic `.fem` file. For example, a 0.5 mm mesh size in a model
+drawn in metres is `"meshDiameter": 0.0005`. The corresponding area limit
+is πd²/4, about 1.9635 × 10⁻⁷ m². Omit the field or supply a nonpositive
+number for automatic sizing. This limit applies to a region. Arc step,
+segment length and air-gap interface resolution are separate controls.
+
+MATLAB and Octave callers pass the diameter to the historically named
+`BlockLabels.MaxArea` field for both paths. `tiledmodel_mfemm` writes v2.
+Rebuild the session MEX or Python extension before loading v2 files with
+an older installation. C++ callers working directly with `TileLabel::maxArea`
+or `CBlockLabel::MaxArea` still supply an **area** in squared model units.
+The JSON and FEMM readers perform the conversion on input.
+
+### Migrating existing models
+
+- Reading a v1 file keeps its `maxArea` values in squared model units.
+  To preserve that mesh limit, load it and use `saveTiledModelJson` to
+  write v2, or convert positive areas with `meshDiameter = 2 * sqrt(maxArea / pi)`.
+  Use a nonpositive diameter for automatic sizing.
+- Earlier `tiledmodel_mfemm` versions copied the MFEMM diameter directly
+  into v1 `maxArea`. To recover the **intended** size, regenerate from
+  the original MFEMM problem. Remove any manual diameter-to-area workaround.
+  Use a fresh template cache path when the mesh settings change. This
+  correction can change element counts and computed torques.
+- Set `xfemm.version` to 2 when authoring a new diameter-based file.
+  A v1 file with `meshDiameter` or a v2 file with `maxArea` is rejected,
+  including labels with both keys.
 
 ## Choose a method
 
@@ -333,7 +365,7 @@ auto linkage = post.GetFluxLinkage(0);
 
 The compact tests use checked-in files without an RNFoundry dependency.
 The C++ test round-trips the v1 ring, motion and 12-pole machine through
-the canonical JSON writer. The scripting tests also check that file
+the v2 JSON writer. The scripting tests also check that file
 contents are unchanged after analysis. The physical accuracy controls
 remain in [N4](benchmarks/nonlinear-motion.md).
 
@@ -397,7 +429,9 @@ with FemmSession("generated.json", rotor_frame=True, template_cache="generated.m
         print(status, s.gapintegral(gap, 1), s.gapintegral(gap, 0), s.result()["fluxLinkage"])
 ```
 
-The Octave 9.4 generator produced the same v1 model as the checked-in
+The current generator writes v2 with corrected diameters. Keep its output
+separate from the pinned v1 benchmarks. In the historical N5 check,
+the Octave 9.4 generator produced the same v1 model as the checked-in
 fixture except for four y coordinates differing by less than 1e−18 m.
 The generated file's SHA-256 was
 `70e1ea92a67d4959942bf7f901af43bf30eca52a6def8158bf45768a0e65b165`.

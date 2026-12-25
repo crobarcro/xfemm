@@ -4,6 +4,10 @@ The Python package provides one stateful class, `xfemm.FemmSession`. It loads
 a magnetic `.fem` problem or a tiled-magnetic `.json` model, meshes and solves
 it through xfemm's C++ session, and exposes NumPy results.
 
+For new tiled JSON set `xfemm.version` to 2 and specify each block's
+`meshDiameter` in model length units. Version 1 files keep `maxArea`
+in squared units. See the [mesh-size migration notes](../docs/native-session-options.md#block-mesh-size).
+
 ```python
 from xfemm import FemmSession
 

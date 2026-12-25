@@ -31,7 +31,7 @@ function [FemmProblem, seginds, nodeinds, blockind, nodeids, labelloc] = addrect
 %   the region. It can contain the following fields:
 % 
 %   BlockType      Name of material property associated with block
-%   MaxArea        Maximum desired triangle area throughout block
+%   MaxArea        Mesh diameter in model units (nonpositive for automatic)
 %   InCircuit      Name of circuit properties associated with block
 %   MagDir         Magnetization direction
 %   InGroup        Group number of the block

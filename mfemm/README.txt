@@ -84,10 +84,16 @@ improvements to the author for inclusion in the package.
 Authoring tiled magnetic models
 ------------------------------
 Use tiledmodel_mfemm to combine planar mfemm problems into a tiled-magnetic
-v1 model. Run tiled_ring_example for a complete 36-slot example. Encode
+v2 model. Run tiled_ring_example for a complete 36-slot example. Encode
 the returned structure with jsonencode, save it as a .json file and pass
 the filename to xfemm.femmsession. The radial machine fixture generator
 shows how to add rotor/stator air-gap coupling and winding overrides.
+
+BlockLabels.MaxArea is a mesh diameter in model units for both .fem and
+tiled output. Use a nonpositive value for automatic sizing. New JSON uses
+meshDiameter. Existing v1 JSON retains maxArea in squared model units.
+Regenerate older MFEMM exports from the original problem to apply the
+corrected sizes. See ../docs/native-session-options.md for migration details.
 
 Native instanced sessions
 

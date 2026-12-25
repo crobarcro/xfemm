@@ -83,10 +83,15 @@ public:
     CBlockLabel();
     virtual ~CBlockLabel() {}
 
+    /** Convert a FEMM block mesh diameter to the internal area limit. */
+    static double areaFromDiameter(double diameter);
+    /** Return the FEMM block mesh diameter, or -1 for automatic sizing. */
+    static double diameterFromArea(double area);
+
     std::shared_ptr<FemmProblem> problem;
 
     double x,y;
-    double MaxArea;  ///< desired mesh size
+    double MaxArea;  ///< Maximum element area in squared model units, nonpositive for automatic.
     int InGroup;     ///< number of the group
     bool IsExternal; ///< is located in external region
 

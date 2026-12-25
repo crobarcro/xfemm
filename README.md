@@ -167,6 +167,8 @@ systems and node ordering are unchanged.
 
 For planar magnetostatic machines, a tiled mesh stores repeated rotor and
 stator pieces once. Use a Tangle-enabled build and a tiled JSON model.
+Tiled JSON v2 uses the same [block mesh diameter](docs/native-session-options.md#block-mesh-size)
+as a conventional `.fem` file. Existing v1 files retain their area limits.
 The [session guide](docs/native-session-options.md) includes Python,
 MATLAB and Octave examples, build instructions and supported combinations.
 See the [performance report](docs/benchmarks/performance-guide.md) for

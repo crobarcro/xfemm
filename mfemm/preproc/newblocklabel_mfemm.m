@@ -15,7 +15,7 @@ function BlockLabel = newblocklabel_mfemm(x, y, varargin)
 %   x              x-coordinate of label
 %   y              y-coordinate of label
 %   BlockType      Name of material property associated with block
-%   MaxArea        Maximum desired triangle area throughout block
+%   MaxArea        Mesh diameter in model units (nonpositive for automatic)
 %   InCircuit      Name of circuit properties associated with block
 %   MagDir         Magnetization direction
 %   InGroup        Group number of the block
