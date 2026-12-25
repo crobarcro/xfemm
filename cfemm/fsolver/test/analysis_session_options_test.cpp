@@ -64,12 +64,13 @@ void annular(const char *file, bool outer)
                           "incorrect rigid side");
         }
     }
-    for (int i=0; i<3; ++i) {
+    for (int i=0; i<4; ++i) {
         bool rejected = false;
         try {
             if (i==0) move(.01,0.,true,3.);
             if (i==1) s->setAnnularDisplacement(.03,outside,0.,0.,outer);
             if (i==2) s->setAirGapAngle(gap,1.,0.);
+            if (i==3) s->setAnnularDisplacement(.001,.003,.0003,0.,outer);
         } catch (const std::exception &) { rejected = true; }
         requireMotion(rejected && s->logicalView()==displaced, "bad movement changed geometry");
         s->validateTrial(first);

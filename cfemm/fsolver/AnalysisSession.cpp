@@ -515,6 +515,8 @@ void AnalysisSession::makeConformingGap(AirGapId id, MaterialId air, unsigned la
                                          mesh::DisplacementLimits limits)
 {
     using namespace mesh;
+    m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+    m_diagnostics.validationSeconds = 0.;
     requireAirGap(id);
     if (!m_instanced || !m_pendingTransforms.empty() || !m_instanced->displacements.empty() ||
         m_instanced->airGapCouplings.size() != 1 || !m_instanced->periodicClosures.empty() ||
@@ -616,7 +618,12 @@ void AnalysisSession::buildStrip(mesh::InstancedMesh &m, const GapReference &ref
                 x = c*u-s*y;
                 y = s*u+c*y;
             }
-            const auto j = std::llround((std::atan2(y,x)-(inner ? loAngle : hiAngle))/step);
+            const double phase = std::atan2(y,x)-(inner ? loAngle : hiAngle);
+            const auto j = std::llround(phase/step);
+            const double radius = inner ? gap.innerRadiusMetres : gap.outerRadiusMetres;
+            if (std::abs(phase-j*step)*radius > InstancedMeshWeldToleranceMetres ||
+                std::abs(std::hypot(x,y)-radius) > InstancedMeshWeldToleranceMetres)
+                throw std::invalid_argument("expected uniformly spaced circular traces");
             const MeshIndex column = (j+(inner ? 0 : shift)+4LL*static_cast<long long>(count))%count;
             auto &previous = seen[column+(inner ? 0 : count)];
             if (previous != InvalidMeshIndex && previous != global)
@@ -711,6 +718,11 @@ void AnalysisSession::checkAnnularAir(const mesh::InstancedMesh &m, double inner
             }
             if (!inside && !outside)
                 throw std::invalid_argument("deformable annulus intersects non-air elements");
+            if (m_gapReference) {
+                const auto &gap = m_gapReference->coupling;
+                if ((t != gap.innerTemplate || !inside) && (t != gap.outerTemplate || !outside))
+                    throw std::invalid_argument("collar does not separate the two rigid assemblies");
+            }
         }
     }
 }
@@ -719,6 +731,7 @@ void AnalysisSession::setAnnularDisplacement(double inner, double outer, double 
                                               bool movingOuter, bool seed, std::optional<double> angle)
 {
     m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+    m_diagnostics.validationSeconds = 0.;
     if (!m_instanced || !m_instanced->airGapCouplings.empty() || !m_instanced->periodicClosures.empty() ||
         m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
         throw std::invalid_argument("annular motion requires a conforming full planar static mesh");
@@ -796,6 +809,8 @@ void AnalysisSession::setInstanceTransform(std::size_t instance,
     if (!transform.isFinite())
         throw std::invalid_argument("instance transform must be finite");
     const auto &old = m_instanced->instances[instance].transform;
+    if (m_gapReference && !samePlacement(old, transform))
+        throw std::logic_error("use absolute annular motion on a conforming strip");
     if (samePlacement(old, transform))
         m_pendingTransforms.erase(instance);
     else
