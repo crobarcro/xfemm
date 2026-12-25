@@ -20,7 +20,7 @@ void roundTrip(const char *file)
     requireMotion(tiled::loadTiledModelJson(source.str(), model, errors), "cannot load v1 model");
     const auto canonical = tiled::saveTiledModelJson(model);
     requireMotion(tiled::loadTiledModelJson(canonical, copy, errors) &&
-                  tiled::saveTiledModelJson(copy) == canonical, "unstable v1 round trip");
+                  tiled::saveTiledModelJson(copy) == canonical, "unstable v2 serialization after v1 import");
 }
 
 void motion(const char *file)

@@ -1,5 +1,6 @@
 #include "TiledModelJson.h"
 
+#include "CBlockLabel.h"
 #include "Json.h"
 
 #include <algorithm>
@@ -12,7 +13,7 @@ namespace {
 
 using json::Value;
 
-constexpr int TiledFormatVersion = 1;
+constexpr int TiledFormatVersion = 2;
 constexpr const char *TiledFormatName = "tiled-magnetic";
 
 std::string lower(std::string text)
@@ -234,6 +235,7 @@ private:
     TiledModel &m_model;
     std::vector<TiledDiagnostic> &m_errors;
     bool m_ok = true;
+    bool m_legacyAreas = false;
 
     void fail(TiledDiagnosticCategory category, const std::string &tile,
               const std::string &object, const std::string &message)
@@ -256,12 +258,13 @@ private:
                  "unexpected format name; expected tiled-magnetic");
             return false;
         }
-        int version = 0;
-        if (!isInt(*header, "version", version) || version != TiledFormatVersion) {
+        double version = 0;
+        if (!isNumber(*header, "version", version) || (version != 1 && version != TiledFormatVersion)) {
             fail(TiledDiagnosticCategory::UnsupportedVersion, {}, {},
                  "unsupported tiled format version");
             return false;
         }
+        m_legacyAreas = version == 1;
         return true;
     }
 
@@ -486,6 +489,30 @@ private:
         return names;
     }
 
+    void loadMeshSize(const Value &label, const std::string &tile, TileLabel &out)
+    {
+        // Never silently ignore a size from another format version.
+        const char *key = m_legacyAreas ? "maxArea" : "meshDiameter";
+        const char *other = m_legacyAreas ? "meshDiameter" : "maxArea";
+        if (label.find(other)) {
+            fail(TiledDiagnosticCategory::FileFormatError, tile, out.name,
+                 std::string("unexpected ") + other + " for this tiled version, use " + key);
+            return;
+        }
+        if (!label.find(key))
+            return; // automatic sizing
+        double size = 0.;
+        if (!isNumber(label, key, size) || !std::isfinite(size)) {
+            fail(TiledDiagnosticCategory::FileFormatError, tile, out.name,
+                 std::string(key) + " must be a finite number");
+            return;
+        }
+        out.maxArea = m_legacyAreas ? size : CBlockLabel::areaFromDiameter(size);
+        if (size > 0. && (!std::isfinite(out.maxArea) || out.maxArea == 0.))
+            fail(TiledDiagnosticCategory::FileFormatError, tile, out.name,
+                 "meshDiameter is outside the supported area range");
+    }
+
     void loadTiles(const Value *array)
     {
         if (!array || !array->isArray()) {
@@ -592,7 +619,7 @@ private:
                     isInt(label, "turns", out.turns);
                     isNumber(label, "magDir", out.magDir);
                     isString(label, "magDirFctn", out.magDirFctn);
-                    isNumber(label, "maxArea", out.maxArea);
+                    loadMeshSize(label, tile.name, out);
                     isInt(label, "group", out.group);
                     isBool(label, "hole", out.hole);
                     tile.geometry.labels.push_back(std::move(out));
@@ -773,7 +800,7 @@ Value tileToJson(const TiledModel &model, const Tile &tile)
         value.set("magDir", Value::number(label.magDir));
         if (!label.magDirFctn.empty())
             value.set("magDirFctn", Value::string(label.magDirFctn));
-        value.set("maxArea", Value::number(label.maxArea));
+        value.set("meshDiameter", Value::number(CBlockLabel::diameterFromArea(label.maxArea)));
         if (label.group != 0)
             value.set("group", Value::number(label.group));
         if (label.hole)

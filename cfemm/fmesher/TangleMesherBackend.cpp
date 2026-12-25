@@ -4,6 +4,7 @@
 #include "TangleMeshConverter.h"
 
 #include "CArcSegment.h"
+#include "CBlockLabel.h"
 #include "CBoundaryProp.h"
 #include "CMaterialProp.h"
 #include "CSegment.h"
@@ -268,7 +269,6 @@ TemplateBuild buildRotationalTemplate(const femm::FemmProblem &problem,
  */
 ::FemProblem toTangleProblem(const femm::FemmProblem &problem)
 {
-    constexpr double Pi = 3.141592653589793238462643383279502884;
     ::FemProblem out;
     out.isMagnetics = problem.filetype == femm::FileType::MagneticsFile;
     out.minAngle = problem.MinAngle;
@@ -332,8 +332,7 @@ TemplateBuild buildRotationalTemplate(const femm::FemmProblem &problem,
         converted.x = label->x;
         converted.y = label->y;
         converted.blockType = label->BlockType + 1;
-        converted.maxAreaDiameter =
-            label->MaxArea > 0 ? std::sqrt(4.0 * label->MaxArea / Pi) : -1.0;
+        converted.maxAreaDiameter = femm::CBlockLabel::diameterFromArea(label->MaxArea);
         converted.inCircuit = label->InCircuit >= 0 ? label->InCircuit + 1 : 0;
         converted.magDir = label->MagDir;
         converted.group = label->InGroup;

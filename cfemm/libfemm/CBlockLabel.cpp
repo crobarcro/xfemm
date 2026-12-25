@@ -48,7 +48,16 @@
 using namespace std;
 using namespace femm;
 
-// CBlockLabel construction
+double CBlockLabel::areaFromDiameter(double diameter)
+{
+    return diameter > 0. ? diameter * (PI * diameter / 4.) : 0.;
+}
+
+double CBlockLabel::diameterFromArea(double area)
+{
+    return area > 0. ? 2. * std::sqrt(area / PI) : -1.;
+}
+
 CBlockLabel::CBlockLabel()
     : x(0.)
     , y(0.)
@@ -128,10 +137,7 @@ CMBlockLabel CMBlockLabel::fromStream(istream &input, ostream &, std::shared_ptr
     inputStream >> prop.BlockType;
     prop.BlockType--;
     inputStream >> prop.MaxArea;
-    if (prop.MaxArea<=0)
-        prop.MaxArea = 0;
-    else
-        prop.MaxArea *= PI * prop.MaxArea / 4.;
+    prop.MaxArea = areaFromDiameter(prop.MaxArea);
     inputStream >> prop.InCircuit;
     prop.InCircuit--;
     inputStream >> prop.MagDir;
@@ -163,7 +169,7 @@ void CMBlockLabel::toStream(ostream &out) const
 
     out << x << "\t" << y
         << "\t" << (BlockType+1)
-        << "\t" << ((MaxArea>0) ? sqrt(4.*MaxArea/PI) : -1)
+        << "\t" << diameterFromArea(MaxArea)
         << "\t" << (InCircuit+1)
         << "\t" << MagDir
         << "\t" << InGroup
@@ -203,10 +209,7 @@ CHBlockLabel CHBlockLabel::fromStream(istream &input, ostream &, std::shared_ptr
     input >> prop.BlockType;
     prop.BlockType--;
     input >> prop.MaxArea;
-    if (prop.MaxArea<=0)
-        prop.MaxArea = 0;
-    else
-        prop.MaxArea *= PI * prop.MaxArea / 4.;
+    prop.MaxArea = areaFromDiameter(prop.MaxArea);
     input >> prop.InGroup;
 
     int extDefault;
@@ -231,7 +234,7 @@ void CHBlockLabel::toStream(ostream &out) const
 
     out << x << "\t" << y
         << "\t" << (BlockType+1)
-        << "\t" << ((MaxArea>0) ? sqrt(4.*MaxArea/PI) : -1)
+        << "\t" << diameterFromArea(MaxArea)
         << "\t" << InGroup
         << "\t" << extDefault
         <<"\n";
@@ -271,10 +274,7 @@ CSBlockLabel CSBlockLabel::fromStream(istream &input, ostream &, std::shared_ptr
     prop.BlockType--;
     // BlockTypeName is set by FemmProblem::updateLabelsFromIndex()
     inputStream >> prop.MaxArea;
-    if (prop.MaxArea<=0)
-        prop.MaxArea = 0;
-    else
-        prop.MaxArea *= PI * prop.MaxArea / 4.;
+    prop.MaxArea = areaFromDiameter(prop.MaxArea);
     inputStream >> prop.InGroup;
 
     int extDefault = 0;
@@ -299,7 +299,7 @@ void CSBlockLabel::toStream(ostream &out) const
 
     out << x << "\t" << y
         << "\t" << (BlockType+1)
-        << "\t" << ((MaxArea>0) ? sqrt(4.*MaxArea/PI) : -1)
+        << "\t" << diameterFromArea(MaxArea)
         << "\t" << InGroup
         << "\t" << extDefault;
     out << "\n";

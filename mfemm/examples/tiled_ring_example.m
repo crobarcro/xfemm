@@ -22,8 +22,10 @@ function model = tiled_ring_example ()
     p = addsegments_mfemm (p, [0 2], [1 3], 'BoundaryMarker', seam);
     p = addarcsegments_mfemm (p, 1, 3, 10, 'MaxSegDegrees', 2, 'BoundaryMarker', outer);
     p = addarcsegments_mfemm (p, 2, 0, 10, 'MaxSegDegrees', 2);
+    % Match the v1 fixture's area limit of 1e-4 square metres.
+    diameter = sqrt (4 * 1e-4 / pi);
     p = addblocklabel_mfemm (p, 0.055, 0.004, 'BlockType', 'steel', ...
-                            'InCircuit', 'phase', 'Turns', 1, 'MaxArea', 1e-4);
+                            'InCircuit', 'phase', 'Turns', 1, 'MaxArea', diameter);
     tile = struct ('name', 'slot', 'problem', p, 'count', 36, 'seamBoundary', seam);
     model = tiledmodel_mfemm ({tile});
 end

@@ -1,5 +1,5 @@
 function meshsize = choosemesharea_mfemm(w, h, fraction)
-% chooses a suitible mesh area constraint for a rectangular region
+% Choose a block mesh diameter in model units for a rectangular region.
 
 % Copyright 2012 Richard Crozier
 % 

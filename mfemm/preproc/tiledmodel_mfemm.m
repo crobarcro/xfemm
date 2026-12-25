@@ -1,5 +1,5 @@
 function model = tiledmodel_mfemm (tiles, couplings, overrides)
-%TILEDMODEL_MFEMM Build a tiled-magnetic v1 model from planar mfemm tiles.
+%TILEDMODEL_MFEMM Build a tiled-magnetic v2 model from planar mfemm tiles.
 %
 %   model = tiledmodel_mfemm (tiles)
 %   model = tiledmodel_mfemm (tiles, couplings, overrides)
@@ -9,9 +9,11 @@ function model = tiledmodel_mfemm (tiles, couplings, overrides)
 %   name. Optional fields are airGapBoundary, center ([0 0] metres) and
 %   closure ('closed', 'periodic' or 'antiperiodic'). Geometry must use
 %   metres. Use planar magnetostatics with common depth and mesh settings.
-%   Point properties are unsupported.
+%   Point properties are unsupported. As in writefemmfile, BlockLabels.MaxArea
+%   specifies a mesh diameter in model units. Nonpositive values select
+%   automatic sizing. The v2 JSON field is meshDiameter.
 %
-%   COUPLINGS and OVERRIDES are cell arrays of tiled-magnetic v1 records.
+%   COUPLINGS and OVERRIDES are cell arrays of tiled-magnetic v2 records.
 %   Circuit labels are named coil1, coil2, ... in circuit-bearing label
 %   order. Other label names are labelN with N the original one-based
 %   block label index. The radial machine fixture generator is a complete
@@ -30,7 +32,7 @@ function model = tiledmodel_mfemm (tiles, couplings, overrides)
         error ('xfemm:TiledInputs', 'Supply a nonempty tile list and cell arrays of records.');
     end
 
-    model.xfemm = struct ('format', 'tiled-magnetic', 'version', 1);
+    model.xfemm = struct ('format', 'tiled-magnetic', 'version', 2);
     model.problem = problem_settings (tiles{1}.problem);
     model.pointProps = {};
     model.boundaries = {};
@@ -192,9 +194,10 @@ function out = labels_json (problem)
         else
             labelName = sprintf ('label%d', k);
         end
+        validateattributes (label.MaxArea, {'numeric'}, {'scalar','real','finite'});
         entry = struct ('name', labelName, ...
                         'x', label.Coords(1), 'y', label.Coords(2), ...
-                        'turns', label.Turns, 'maxArea', label.MaxArea, ...
+                        'turns', label.Turns, 'meshDiameter', label.MaxArea, ...
                         'group', label.InGroup);
         if isfield (label, 'BlockType') && ischar (label.BlockType) ...
                 && ~isempty (label.BlockType)
