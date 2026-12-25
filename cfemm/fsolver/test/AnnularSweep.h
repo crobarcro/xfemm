@@ -42,6 +42,15 @@ void annularSweep(const std::string &input, const std::string &external,
     const auto elapsed = [](Clock::time_point t) {
         return std::chrono::duration<double>(Clock::now()-t).count();
     };
+    const std::vector<std::string> modes{"cold","warm","redraw","fine-warm","screen","band","thin",
+        "nonlinear","nonlinear-warm","redraw-nonlinear","nonlinear-gram-warm",
+        "wave","redraw-wave","work-warm","fine-wave","redraw-refine","fine-work-warm"};
+    check(std::find(modes.begin(),modes.end(),mode) != modes.end() &&
+          first >= -1 && first <= 100 && last >= 0 && last <= 360,
+          "unknown annular mode or invalid range");
+    const bool gram = mode == "nonlinear-gram-warm";
+    const bool thin = mode == "thin";
+    const bool band = mode == "band" || thin;
     const bool wave = mode.find("wave") != std::string::npos;
     const bool work = mode.find("work") != std::string::npos;
     const bool redraw = mode.find("redraw") == 0;
@@ -75,19 +84,24 @@ void annularSweep(const std::string &input, const std::string &external,
         }
         auto meshed = fmesher::meshTiledModel(model,mesher,sizing);
         check(meshed.ok,"failed to mesh gap fixture");
+        if (band)
+            for (auto &label : meshed.instanced.templateLabels.at(
+                     meshed.instanced.airGapCouplings.at(0).innerTemplate))
+                if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex();
         backend = std::make_shared<FSolverAnalysisBackend>();
         backend->setTemplateOrdering(true);
         backend->setNativeStiffnessCache(true);
         backend->setNativeVolumeBatching(true);
-        backend->setNativeMultigrid(default_backend_kind() == BackendKind::Petsc);
+        backend->setNativeMultigrid(!gram && default_backend_kind() == BackendKind::Petsc);
         session = std::make_unique<AnalysisSession>(ModelDefinition(sessionProblem(model)),backend);
         session->setInstancedMesh(std::move(meshed.instanced));
         session->setNativeInstanced(true);
-        if (mode != "band")
+        if (!band)
             session->makeConformingGap(session->model().airGap(name), session->model().material("Air"),
                                        layers,false,angle);
         session->setNativeWarmStart(true);
         if (!nonlinear) session->setNativeSolver("linear");
+        if (gram) session->setNativeSolver("newton-gram");
         drive(*session);
     }
     double meshTime = elapsed(start);
@@ -131,8 +145,8 @@ void annularSweep(const std::string &input, const std::string &external,
             meshTime = elapsed(start);
         } else {
             try {
-                if (mode == "band") {
-                    AnalysisSession::RotorMotion motion{.056501,.05716666666666667-1.e-6};
+                if (band) {
+                    AnalysisSession::RotorMotion motion{.056501,model.couplings.at(0).innerRadiusMetres-1.e-6};
                     motion.staticX = dx;
                     session->setEccentricPosition(session->model().airGap(name),motion,angle);
                 } else session->setAnnularDisplacement(.056501,.058499,dx,dy,false,warm,angle);
@@ -162,23 +176,41 @@ void annularSweep(const std::string &input, const std::string &external,
             check(post.OpenNativeDocument(session->model().problem(),*backend),"opening bridge solution");
             if (nonlinear) checkSteel(model,solver);
         }
-        check(post.agelist.empty(),"unexpected sliding elements");
+        check(post.agelist.size() == (band ? 1u : 0u),"unexpected sliding elements");
         for (auto &b : post.blocklist) b.IsSelected = true;
-        const double energy = post.BlockIntegral(2).re, coenergy = post.BlockIntegral(17).re;
-        for (auto &b : post.blocklist) {
-            const auto &mat = post.blockproplist.at(b.BlockType);
-            b.IsSelected = std::hypot(b.x-dx,b.y-dy) < .0565 && (mat.H_c || mat.BHpoints || mat.BlockName=="1117 Steel");
+        double energy = post.BlockIntegral(2).re, coenergy = post.BlockIntegral(17).re;
+        double fx, fy, torque;
+        if (band) {
+            CComplex stored, x, y;
+            check(post.gapTimeAvgStoredEnergyIntegral(name,stored) == FPProcError::NoError &&
+                  post.gapDCTorqueIntegral(name,torque) == FPProcError::NoError &&
+                  post.gapDCForceIntegral(name,x,y) == FPProcError::NoError,"missing AGE load");
+            fx = x.re;
+            fy = y.re;
+            energy += stored.re;
+            coenergy += stored.re;
+        } else {
+            for (auto &b : post.blocklist) {
+                const auto &mat = post.blockproplist.at(b.BlockType);
+                b.IsSelected = std::hypot(b.x-dx,b.y-dy) < .0565 &&
+                               (mat.H_c || mat.BHpoints || mat.BlockName=="1117 Steel");
+            }
+            check(post.MakeMask() && post.bHasMask,"missing stress mask");
+            fx = post.BlockIntegral(18).re;
+            fy = post.BlockIntegral(19).re;
+            torque = post.BlockIntegral(22).re;
         }
-        check(post.MakeMask() && post.bHasMask,"missing stress mask");
-        const double fx = post.BlockIntegral(18).re, fy = post.BlockIntegral(19).re;
-        const double torque = post.BlockIntegral(22).re;
-        const auto derivative = redraw ? CComplex(NAN,NAN) : annularWork(post,dx,dy);
+        const auto derivative = (redraw || band) ? CComplex(NAN,NAN) : annularWork(post,dx,dy);
         double peak = 0.;
         for (const auto &e : post.meshelem)
             if (post.blockproplist.at(post.blocklist.at(e.lbl).BlockType).BHpoints)
                 peak = std::max(peak,std::hypot(e.B1.re,e.B2.re));
         const auto &stats = solver.planarStatistics;
         const auto &attempt = backend->nativeSolveReport();
+        const auto counters = backend->nativeStatistics();
+        const auto &accepted = counters.coldRetry ? attempt.coldRetry : attempt.first;
+        std::size_t symbolic = 0;
+        for (const auto &step : accepted.newtonSteps) symbolic += step.symbolicBuilds;
         std::cout << "load percent=" << percent << " nodes=" << post.meshnode.size()
                   << " elements=" << post.meshelem.size() << " fx=" << fx << " fy=" << fy
                   << " torque_O=" << torque << " torque_C=" << torque-dx*fy+dy*fx
@@ -191,6 +223,10 @@ void annularSweep(const std::string &input, const std::string &external,
                   << " orderings=" << backend->preparationWork().orderings
                   << " seeded=" << attempt.first.seedUsed
                   << " retry=" << (attempt.coldRetry.status != NativeStaticSolveReport::Status::NotRun)
+                  << " factor_builds=" << counters.factorBuilds << " factor_hits=" << counters.factorHits
+                  << " symbolic_builds=" << symbolic << " symbolic_hits=" << counters.symbolicHits
+                  << " gram_patterns=" << counters.gramPatterns << " h1_reuses=" << accepted.stiffnessReuses
+                  << " batches=" << accepted.volumeBatches
                   << " trial_T=" << attempt.first.peakIsotropicB << std::endl;
     }
 }

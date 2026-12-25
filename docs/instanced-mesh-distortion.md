@@ -6,7 +6,10 @@ Use [rigid poses](#j1-rigid-motion-about-a-declared-centre) or
 The full-machine test moves a rigid rotor inside a conforming air mesh.
 For rotation use [K1–K4](#k1-circular-interface) and the
 [K6 load checks](benchmarks/eccentric-machine.md). The sliding interface
-itself stays circular and concentric. A mapped interface remains deferred.
+itself stays circular and concentric. For wider motion see the
+[conforming session API](annular-motion.md), the
+[mapped weak form](benchmarks/mapped-strip.md) and the
+[full-ring validation](benchmarks/annular-sweep.md).
 
 ## What changes with the motion
 
@@ -280,8 +283,9 @@ Validate both radii about the declared centre, angular ordering and spacing,
 periodic endpoints, arc length, ring cardinalities and all quadrature
 references. Keep the two traces algebraically distinct. Exercise fractional
 steps, negative angles and wraparound. If no circular band fits, use a
-validated meshed-air case or report the limitation. K5 would need its own
-mapped weak form, integration weights and force recovery. Substituting a
+validated meshed-air case or report the limitation. The [K5 strip study](benchmarks/mapped-strip.md)
+derives a mapped weak form, integration weights and force recovery for
+matching counts. A general nonmatching sliding interface remains open. Substituting a
 local gap width into the circular coefficient is insufficient.
 
 ## Physics and verification
