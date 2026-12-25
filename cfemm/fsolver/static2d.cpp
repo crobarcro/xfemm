@@ -1119,7 +1119,7 @@ int FSolver::WriteStatic2D(femm::LinearSystemBackend<double> &L)
         // include A from previous solution if this is an incremental permeability problem
 		if (!Aprev.empty ())
         {
-            fprintf(fp, "%.17g\n", Aprev[i]);
+            fprintf(fp, "\t%.17g\n", Aprev[i]);
         }
 		else
         {
@@ -1131,7 +1131,11 @@ int FSolver::WriteStatic2D(femm::LinearSystemBackend<double> &L)
 
     for(i = 0; i<NumEls; i++)
     {
-        fprintf(fp,"%i\t%i\t%i\t%i\n",meshele[i].p[0],meshele[i].p[1],meshele[i].p[2],meshele[i].lbl);
+        const auto &element = meshele[i];
+        fprintf(fp,"%i\t%i\t%i\t%i", element.p[0], element.p[1], element.p[2], element.lbl);
+        if (!Aprev.empty())
+            fprintf(fp, "\t%.17g", element.Jprev);
+        fprintf(fp, "\n");
     }
 
     /*

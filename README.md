@@ -151,40 +151,6 @@ lists for memory-constrained runs or reference comparisons. Set it to
 `packed` or leave it unset for the default. Complex solvers, PETSc linear
 systems and node ordering are unchanged.
 
-## Tiled meshes and repeated magnetic solves
-
-For planar magnetostatic machines, a tiled mesh stores repeated rotor and
-stator pieces once. Use a Tangle-enabled build and a tiled JSON model.
-The [session guide](docs/native-session-options.md) includes Python,
-MATLAB and Octave examples, build instructions and supported combinations.
-See the [performance report](docs/benchmarks/performance-guide.md) for
-matched coarse and dense sector, full-ring and eccentric machine timings,
-iteration counts and peak memory.
-
-Start with `setNativeInstanced(true)` and the default `ordinary` method.
-Use `setNativeSolver` to select an alternative for this session.
-
-| Problem | Methods to consider |
-|---|---|
-| Linear materials | `linear` checks the full residual. `explicit` and `implicit` eliminate tile interiors and solve for interface values. |
-| Nonlinear steel | `newton` performs exact elimination. `hybrid` keeps nonlinear regions global. `lagged` uses earlier factors to precondition the current equations. |
-| Nonlinear steel with a direct interface solve | `newton-amd` uses panels locally. `newton-gram` uses sparse Gram products. Both use CHOLMOD on the tile interface. |
-
-The two direct methods require `-DXFEMM_ENABLE_NEWTON_CHOLMOD=ON` in
-CMake or `'UseNewtonCholmod', true` in `mfemm_setup` on glibc Linux.
-The Gram path also needs METIS. Unsupported selections raise an error.
-The experimental traversal and extraction switches in the report are
-benchmark options, separate from the session methods.
-
-Use `setTemplateOrdering` before the first solve. Enable
-`setNativeWarmStart` for eligible repeats, `setNativeStiffnessCache`
-for reusable stiffness terms and `setNativeVolumeBatching` for batched
-assembly. For the ordinary PETSc path, `setNativeMultigrid` enables
-[reusable GAMG interpolation](docs/native-multigrid.md). After a solve,
-`machineOutputs` reads circuit quantities and optional air-gap loads
-without expanding the mesh. It works without CHOLMOD. All these
-optimisations are opt-in. Existing solver and mesher defaults remain unchanged.
-
 ## Compiling Matlab Interface
 
 Detailed instructions for compiling the Matlab inteface can be found in
