@@ -23,6 +23,73 @@ void roundTrip(const char *file)
                   tiled::saveTiledModelJson(copy) == canonical, "unstable v2 serialization after v1 import");
 }
 
+void annular(const char *file, bool outer)
+{
+    auto backend = std::make_shared<FSolverAnalysisBackend>();
+    auto s = AnalysisSession::fromTiledModelFile(file, backend);
+    s->setNativeInstanced(true);
+    s->setNativeWarmStart(true);
+    backend->setTemplateOrdering(true);
+    const auto gap = s->model().airGap("band");
+    s->makeConformingGap(gap,s->model().material("air"),2,outer);
+    s->setCircuitCurrent(s->model().circuit("field"),60.);
+    s->setCircuitCurrent(s->model().circuit("armature"),36.);
+    s->setCircuitCurrent(s->model().circuit("slot"),31.);
+    const double inner = .04001, outside = .04790;
+    const auto move = [&](double dx, double dy, bool seed, double degrees=0.) {
+        s->setAnnularDisplacement(inner,outside,dx,dy,outer,seed,degrees);
+    };
+    move(0.,0.,false);
+    const auto reference = s->solve();
+    const auto original = s->logicalView();
+    requireMotion(original->airGaps().empty(), "bridge left an active gap");
+    move(.0003,-.0002,true);
+    const auto first = s->solve();
+    bool stale = false;
+    try { s->validateTrial(reference); } catch (const std::invalid_argument &) { stale = true; }
+    requireMotion(stale && backend->nativeSolveReport().first.seedUsed &&
+                  backend->nativeOrderingBuildCount() == 1, "missing displaced seed or stale trial");
+    const auto displaced = s->logicalView();
+    const auto &instances = s->instancedMesh()->instances;
+    for (std::size_t i=0; i+1<instances.size(); ++i) {
+        const auto &nodes = s->instancedMesh()->templates.at(instances[i].templateIndex).localMesh.nodes;
+        for (std::size_t j=0; j<nodes.size(); ++j) {
+            double x,y,u,v;
+            original->nodeCoordinates(original->nodeFor(i,j),x,y);
+            displaced->nodeCoordinates(displaced->nodeFor(i,j),u,v);
+            const auto r = std::hypot(x,y);
+            if (inner < r && r < outside) continue;
+            const bool moving = (r > outside) == outer;
+            requireMotion(std::hypot(u-x-(moving ? .0003 : 0.),v-y+(moving ? .0002 : 0.)) < 1.e-12,
+                          "incorrect rigid side");
+        }
+    }
+    for (int i=0; i<3; ++i) {
+        bool rejected = false;
+        try {
+            if (i==0) move(.01,0.,true,3.);
+            if (i==1) s->setAnnularDisplacement(.03,outside,0.,0.,outer);
+            if (i==2) s->setAirGapAngle(gap,1.,0.);
+        } catch (const std::exception &) { rejected = true; }
+        requireMotion(rejected && s->logicalView()==displaced, "bad movement changed geometry");
+        s->validateTrial(first);
+    }
+    move(.0003,-.0002,true,7.);
+    s->solve();
+    requireMotion(!backend->nativeSolveReport().first.seedUsed, "angular re-pairing imported old seed");
+    move(.0003,-.0002,false);
+    const auto cold = s->solve();
+    requireMotion(!backend->nativeSolveReport().first.seedUsed, "cold control used seed");
+    const auto &a = first.real->nodal.magneticVectorPotential;
+    const auto &b = cold.real->nodal.magneticVectorPotential;
+    requireMotion(a.size()==b.size(), "changed nodal count");
+    for (std::size_t j=0; j<a.size(); ++j)
+        requireMotion(std::abs(a[j]-b[j]) < 1.e-8, "warm and cold fields differ");
+    move(0.,0.,false);
+    requireMotion(s->logicalView()->identities().geometry==original->identities().geometry,
+                  "round trip changed geometry");
+}
+
 void motion(const char *file)
 {
     using Path = xfemm_test::NewtonPath;
@@ -99,6 +166,8 @@ int main(int argc, char **argv)
 try {
     if (argc != 4) throw std::invalid_argument("expected motion, ring and machine fixtures");
     for (int i = 1; i < argc; ++i) roundTrip(argv[i]);
+    annular(argv[1],false);
+    annular(argv[1],true);
     motion(argv[1]);
     return 0;
 } catch (const std::exception &e) {

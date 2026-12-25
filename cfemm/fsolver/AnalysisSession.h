@@ -120,6 +120,7 @@ enum class Dirty : std::uint32_t {
     NativeWarmStart = 1u << 9,
     MaterialFrames = 1u << 10,
     RegionAssignment = 1u << 11,
+    AnnularSeed = 1u << 12, // one validated edit only, deliberately excluded from All
     All = (1u << 12) - 1
 };
 
@@ -363,6 +364,14 @@ public:
     /** Replace all per-occurrence fields in one validated edit. An empty
      * map restores the current rigid placements. No increments accumulate. */
     void setDisplacements(mesh::Displacements fields);
+    /** Replace an undeformed circular coupling by welded P1 air layers.
+     * Choose the moving side and initial mechanical angle in degrees. */
+    void makeConformingGap(AirGapId, MaterialId, unsigned layers, bool movingOuter = false,
+                           double angle = 0., mesh::DisplacementLimits limits = {});
+    /** Absolute world translation in metres across a centred annulus. */
+    void setAnnularDisplacement(double inner, double outer, double dx, double dy,
+                                bool movingOuter = false, bool seed = false,
+                                std::optional<double> angle = {});
     /** Stationary and rotating offsets in metres. The rotor is held
      * rigid through rotorRadius. The air reaches zero displacement at
      * fixedRadius, at or inside the inner circular trace. */
@@ -483,6 +492,20 @@ private:
     std::uint64_t m_meshTopologyIdentity = 0;
     std::size_t m_meshGenerations = 0;
     std::optional<mesh::InstancedMesh> m_instanced;
+    // Rebuild only the connecting strip on an angular change. Keep the
+    // original placements so neither translation nor rotation accumulates.
+    struct GapReference {
+        AirGapId boundary;
+        MaterialId air;
+        unsigned layers;
+        bool movingOuter;
+        double angle;
+        mesh::AirGapCoupling coupling;
+        std::vector<mesh::RigidTransform2D> transforms;
+    };
+    std::optional<GapReference> m_gapReference;
+    void buildStrip(mesh::InstancedMesh &, const GapReference &) const;
+    void checkAnnularAir(const mesh::InstancedMesh &, double inner, double outer) const;
     std::uint64_t m_installation = 0;
     std::map<std::size_t, mesh::RigidTransform2D> m_pendingTransforms;
     mesh::MeshIdentities m_materializedKeys;

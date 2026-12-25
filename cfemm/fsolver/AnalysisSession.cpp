@@ -355,6 +355,7 @@ std::shared_ptr<const mesh::LogicalMeshView> AnalysisSession::validatePlacement(
 
 void AnalysisSession::meshEdited(Dirty extra, std::shared_ptr<const mesh::LogicalMeshView> validated)
 {
+    m_dirty = static_cast<Dirty>(bits(m_dirty) & ~bits(Dirty::AnnularSeed));
     m_diagnostics.quality = validated ? validated->coordinates().quality() : mesh::DisplacementQuality{};
     m_pendingTransforms.clear();
     m_backend->setGeometryPending(false);
@@ -389,6 +390,7 @@ void AnalysisSession::setInstancedMesh(mesh::InstancedMesh instanced)
         m_diagnostics.placement = AnalysisDiagnostics::Placement::None;
         m_diagnostics.validationSeconds = 0.;
     }
+    m_gapReference.reset();
     m_instanced = std::move(instanced);
     ++m_installation;
     meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames, std::move(validated));
@@ -400,6 +402,7 @@ void AnalysisSession::clearInstancedMesh()
         return;
     if (m_nativeSolver != "ordinary")
         throw std::logic_error("select ordinary before replacing or disabling the native mesh");
+    m_gapReference.reset();
     m_instanced.reset();
     ++m_installation;
     meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames);
@@ -498,6 +501,266 @@ void AnalysisSession::setGroupTransform(const AssemblyGroup &group, const mesh::
         m_diagnostics.placement = AnalysisDiagnostics::Placement::Unchanged;
     m_pendingTransforms.swap(edits);
     commitTransforms();
+}
+
+static bool isGapAir(const CMMaterialProp &material)
+{
+    return material.mu_x == 1. && material.mu_y == 1. && !material.BHpoints &&
+           !material.H_c && !material.J.re && !material.J.im && !material.LamType &&
+           material.LamFill == 1. && !material.Cduct;
+}
+
+void AnalysisSession::makeConformingGap(AirGapId id, MaterialId air, unsigned layers,
+                                         bool movingOuter, double angle,
+                                         mesh::DisplacementLimits limits)
+{
+    using namespace mesh;
+    requireAirGap(id);
+    if (!m_instanced || !m_pendingTransforms.empty() || !m_instanced->displacements.empty() ||
+        m_instanced->airGapCouplings.size() != 1 || !m_instanced->periodicClosures.empty() ||
+        m_parameters.frequency != 0. || m_model.problem().problemType != PLANAR)
+        throw std::invalid_argument("bridge requires an undeformed full planar static ring");
+    const auto gap = m_instanced->airGapCouplings.front();
+    const auto &problem = m_model.problem();
+    const auto &material = dynamic_cast<const CMMaterialProp &>(*problem.blockproplist.at(air.value));
+    if (!isGapAir(material))
+        throw std::invalid_argument("bridge requires linear current-free unit-permeability air");
+    const auto &pose = m_parameters.airGapPositions.at(id);
+    if (problem.lineproplist.at(id.value)->BdryName != gap.boundaryName ||
+        gap.periodicity != SolverMesh::Periodicity::Periodic ||
+        std::abs(gap.totalArcLengthDegrees - 360.) > 1.e-8 ||
+        gap.centerXMetres || gap.centerYMetres || pose.innerAngle || pose.outerAngle ||
+        !std::isfinite(angle) || layers < 1 || layers > 256)
+        throw std::invalid_argument("expected a centred 360 degree periodic gap at zero pose and 1..256 layers");
+
+    GapReference reference{id,air,layers,movingOuter,angle,gap,{}};
+    for (const auto &instance : m_instanced->instances)
+        reference.transforms.push_back(instance.transform);
+    auto candidate = *m_instanced;
+    candidate.displacementLimits = limits;
+    buildStrip(candidate,reference);
+    // Even at zero displacement require the full overlap and quality tests.
+    candidate.displacements.emplace(0,Displacement2D{});
+    setInstancedMesh(std::move(candidate));
+    m_gapReference = std::move(reference);
+}
+
+void AnalysisSession::buildStrip(mesh::InstancedMesh &m, const GapReference &reference) const
+{
+    using namespace mesh;
+    const auto &[id,air,layers,movingOuter,angle,gap,transforms] = reference;
+    const auto &problem = m_model.problem();
+    const auto &material = *problem.blockproplist.at(air.value);
+    if (m.templates.size() != m.templateLabels.size() || m.instances.size() != transforms.size())
+        throw std::invalid_argument("bridge requires labelled annular templates");
+    for (std::size_t i=0; i<m.instances.size(); ++i)
+        m.instances[i].transform = transforms[i];
+    const auto source = checkedPlacement(m);
+    MeshIndex count = 0, outside = 0;
+    for (const auto &instance : m.instances) {
+        const auto t = instance.templateIndex;
+        if (t == gap.innerTemplate)
+            count += m.templates.at(t).seams.at(gap.innerSeam).orderedNodes.size()-1;
+        else if (t == gap.outerTemplate)
+            outside += m.templates.at(t).seams.at(gap.outerSeam).orderedNodes.size()-1;
+        else throw std::invalid_argument("bridge requires two complete annular assemblies");
+    }
+    if (count < 3 || count != outside || count > std::numeric_limits<MeshIndex>::max()/(layers+1))
+        throw std::invalid_argument("bridge requires matching circular trace counts");
+    const double turn = 2.*std::acos(-1.);
+    const auto moving = movingOuter ? gap.outerTemplate : gap.innerTemplate;
+    const double rotation = std::remainder(angle,360.);
+    const double radians = rotation*turn/360.;
+    const double c = std::cos(radians), s = std::sin(radians);
+    const auto first = [&](std::size_t t, std::size_t seam) {
+        for (std::size_t i = 0; i < m.instances.size(); ++i) {
+            if (m.instances[i].templateIndex != t) continue;
+            const auto n = m.templates[t].seams[seam].orderedNodes.front();
+            double x, y;
+            source->nodeCoordinates(source->nodeFor(i,n),x,y);
+            return std::atan2(y,x) + (t == moving ? radians : 0.);
+        }
+        throw std::invalid_argument("missing gap trace");
+    };
+    // Pair columns by nearest pitch. Round the relative phase once to
+    // avoid inconsistent half-pitch decisions at individual vertices.
+    const auto loAngle = first(gap.innerTemplate,gap.innerSeam);
+    const auto hiAngle = first(gap.outerTemplate,gap.outerSeam);
+    const double step = turn/count;
+    const auto shift = std::llround((hiAngle-loAngle)/step);
+    MeshTemplate bridge;
+    MeshInstance band;
+    band.templateIndex = m.templates.size();
+    auto &a = bridge.localMesh;
+    a.nodes.resize(count*(layers+1));
+    std::vector<MeshIndex> seen(2*count, InvalidMeshIndex);
+    for (std::size_t i = 0; i < m.instances.size(); ++i) {
+        auto &instance = m.instances[i];
+        const auto t = instance.templateIndex;
+        const bool inner = t == gap.innerTemplate;
+        const auto side = inner ? gap.innerSeam : gap.outerSeam;
+        TemplateSeam seam{"bridge" + std::to_string(i), {}};
+        if (t == moving) {
+            auto &tr = instance.transform;
+            const double x = tr.translationXMetres, y = tr.translationYMetres;
+            tr.translationXMetres = c*x-s*y;
+            tr.translationYMetres = s*x+c*y;
+            tr.rotationDegrees += rotation;
+        }
+        for (auto local : m.templates.at(t).seams.at(side).orderedNodes) {
+            const auto global = source->nodeFor(i,local);
+            double x, y;
+            source->nodeCoordinates(global,x,y);
+            if (t == moving) {
+                const double u = x;
+                x = c*u-s*y;
+                y = s*u+c*y;
+            }
+            const auto j = std::llround((std::atan2(y,x)-(inner ? loAngle : hiAngle))/step);
+            const MeshIndex column = (j+(inner ? 0 : shift)+4LL*static_cast<long long>(count))%count;
+            auto &previous = seen[column+(inner ? 0 : count)];
+            if (previous != InvalidMeshIndex && previous != global)
+                throw std::invalid_argument("nonmatching or nonuniform circular trace");
+            previous = global;
+            const MeshIndex node = column + (inner ? 0 : count*layers);
+            a.nodes.at(node) = {x,y};
+            seam.orderedNodes.push_back(node);
+        }
+        band.seamConnections.push_back({bridge.seams.size(), i, side});
+        bridge.seams.push_back(std::move(seam));
+    }
+    if (std::find(seen.begin(),seen.end(),InvalidMeshIndex) != seen.end())
+        throw std::invalid_argument("incomplete circular trace");
+    for (MeshIndex j = 0; j < count; ++j) {
+        const auto lo = a.nodes[j], hi = a.nodes[j + layers * count];
+        for (MeshIndex k = 0; k < layers; ++k) {
+            const auto u = double(k) / layers;
+            const MeshIndex p = k * count + j, q = k * count + (j + 1) % count;
+            const MeshIndex r = p + count, s = q + count;
+            if (k) a.nodes[p] = {lo.x + u * (hi.x - lo.x), lo.y + u * (hi.y - lo.y)};
+            // Alternate diagonals so a uniform radial field does not see
+            // a systematic handedness in the triangulation.
+            if (j % 2) {
+                a.elements.push_back({{p, r, q}, 1});
+                a.elements.push_back({{q, r, s}, 1});
+                a.edges.push_back({q, r});
+            } else {
+                a.elements.push_back({{p, r, s}, 1});
+                a.elements.push_back({{p, s, q}, 1});
+                a.edges.push_back({p, s});
+            }
+            a.edges.push_back({p, q});
+            a.edges.push_back({p, r});
+            if (k + 1 == layers) a.edges.push_back({r, s});
+        }
+    }
+    // Interior edges must no longer carry the sliding or welded seam markers.
+    for (auto &t : m.templates)
+        for (auto &edge : t.localMesh.edges)
+            if (edge.boundaryMarker <= -2) {
+                const auto index = std::size_t(-2-edge.boundaryMarker);
+                const auto type = dynamic_cast<const CMBoundaryProp &>(*problem.lineproplist.at(index)).BdryFormat;
+                if (index == id.value || type == 4) edge.boundaryMarker = 0;
+            }
+    for (auto &label : m.templateLabels.at(moving))
+        if (!label.MagDirFctn.empty() && !label.magnetisationOriginMetres)
+            label.magnetisationOriginMetres = CComplex(0.,0.);
+    CMBlockLabel label;
+    label.x = (gap.innerRadiusMetres+gap.outerRadiusMetres)/(2.*LengthConvMeters[problem.LengthUnits]);
+    label.y = 0.;
+    label.BlockType = air.value;
+    label.BlockTypeName = material.BlockName;
+    label.InCircuit = -1;
+    m.templates.push_back(std::move(bridge));
+    m.instances.push_back(std::move(band));
+    m.templateLabels.push_back({label});
+    m.airGapCouplings.clear();
+}
+
+// Guard against accidentally stretching a pole, winding or magnet. The
+// single-valued radial map must give the same translation at all three
+// vertices of every non-air triangle. Radii are reference coordinates.
+void AnalysisSession::checkAnnularAir(const mesh::InstancedMesh &m, double inner, double outer) const
+{
+    const auto &problem = m_model.problem();
+    for (const auto &instance : m.instances) {
+        const auto t = instance.templateIndex;
+        const auto &local = m.templates.at(t).localMesh;
+        std::vector<CMBlockLabel> labels;
+        std::vector<std::size_t> sources;
+        templateLabelsFor(t,labels,sources);
+        std::vector<bool> solid;
+        for (const auto &label : labels) {
+            const auto &mat = dynamic_cast<const CMMaterialProp &>(*problem.blockproplist.at(label.BlockType));
+            solid.push_back(!isGapAir(mat) || label.InCircuit >= 0);
+        }
+        for (const auto &override : instance.regionOverrides)
+            if (override.circuit)
+                for (std::size_t j=0; j<sources.size(); ++j)
+                    if (sources[j] == override.sourceBlockLabel) solid[j] = true;
+        for (const auto &element : local.elements) {
+            if (!solid.at(element.regionAttribute-1)) continue;
+            bool inside = true, outside = true;
+            for (auto n : element.nodes) {
+                const auto &node = local.nodes[n];
+                double x, y;
+                instance.transform.applyPoint(node.x,node.y,x,y);
+                const auto radius = std::hypot(x,y);
+                inside &= radius <= inner + 1.e-14;
+                outside &= radius >= outer - 1.e-14;
+            }
+            if (!inside && !outside)
+                throw std::invalid_argument("deformable annulus intersects non-air elements");
+        }
+    }
+}
+
+void AnalysisSession::setAnnularDisplacement(double inner, double outer, double dx, double dy,
+                                              bool movingOuter, bool seed, std::optional<double> angle)
+{
+    m_diagnostics.placement = AnalysisDiagnostics::Placement::Rejected;
+    if (!m_instanced || !m_instanced->airGapCouplings.empty() || !m_instanced->periodicClosures.empty() ||
+        m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
+        throw std::invalid_argument("annular motion requires a conforming full planar static mesh");
+    mesh::Displacement2D field;
+    field.collar = mesh::Displacement2D::Collar{inner,outer,movingOuter ? 0. : dx,movingOuter ? 0. : dy,
+                                               movingOuter ? dx : 0.,movingOuter ? dy : 0.};
+    if (!field.valid()) throw std::invalid_argument("expected finite displacement and increasing positive radii");
+    if ((angle && (!m_gapReference || !std::isfinite(*angle))) ||
+        (m_gapReference && movingOuter != m_gapReference->movingOuter))
+        throw std::invalid_argument("expected a finite bridge angle and the installed moving side");
+    if (!m_pendingTransforms.empty())
+        throw std::logic_error("commit staged transforms before annular motion");
+    mesh::Displacements fields;
+    for (std::size_t i = 0; i < m_instanced->instances.size(); ++i)
+        fields.emplace(i,field);
+    if (angle && *angle != m_gapReference->angle) {
+        if (m_nativeSolver != "ordinary" && m_nativeSolver != "linear")
+            throw std::logic_error("angular re-pairing requires ordinary or linear solver");
+        auto reference = *m_gapReference;
+        reference.angle = *angle;
+        auto candidate = *m_instanced;
+        candidate.instances.pop_back();
+        candidate.templates.pop_back();
+        candidate.templateLabels.pop_back();
+        candidate.displacements.clear();
+        candidate.airGapCouplings.push_back(reference.coupling);
+        buildStrip(candidate,reference);
+        checkAnnularAir(candidate,inner,outer);
+        candidate.displacements = std::move(fields);
+        auto validated = validatePlacement(candidate);
+        m_instanced = std::move(candidate);
+        m_gapReference = std::move(reference);
+        ++m_installation;
+        meshEdited(Dirty::RegionAssignment | Dirty::MaterialFrames,std::move(validated));
+        return;
+    }
+    checkAnnularAir(*m_instanced,inner,outer);
+    const bool eligible = seed && m_nativeInstanced && m_parameters.nativeWarmStart &&
+                          m_dirty == Dirty::None && !m_parameters.initialState;
+    setDisplacements(std::move(fields));
+    if (eligible && m_diagnostics.placement != AnalysisDiagnostics::Placement::Unchanged)
+        m_dirty = m_dirty | Dirty::AnnularSeed;
 }
 
 void AnalysisSession::setDisplacements(mesh::Displacements fields)
@@ -989,8 +1252,19 @@ void AnalysisSession::rebuildInstancedPrepared(PreparedAnalysis &candidate) cons
             if (label.magnetisationOriginMetres) {
                 const auto origin = *label.magnetisationOriginMetres;
                 double x, y;
-                mesh::placedPoint(instance.transform, m_instanced->displacements, i,
-                                  origin.re, origin.im, x, y);
+                const auto field = m_instanced->displacements.find(i);
+                if (m_gapReference && field != m_instanced->displacements.end() && field->second.collar) {
+                    // A magnet origin may be inside the *other* body. Move it
+                    // with its own rigid material, including an outer rotor.
+                    const auto &collar = *field->second.collar;
+                    const auto inner = instance.templateIndex == m_gapReference->coupling.innerTemplate;
+                    instance.transform.applyPoint(origin.re,origin.im,x,y);
+                    x += inner ? collar.innerX : collar.outerX;
+                    y += inner ? collar.innerY : collar.outerY;
+                } else {
+                    mesh::placedPoint(instance.transform, m_instanced->displacements, i,
+                                      origin.re, origin.im, x, y);
+                }
                 if (!std::isfinite(x) || !std::isfinite(y) || label.MagDirFctn.empty() ||
                     m_model.problem().problemType != PLANAR || m_parameters.frequency != 0.)
                     throw std::invalid_argument("moving magnet origin requires a finite planar static expression");
@@ -1165,6 +1439,8 @@ void AnalysisSession::setEccentricPosition(AirGapId id, const RotorMotion &motio
 void AnalysisSession::setAirGapAngle(AirGapId id, double inner, double outer)
 {
     requireAirGap(id);
+    if (m_gapReference)
+        throw std::logic_error("circular coupling replaced by conforming air, use annular displacement");
     if (!std::isfinite(inner) || !std::isfinite(outer))
         throw std::invalid_argument("air-gap angles must be finite");
     m_parameters.airGapPositions[id] = {inner, outer};
