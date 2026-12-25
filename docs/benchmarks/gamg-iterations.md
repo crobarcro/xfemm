@@ -141,8 +141,9 @@ cost of 66–80 MiB of additional peak memory. On coarse they took 21%
 and 12% longer respectively. More accurate bounds can cost extra setup
 and broaden the smoothing range even where the original range already
 works. Try the two options together for similar dense problems. The
-next useful experiment is a cheaper guard on the upper bound, checked
-on other geometries and PETSc versions before adopting any policy.
+[cheaper upper-bound guard](gamg-guard.md) has since been tested with
+fresh controls on both meshes and orderings. Other geometries and
+PETSc versions still need qualification.
 Node count alone is a poor trigger.
 
 All runs used 81 assemblies coarse and 79 dense, with zero retries.

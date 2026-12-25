@@ -192,6 +192,15 @@ fresh serial controls this cut end-to-end time from 1,301 to 519 s
 and from 1,402 to 621 s respectively. Coarse runs slowed by 12–21%
 and both sizes used more memory. The defaults remain unchanged.
 
+The [adaptive upper-bound experiment](gamg-guard.md) subsequently
+repeated all controls on the same meshes. In that series the guard cut
+dense template time from 1,562 to 550 s and dense global from 1,496 to
+600 s. Both guarded runs peaked near 610 MiB. Against the two 30-step
+estimators in that same series the guard saved 17% in template order
+and tied in global order, using 116–154 MiB less peak memory. On coarse
+it left the default fields and iteration counts unchanged. The guard
+is available only in the benchmark executable.
+
 In the original precision series, the global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its
 entire 39.5% wall-time improvement. Coarse counts were 3,945 template
