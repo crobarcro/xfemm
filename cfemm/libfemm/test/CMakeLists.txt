@@ -77,6 +77,19 @@ add_test(NAME copy_transform COMMAND copy_transform_test)
 set_tests_properties(copy_transform PROPERTIES LABELS "libfemm;geometry;unit;regression")
 
 if(XFEMM_USE_PETSc)
+    add_executable(petsc_gamg_guard_test petsc_gamg_guard_test.cpp)
+    target_include_directories(petsc_gamg_guard_test PRIVATE ${PETSC_INCLUDE_DIRS})
+    target_link_libraries(petsc_gamg_guard_test PRIVATE femm)
+    add_test(NAME petsc_gamg_guard COMMAND petsc_gamg_guard_test -malloc_debug)
+    set_tests_properties(petsc_gamg_guard PROPERTIES ENVIRONMENT "PETSC_OPTIONS="
+        SKIP_RETURN_CODE 77 LABELS "libfemm;solver;petsc;unit;regression")
+
+    add_executable(petsc_rhs_norm_test petsc_rhs_norm_test.cpp)
+    target_include_directories(petsc_rhs_norm_test PRIVATE ${PETSC_INCLUDE_DIRS})
+    target_link_libraries(petsc_rhs_norm_test PRIVATE femm)
+    add_test(NAME petsc_rhs_norm COMMAND petsc_rhs_norm_test -ksp_type cg -pc_type none)
+    set_tests_properties(petsc_rhs_norm PROPERTIES LABELS "libfemm;solver;petsc;unit;regression")
+
     add_executable(petsc_sparse_preallocation_test petsc_sparse_preallocation_test.cpp)
     target_include_directories(petsc_sparse_preallocation_test PRIVATE ${PETSC_INCLUDE_DIRS})
     target_link_libraries(petsc_sparse_preallocation_test PRIVATE femm)

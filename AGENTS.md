@@ -357,6 +357,12 @@ that scalar queries leave `nativeOutputExpansions` unchanged. Keep worker
 count and BLAS threads explicit. Preserve serial defaults and keep
 experimental Gram traversal and row reuse switches in the benchmark tools.
 
+For real CG/GAMG on PETSc 3.22+, check the
+[spectral guard](docs/native-multigrid.md#spectral-guard) separately from
+interpolation reuse. Record PETSc version and options. To reproduce the
+pre-guard PETSc control append `-xfemm_gamg_guard false` to `PETSC_OPTIONS`
+before initialization. Keep explicitly tuned smoothers under user control.
+
 ## Performance comparisons
 
 Start with the [performance report](docs/benchmarks/performance-guide.md)

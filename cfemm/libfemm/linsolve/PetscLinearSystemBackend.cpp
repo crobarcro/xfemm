@@ -13,6 +13,10 @@
 
 #include <petsc.h>
 
+#if PETSC_VERSION_GE(3,22,0)
+#include "PetscGamgGuard.h"
+#endif
+
 #ifdef XFEMM_PETSC_MEX
 #include <mex.h>
 #include <stdexcept>
@@ -121,12 +125,81 @@ struct PetscImpl
     int n = 0;
     double precision = 1e-8;
     bool reusableMultigrid = false;
+    bool guarded = false;
     MatrixAssemblyStatistics assembly;
     bool assembled = false;
     bool auxTouched = false;
 };
 
 namespace {
+
+#if PETSC_VERSION_GE(3,22,0)
+// Respect the options database, including options files and numbered level
+// prefixes. Avoid marking individual user options as consumed by xfemm.
+PetscErrorCode guard_allowed(KSP ksp, bool &allowed)
+{
+    allowed = false;
+    PetscBool enabled = PETSC_TRUE;
+    PetscCall(PetscOptionsGetBool(nullptr, nullptr, "-xfemm_gamg_guard", &enabled, nullptr));
+    if (!enabled) return 0;
+    PetscBool cg, scaled;
+    PetscCall(PetscObjectTypeCompare((PetscObject)ksp, KSPCG, &cg));
+    PetscCall(KSPGetDiagonalScale(ksp, &scaled));
+    if (!cg || scaled) return 0;
+
+    char *options = nullptr;
+    PetscCall(PetscOptionsGetAll(nullptr, &options));
+    if (!options) {
+        allowed = true;
+        return 0;
+    }
+    PetscCall(PetscStrtolower(options));
+    allowed = !std::strstr(options, "-mg_") && !std::strstr(options, "-pc_mg_") &&
+              !std::strstr(options, "-pc_gamg_type") && !std::strstr(options, "-pc_gamg_eigenvalues") &&
+              !std::strstr(options, "-pc_gamg_esteig") && !std::strstr(options, "-pc_gamg_recompute_esteig") &&
+              !std::strstr(options, "-pc_gamg_use_sa_esteig");
+    PetscCall(PetscFree(options));
+    return 0;
+}
+
+PetscErrorCode update_guard(PetscImpl &impl)
+{
+    PC pc;
+    PetscBool gamg;
+    PetscCall(KSPGetPC(impl.ksp, &pc));
+    PetscCall(PetscObjectTypeCompare((PetscObject)pc, PCGAMG, &gamg));
+    if (!gamg) {
+        impl.guarded = false;
+        return 0;
+    }
+
+    bool allowed, installed = false;
+    PetscCall(guard_allowed(impl.ksp, allowed));
+    if (allowed) {
+        // create_matrix always uses serial AIJ. The weights are temporary.
+        detail::GamgBound bound;
+        bound.active = impl.guarded;
+        bool valid;
+        PetscCall(bound.scan(impl.A, valid));
+        if (valid && bound.active)
+            PetscCall(bound.install(impl.ksp, pc, installed));
+    }
+
+    if (impl.guarded && !installed) {
+        // Explicit intervals live on the level KSP. Discard that hierarchy
+        // if a caller opts out, supplies new options or changes to an
+        // incompatible matrix after a guarded solve on this same backend.
+        PetscCall(PCSetType(pc, PCNONE));
+        PetscCall(PCSetType(pc, PCGAMG));
+        if (impl.reusableMultigrid)
+            PetscCall(PCGAMGSetReuseInterpolation(pc, PETSC_TRUE));
+        PetscCall(PCSetFromOptions(pc));
+        PetscCall(KSPSetOperators(impl.ksp, impl.A, impl.A));
+    }
+    impl.guarded = installed;
+    return 0;
+}
+#endif
 
 bool create_matrix(const PetscImpl &impl, Mat &mat)
 {
@@ -231,6 +304,12 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
                                               int /*node_count*/)
 {
     PetscImpl &impl = *m_impl;
+    // Re-creating a problem starts a new attempt. wipe() during a Newton
+    // attempt deliberately retains the guarded hierarchy.
+    if (impl.guarded) {
+        if (KSPDestroy(&impl.ksp)) return false;
+        impl.guarded = false;
+    }
     impl.n = dimension;
     impl.assembly = {};
     impl.precision = 1e-8;
@@ -544,10 +623,18 @@ SolveReport PetscLinearSystemBackend<Scalar>::solve(const SolveOptions &options)
     // honoured when the caller requests a warm start; -ksp_type preonly
     // (direct solve) ignores the guess and rejects a nonzero-initial-guess
     // flag, so it is never advertised for preonly.
-    for (int i = 0; i < impl.n; ++i) impl.rhsBuf[i] = to_petsc<Scalar>(m_rhsVec[i]);
+    // Direct writes to the backing buffers bypass PETSc's object state.
+    // Restore each Vec after uploading to invalidate the preceding solve's
+    // cached norms, including the denominator used in the residual report.
+    PetscScalar *values = nullptr;
+    if (VecGetArray(impl.rhs, &values)) return report;
+    for (int i = 0; i < impl.n; ++i) values[i] = to_petsc<Scalar>(m_rhsVec[i]);
+    if (VecRestoreArray(impl.rhs, &values)) return report;
     if (options.warm_start)
     {
-        for (int i = 0; i < impl.n; ++i) impl.solBuf[i] = to_petsc<Scalar>(m_solVec[i]);
+        if (VecGetArray(impl.sol, &values)) return report;
+        for (int i = 0; i < impl.n; ++i) values[i] = to_petsc<Scalar>(m_solVec[i]);
+        if (VecRestoreArray(impl.sol, &values)) return report;
         KSPType ktype = nullptr;
         KSPGetType(impl.ksp, &ktype);
         const PetscBool useGuess =
@@ -556,7 +643,7 @@ SolveReport PetscLinearSystemBackend<Scalar>::solve(const SolveOptions &options)
     }
     else
     {
-        std::fill(impl.solBuf.begin(), impl.solBuf.end(), PetscScalar(0));
+        if (VecSet(impl.sol, PetscScalar(0))) return report;
         KSPSetInitialGuessNonzero(impl.ksp, PETSC_FALSE);
     }
 
@@ -571,13 +658,17 @@ SolveReport PetscLinearSystemBackend<Scalar>::solve(const SolveOptions &options)
                           : (options.tolerance > 0.0 ? options.tolerance : impl.precision);
     const PetscInt maxits = hasMaxit ? curMaxit
                           : (options.max_iterations > 0 ? options.max_iterations : 1000);
-    KSPSetFromOptions(impl.ksp);
+    if (KSPSetFromOptions(impl.ksp)) return report;
     KSPSetTolerances(impl.ksp, rtol, curAtol, curDtol, maxits);
 
     // Refresh numeric factors and Galerkin coarse matrices as permeability
     // changes. GAMG may retain interpolation, never the entire stale PC.
     KSPSetReusePreconditioner(impl.ksp, PETSC_FALSE);
 
+#if PETSC_VERSION_GE(3,22,0)
+    if (std::is_same<Scalar, double>::value && update_guard(impl))
+        return report;
+#endif
     const PetscErrorCode ierr = KSPSolve(impl.ksp, impl.rhs, impl.sol);
     if (ierr != 0)
     {

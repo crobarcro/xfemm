@@ -15,6 +15,9 @@
    sanity, and the process peak resident set size.
 */
 
+#ifdef XFEMM_GAMG_STUDY
+#include "GamgStudy.h"
+#endif
 #include "LocalProfile.h"
 #include "AnalysisSession.h"
 #include "femmconstants.h"
@@ -93,6 +96,9 @@ struct Options {
     double nextAngle = 0.;
     bool multigrid = false, explicitMultigrid = false;
     bool templateOrdering = false;
+#ifdef XFEMM_GAMG_STUDY
+    bool guard = false;
+#endif
     int instanceDivisor = 1;
     bool sectorReference = false;
     bool torqueRefinement = false;
@@ -1629,6 +1635,9 @@ void matchedSeries(AnalysisSession &session, FSolverAnalysisBackend &backend,
         const double currents[] = {step.a, step.b, step.c};
         for (std::size_t j = 0; j < 3; ++j)
             session.setCircuitCurrent(session.model().circuit(std::to_string(j+1)), currents[j]);
+#ifdef XFEMM_GAMG_STUDY
+        gamg::beginSeriesPoint(static_cast<int>(i), options.guard);
+#endif
         const auto solveStart = Clock::now();
         const auto trial = session.solve();
         const auto solve = elapsed(solveStart);
@@ -2084,6 +2093,9 @@ void printUsage(const char *program)
 
 int main(int argc, char **argv)
 {
+#ifdef XFEMM_GAMG_STUDY
+    if (!gamg::isolate()) return 1;
+#endif
     Options options;
     options.tiled = "mfemm/testing/radial_machine/data/radial_machine_tiled.json";
     options.redraw = "mfemm/testing/radial_machine/data/radial_machine_redraw_01.fem";
@@ -2104,6 +2116,10 @@ int main(int argc, char **argv)
             if (!(size >> options.tileSize) || !size.eof() || !(options.tileSize > 0.))
                 return 2;
         }
+#ifdef XFEMM_GAMG_STUDY
+        else if (argument == "--guard-gamg")
+            options.guard = true;
+#endif
         else if (argument == "--torque-refinement")
             options.torqueRefinement = true;
         else if (argument == "--sector-reference")
@@ -2286,8 +2302,18 @@ int main(int argc, char **argv)
     if (options.qualifyNewton && (options.instanceDivisor != 6 || options.sweep ||
         !options.templateCache.empty() || (options.reusePartition != "ordinary" && !options.templateOrdering)))
         return 2;
+#ifdef XFEMM_GAMG_STUDY
+    if (options.matched.empty() || options.method != "native" || !options.multigrid ||
+        options.reusePartition != "ordinary" || femm::default_backend_kind() != femm::BackendKind::Petsc)
+        return 2;
+#endif
+    // Both diagnostic and production GAMG controls can run 120/180 degree
+    // sectors, which contain complete pole pairs and phase periods.
+    const bool intermediate = !options.matched.empty() && options.method == "native" &&
+        options.multigrid && options.reusePartition == "ordinary" &&
+        (options.instanceDivisor == 2 || options.instanceDivisor == 3);
     if (!options.qualification.empty() && (options.cachedFirst || options.warmStep ||
-        (options.instanceDivisor != 1 && options.instanceDivisor != 6)))
+        (options.instanceDivisor != 1 && options.instanceDivisor != 6 && !intermediate)))
         return 2;
     if ((options.explicitMultigrid && !options.implicitSweep) ||
         (options.implicitSweep && options.multigrid)) {

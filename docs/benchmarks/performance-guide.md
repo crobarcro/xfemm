@@ -184,9 +184,42 @@ The denominator uses the faster GAMG ordering at each size. On the
 dense ring template GAMG needed 15,896 linear iterations across 79
 assemblies, versus 4,033 across 79 in the [archived study](newton-amd-summary.csv).
 Global ordering still needed 14,499 iterations on these same new
-triangles. The [multigrid investigation](https://github.com/crobarcro/xfemm/issues/167)
-tracks possible causes. Iteration counts alone cannot identify a cause.
-The global control ran later under
+triangles. The [#167 replay and paired sweeps](gamg-iterations.md) traced most
+of the excess to an underestimated spectral range in the finest
+Chebyshev smoother. Increasing both PETSc estimation limits to 30
+reduced the dense counts to 4,386 template and 4,437 global. Against
+fresh serial controls this cut end-to-end time from 1,301 to 519 s
+and from 1,402 to 621 s respectively. Coarse runs slowed by 12–21%
+and both sizes used more memory. The defaults remain unchanged.
+
+The [adaptive upper-bound experiment](gamg-guard.md) subsequently
+repeated all controls on the same meshes. In that series the guard cut
+dense template time from 1,562 to 550 s and dense global from 1,496 to
+600 s. Both guarded runs peaked near 610 MiB. Against the two 30-step
+estimators in that same series the guard saved 17% in template order
+and tied in global order, using 116–154 MiB less peak memory. On coarse
+it left the default fields and iteration counts unchanged. These measurements used the diagnostic guard.
+
+The [sector qualification](gamg-sectors.md) found much smaller gains.
+Across both orderings, the original 30° linear 60° sector went from
+876 to 583 iterations and 31.98 to 28.63 s. On the calibrated 29.966°
+linear mesh the guard stayed inactive. On that mesh with nonlinear steel
+and both seam signs, it intervened on 199 of 203 solves while iterations
+rose from 7,572 to 7,607. At 1.35 mm clearance the four coarse series
+together went from 72.78 to 65.15 s. Mesh size and activation alone do
+not predict the benefit. Compare within each geometry using the same
+steel, seed policy and outputs.
+
+The [five-repeat study](gamg-repeats.md) revisited all 11 slower
+configurations and three other worst cases. The original 11 together
+took 0.9% less time with the guard over five rounds. The worst paired
+median penalty was 4.08%. On PETSc 3.22+ the guard is now enabled for
+[compatible CG/GAMG solves](../native-multigrid.md#spectral-guard).
+For historical controls add `-xfemm_gamg_guard false` to PETSC_OPTIONS
+before PETSc initializes. The solver and preconditioner defaults
+themselves are unchanged.
+
+In the original precision series, the global control ran later under
 lighter load. Its 8.8% reduction in iterations cannot explain its
 entire 39.5% wall-time improvement. Coarse counts were 3,945 template
 and 3,878 global. The direct methods used 81 assemblies coarse and 80

@@ -8,6 +8,9 @@
  * Fixture provenance: mfemm/testing/radial_machine/FIXTURE_PROVENANCE.md
  */
 #include "LocalProfile.h"
+#ifdef XFEMM_GAMG_STUDY
+#include "GamgStudy.h"
+#endif
 #include "AnalysisSession.h"
 #include "FSolverAnalysisBackend.h"
 #include "FemmReader.h"
@@ -1851,11 +1854,20 @@ void motionCost(const std::string &path, const std::string &variant, const std::
     const double setup = seconds(start);
 
     // An independent process at the endpoint checks for history dependence.
-    const std::vector<double> angles = fresh ? std::vector<double>{30.} : fixed
+    const std::vector<double> angles =
+#ifdef XFEMM_GAMG_STUDY
+        (capture == "--first-gamg" || capture == "--capture-gamg") ? std::vector<double>{0.} :
+#endif
+        fresh ? std::vector<double>{30.} : fixed
         ? std::vector<double>{0.,3.75,7.5,11.25,15.,18.75,22.5,26.25,30.}
         : std::vector<double>{5.25,5.5,5.75};
     const auto write = [&](const std::vector<double> &v) {
-        check(v.size() == (coarse ? 102462u : 243108u),"unexpected ring size");
+#ifdef XFEMM_GAMG_STUDY
+        if (capture == "--first-gamg") // historical writer control
+            check(v.size() == (coarse ? 101784u : 240906u),"unexpected historical size");
+        else
+#endif
+            check(v.size() == (coarse ? 102462u : 243108u),"unexpected ring size");
         if (fixed) {
             // Compare displaced coordinates and A in logical order, including
             // welded nodes, regardless of global vs template ordering.
@@ -1874,6 +1886,12 @@ void motionCost(const std::string &path, const std::string &variant, const std::
         const double angle = repeat ? angles.back() : angles[i];
         const auto begin = Clock::now();
         if (!repeat) session.setEccentricPosition(id,oval,angle);
+#ifdef XFEMM_GAMG_STUDY
+        check(fixed && petsc && session.logicalView(), "expected fixed PETSc study");
+        if (!repeat)
+            gamg::begin(*session.logicalView(), global, pose,
+                        capture == "--capture-gamg" && !pose ? file : "", capture == "--guard-gamg");
+#endif
         const auto edit = seconds(begin);
         const auto solveStart = Clock::now();
         xfemm_test::NonlinearField field;
@@ -3350,6 +3368,13 @@ void runMachine(const std::string &path, const std::string &originalPath,
 
 int main(int argc, char **argv)
 {
+#ifdef XFEMM_GAMG_STUDY
+    if (argc == 2 && std::string(argv[1]) == "--test-guard")
+        return gamg::testGuard();
+    if (argc >= 2 && (std::string(argv[1]) == "--replay" || std::string(argv[1]) == "--guard-replay"))
+        return gamg::replay(argc, argv);
+    if (!gamg::isolate()) return 1;
+#endif
     if (argc >= 3 && (std::string(argv[2]) == "--warm-start" ||
                       std::string(argv[2]) == "--probe-cold")) {
         try {
@@ -3390,6 +3415,11 @@ int main(int argc, char **argv)
         }
     }
     if ((argc == 5 || (argc == 6 && (std::string(argv[5]) == "--capture-trace" ||
+#ifdef XFEMM_GAMG_STUDY
+                                    std::string(argv[5]) == "--capture-gamg" ||
+                                    std::string(argv[5]) == "--first-gamg" ||
+                                    std::string(argv[5]) == "--guard-gamg" ||
+#endif
                                     std::string(argv[5]) == "--gram-native-outputs" ||
                                     std::string(argv[5]).find("--gram-study=") == 0 ||
                                     std::string(argv[5]) == "--local-gram" ||

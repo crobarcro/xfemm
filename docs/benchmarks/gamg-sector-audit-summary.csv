@@ -1,0 +1,5 @@
+density,steel,degrees,closure,clearance_um,ordering,solves,guarded
+coarse,linear,60,periodic,1475,template,6,1
+coarse,linear,60,periodic,1475,global,6,1
+coarse,nonlinear,60,periodic,2000,template,53,52
+coarse,nonlinear,60,periodic,2000,global,50,49

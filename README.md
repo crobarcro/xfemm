@@ -134,6 +134,18 @@ environment variable, e.g.:
     PETSC_OPTIONS="-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type mumps" \
         XFEMM_SOLVER_BACKEND=petsc fsolver <problem>
 
+For compatible real CG/GAMG solves on PETSc 3.22 or later, xfemm now
+[guards the finest Chebyshev interval](docs/native-multigrid.md#spectral-guard)
+by default. To retain PETSc's automatic estimates, append
+`-xfemm_gamg_guard false` to `PETSC_OPTIONS` before PETSc initializes.
+For example, to select GAMG with the guard off, use
+
+    PETSC_OPTIONS="-pc_type gamg -xfemm_gamg_guard false" \
+        XFEMM_SOLVER_BACKEND=petsc fsolver <problem>
+
+See the [five-repeat comparisons](docs/benchmarks/gamg-repeats.md)
+for measured benefits and slowdowns.
+
 Known limitation: harmonic problems that use the Newton iteration
 (`ACSolver = 1` in the problem file) are not yet supported by the PETSc
 backend; use the legacy backend for those.

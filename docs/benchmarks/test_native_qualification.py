@@ -9,9 +9,14 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import gamg_repeats
+import gamg_sectors
+import gamg_study
 import gram_study
 import local_replay
+import matched
 import precision_baseline
+import sector_outputs
 from trace_replay import report_case, write_csv
 from native_newton_qualification import check_work
 from linear_sweep import sustained
@@ -22,6 +27,92 @@ from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_guard_paired_repeats(self):
+        source = Path(__file__).parent
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pairs = root / "gamg-repeats.csv"
+            raw = (source / pairs.name).read_text()
+            pairs.write_text(raw)
+            gamg_repeats.summarize(root)
+            summary = root / "gamg-repeats-summary.csv"
+            self.assertEqual(summary.read_text(), (source / summary.name).read_text())
+            for invalid in (raw.replace(",1,base,", ",1,guard,", 1),
+                            raw.rsplit("\n", 2)[0]):
+                pairs.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    gamg_repeats.summarize(root)
+
+    def test_guard_sector_models(self):
+        def sector(gap, signed=False):
+            return json.loads(gamg_sectors.model(("coarse", "nonlinear", 6, signed, gap)))
+        original, narrow = sector(2000), sector(1475)
+        self.assertEqual(original["tiles"][0], narrow["tiles"][0])
+        self.assertEqual(original["materials"], narrow["materials"])
+        self.assertEqual(original["overrides"], narrow["overrides"])
+        ratio = (56500+1475)/58500
+        for key in ("nodes", "labels"):
+            before, after = [x["tiles"][1]["geometry"][key] for x in (original, narrow)]
+            for a, b in zip(before, after):
+                self.assertEqual(b, dict(a, x=a["x"]*ratio, y=a["y"]*ratio))
+        gap = original["couplings"][0]
+        self.assertEqual(narrow["couplings"][0], dict(gap, outerRadius=gap["outerRadius"]*ratio))
+        with self.assertRaises(ValueError):
+            sector(1000)
+        signed = {b["format"] for b in sector(2000, True)["boundaries"]}
+        self.assertTrue({5, 7}.issubset(signed))
+        self.assertFalse(signed.intersection({4, 6}))
+
+    def test_guard_sector_commands(self):
+        group = ("dense", "linear", 6, False, 2000)
+        with TemporaryDirectory() as directory:
+            data = Path(directory)
+            (data / matched.i1.TILED.name).write_bytes(gamg_sectors.model(group))
+            case = ("guard", "base", "native", "ordinary", "warm", True)
+            for global_order in (False, True):
+                cmd, _ = matched.series_command(data, *group[:3], case, global_order=global_order,
+                                                gamg_guard=True, benchmark=gamg_sectors.BENCH)
+                self.assertEqual("--template-ordering" in cmd, not global_order)
+                for arg in ("--guard-gamg", "--multigrid", "--stiffness-cache", "--batch-volume"):
+                    self.assertIn(arg, cmd)
+
+    def test_guard_view(self):
+        def view(lo, hi):
+            return f"eigenvalue targets used: min {lo}, max {hi}\nguard pose="
+        active, automatic = view(.21, 2.31), view(.19, 2.09)
+        records = [dict(active=1, upper=2.31), dict(active=0, upper=2.)]
+        gamg_sectors.check_targets(active + automatic, records)
+        self.assertEqual(records[1]["target_max"], 2.09)
+        for bad in (active, active * 2, automatic * 2, view(.22, 2.31) + automatic,
+                    active + view(.19, 2.1)):
+            with self.assertRaises(ValueError):
+                gamg_sectors.check_targets(bad, records)
+
+    def test_guard_ring_coverage(self):
+        for copies in (2, 3, 6):
+            angle = np.arange(2*copies) * np.pi/copies
+            ring = np.array([np.cos(angle), np.sin(angle), np.arange(2*copies) % 2])
+            sector = ring[:, :3]
+            _, delta = sector_outputs.map_ring(sector, ring, False, True, copies=copies)
+            self.assertEqual(delta[0], 0)
+            with self.assertRaises(ValueError):
+                sector_outputs.map_ring(sector, ring[:, :-1], False, True, copies=copies)
+
+    def test_gamg_guard(self):
+        records = ("guard pose=0 step=0 active=1 upper=2.3 passes=5 bound_s=0.01\n"
+                   "guard pose=0 step=1 active=1 upper=2.0 passes=1 bound_s=0.01\n"
+                   "guard pose=1 step=0 active=0 upper=2.1 passes=2 bound_s=0.01\n")
+        with TemporaryDirectory() as root:
+            log = Path(root) / "guard.log"
+            log.write_text(records)
+            self.assertEqual(len(gamg_study.check_guard(log, [2, 1, 0])), 3)
+            for old, new in (("step=1", "step=2"), ("passes=5", "passes=3"),
+                             ("active=0", "active=1"), ("step=1 active=1", "step=1 active=0"),
+                             ("upper=2.1", "upper=nan"), ("bound_s=0.01", "bound_s=-1")):
+                log.write_text(records.replace(old, new))
+                with self.assertRaises(ValueError, msg=old):
+                    gamg_study.check_guard(log, [2, 1, 0])
+
     def test_local_replay(self):
         expected = [(0, 0, 0, part) for part in ("rotor", "stator")]
         rows = []
