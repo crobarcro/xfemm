@@ -107,16 +107,18 @@ def run_one(root, group, order, method, run):
     return result
 
 
-def qualify(root, group, run):
+def qualify(root, group, run, sequences=None):
     rows, totals, steps = [], [], []
     variants = {}
-    for order, sequence in (("template", METHODS), ("global", reversed(METHODS))):
+    if sequences is None:
+        sequences = (("template", METHODS), ("global", reversed(METHODS)))
+    for order, sequence in sequences:
         for method in sequence:
             variants[order, method] = run_one(root, group, order, method, run)
     for (order, method), trial in variants.items():
         points, fields = trial
         label = dict(**identity(group), ordering=order, method=method)
-        for control in ("template", "global"):
+        for control, _ in sequences:
             matched_report.compare_mesh(trial, variants[control, "base"])
         baseline, reference = variants[order, "base"]
         if any(p["sha256"] != baseline[0]["sha256"] for p in points):
