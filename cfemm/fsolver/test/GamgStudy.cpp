@@ -12,7 +12,7 @@
 #include <limits>
 #include <vector>
 
-// This file is linked into native_gamg_study only.
+// This file is linked only into the two diagnostic GAMG studies.
 extern "C" PetscErrorCode __real_KSPSolve(KSP, Vec, Vec);
 namespace gamg {
 using Clock = std::chrono::steady_clock;
@@ -129,6 +129,15 @@ int testGuard()
 
 static Guard guard;
 static bool guarded, timingOnly;
+
+void beginSeriesPoint(int pose, bool enable)
+{
+    point = pose;
+    step = 0;
+    guard = {};
+    guarded = enable;
+    timingOnly = true;
+}
 
 void begin(const femm::mesh::LogicalMeshView &v, bool global, int pose, const std::string &capture, bool timing)
 {
@@ -259,6 +268,7 @@ static PetscErrorCode describe(PC pc, Mat A)
 
 static PetscErrorCode solve(KSP ksp, Vec b, Vec x)
 {
+    if (timingOnly && !guarded) return __real_KSPSolve(ksp,b,x);
     Mat A;
     PC pc;
     PetscBool warm;
@@ -268,9 +278,11 @@ static PetscErrorCode solve(KSP ksp, Vec b, Vec x)
     if (timingOnly) {
         PetscCall(guard.apply(ksp,A,pc));
         PetscCall(__real_KSPSolve(ksp,b,x));
-        std::cout << "guard pose=" << point << " step=" << step++ << " active=" << guard.active
+        PetscInt iterations;
+        PetscCall(KSPGetIterationNumber(ksp,&iterations));
+        std::cout << std::setprecision(17) << "guard pose=" << point << " step=" << step++ << " active=" << guard.active
                   << " upper=" << guard.upper << " passes=" << guard.passes
-                  << " bound_s=" << guard.seconds << '\n';
+                  << " bound_s=" << guard.seconds << " its=" << iterations << '\n';
         return 0;
     }
     PetscViewer viewer = nullptr;

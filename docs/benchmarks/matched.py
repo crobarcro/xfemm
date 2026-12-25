@@ -167,7 +167,8 @@ def series_cases(steel, div):
 
 
 def series_command(data, density, div, steel, case, *, size_divisor=None, sector_reference=False,
-                   benchmark=None, tile_size=None, gram_study=None, capture_local=False):
+                   benchmark=None, tile_size=None, gram_study=None, capture_local=False,
+                   global_order=False, gamg_guard=False):
     label, _, method, plan, mode, petsc = case
     if method == "conventional":
         path, = data.glob("*.fem")
@@ -177,11 +178,14 @@ def series_command(data, density, div, steel, case, *, size_divisor=None, sector
         size = sizing(density, size_divisor or div) if tile_size is None else ["--tile-size", str(tile_size)]
         flags = ["--tiled", str(path), *size]
     if method == "native" and label != "global":
-        flags += ["--template-ordering"]
+        if not global_order:
+            flags += ["--template-ordering"]
         if label != "template":
             flags += ["--stiffness-cache", "on", "--batch-volume"]
     if petsc:
         flags += ["--multigrid"]
+    if gamg_guard:
+        flags.append("--guard-gamg")
     if label in ("tiles-amd", "amd-outputs", "tiles-gram", "tiles-outputs"):
         flags.append("--newton-amd")
     if label in ("tiles-gram", "tiles-outputs"):

@@ -11,8 +11,10 @@ from matched_report import series
 from native_qualification import compare, compare_outputs, write_tables
 
 
-def machine(density, steel, signed, div):
-    raw = matched.tiled(15 if density == "coarse" else 30, linear=steel == "linear")
+def machine(density, steel, signed, div, *, angle=None):
+    if angle is None:
+        angle = 15 if density == "coarse" else 30
+    raw = matched.tiled(angle, linear=steel == "linear")
     if not signed:
         return raw
     model = json.loads(raw)
@@ -99,13 +101,13 @@ def check_pair(native, expanded):
                     raise ValueError(f"different sector {key}")
 
 
-def map_ring(sector, ring, signed, strict):
+def map_ring(sector, ring, signed, strict, *, copies=6):
     tree = cKDTree(ring[:2].T)
     multiplicity = np.zeros(ring.shape[1], dtype=int)
     delta = np.zeros(len(sector)-2)
     worst = 0.
-    for copy in range(6):
-        angle = copy * np.pi / 3
+    for copy in range(copies):
+        angle = copy * 2 * np.pi / copies
         c, s = np.cos(angle), np.sin(angle)
         dist, idx = tree.query(([[c, -s], [s, c]] @ sector[:2]).T)
         worst = max(worst, dist.max())
@@ -119,29 +121,29 @@ def map_ring(sector, ring, signed, strict):
     return worst, delta
 
 
-def check_ring(sector, ring, signed, strict, *, extended=True):
+def check_ring(sector, ring, signed, strict, *, extended=True, copies=6):
     rows, fields = sector
     full, control = ring
-    worst, delta = map_ring(fields, control, signed, strict)
+    worst, delta = map_ring(fields, control, signed, strict, copies=copies)
     for i, (p, q) in enumerate(zip(rows, full)):
-        if any(int(q[k]) != 6*int(p[k]) for k in ("triangles", "air", "steel_elements", "coils", "magnets")):
+        if any(int(q[k]) != copies*int(p[k]) for k in ("triangles", "air", "steel_elements", "coils", "magnets")):
             raise ValueError("material or triangle mismatch")
         p.update(ring_dx_m=worst, ring_A_error=delta[i])
         for key in ("torque", "fx", "fy"):
             p["ring_"+key+"_error"] = abs(float(p[key])-float(q[key]))
-        for key, factor in (("current", 1), ("flux", 6), ("voltage", 6)):
+        for key, factor in (("current", 1), ("flux", copies), ("voltage", copies)):
             p["ring_"+key+"_error"] = max(abs(factor*float(p[key+str(j)])-float(q[key+str(j)]))
                                           for j in range(3))
     if strict:
         # Apply the unchanged same-mesh gates to every sector copy. Circuit
-        # scalars are additive for these six series-connected copies only.
+        # scalars are additive for these series-connected copies only.
         scaled = [dict(p) for p in rows]
         for i, p in enumerate(scaled):
             if delta[i] > 1.e-7 + 1.e-7*np.max(np.abs(control[2+i])):
                 raise ValueError("ring field mismatch")
             for j in range(3):
                 for key in ("flux", "voltage"):
-                    p[key+str(j)] = 6*float(p[key+str(j)])
+                    p[key+str(j)] = copies*float(p[key+str(j)])
         compare_outputs(scaled, full)
         if not extended:
             return
