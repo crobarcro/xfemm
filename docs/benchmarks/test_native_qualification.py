@@ -9,6 +9,7 @@ import numpy as np
 from fixed_motion import (ANGLES, LIMIT, check_boundary, check_coordinates, check_pairs, check_preallocation,
                           check_settings, recipe, validate_curve)
 from native_qualification import compare, schedule
+import gamg_repeats
 import gamg_sectors
 import gamg_study
 import gram_study
@@ -26,6 +27,22 @@ from motion_pool import schedule as pool_schedule, totals as pool_totals
 
 
 class QualificationTests(unittest.TestCase):
+    def test_guard_paired_repeats(self):
+        source = Path(__file__).parent
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pairs = root / "gamg-repeats.csv"
+            raw = (source / pairs.name).read_text()
+            pairs.write_text(raw)
+            gamg_repeats.summarize(root)
+            summary = root / "gamg-repeats-summary.csv"
+            self.assertEqual(summary.read_text(), (source / summary.name).read_text())
+            for invalid in (raw.replace(",1,base,", ",1,guard,", 1),
+                            raw.rsplit("\n", 2)[0]):
+                pairs.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    gamg_repeats.summarize(root)
+
     def test_guard_sector_models(self):
         def sector(gap, signed=False):
             return json.loads(gamg_sectors.model(("coarse", "nonlinear", 6, signed, gap)))

@@ -43,11 +43,11 @@ def measure(root, case, original, repeat, reverse, production):
                   "peak_KiB", "iterations", "assemblies"):
             row[method+"_"+k] = trial[k]
         if method == "guard":
-            for k in ("max_A", "torque_error", "fx_error", "fy_error", "max_current", "max_flux", "max_voltage"):
-                row[k] = trial[k]
             if not production:
                 for k in ("guarded", "solves", "bound_s"):
                     row[k] = trial[k]
+            for k in ("max_A", "torque_error", "fx_error", "fy_error", "max_current", "max_flux", "max_voltage"):
+                row[k] = trial[k]
     row["ratio"] = row["guard_total_s"]/row["base_total_s"]
     return row
 

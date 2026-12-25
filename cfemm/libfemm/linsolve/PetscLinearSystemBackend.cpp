@@ -304,6 +304,12 @@ bool PetscLinearSystemBackend<Scalar>::create(int dimension, int /*bandwidth*/,
                                               int /*node_count*/)
 {
     PetscImpl &impl = *m_impl;
+    // Re-creating a problem starts a new attempt. wipe() during a Newton
+    // attempt deliberately retains the guarded hierarchy.
+    if (impl.guarded) {
+        if (KSPDestroy(&impl.ksp)) return false;
+        impl.guarded = false;
+    }
     impl.n = dimension;
     impl.assembly = {};
     impl.precision = 1e-8;

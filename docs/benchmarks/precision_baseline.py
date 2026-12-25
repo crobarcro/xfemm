@@ -64,7 +64,8 @@ def run_series(root, subset):
                 matched.run_series(folder, *group, case, **options)
 
 
-def motion(root, mesh, variant, run, *, gram_study=None, gamg_estimate_steps=None, gamg_guard=False):
+def motion(root, mesh, variant, run, *, gram_study=None, gamg_estimate_steps=None,
+           gamg_guard=False, automatic_estimates=False):
     folder = root / "motion" / mesh / variant
     source = folder / "stator.json"
     model = fixed_motion.recipe()
@@ -79,6 +80,8 @@ def motion(root, mesh, variant, run, *, gram_study=None, gamg_estimate_steps=Non
         env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    XFEMM_SOLVER_BACKEND=backend, XFEMM_LEGACY_PCG_STORAGE="packed",
                    PETSC_OPTIONS="-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000")
+        if automatic_estimates:
+            env["PETSC_OPTIONS"] += " -xfemm_gamg_guard false"
         if gamg_estimate_steps is not None:
             if not petsc or gamg_estimate_steps <= 0:
                 raise ValueError("need a positive estimator limit and PETSc control")

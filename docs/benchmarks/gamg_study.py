@@ -59,7 +59,7 @@ def sweep(root, run, reverse, guard=False):
         for case, variant in sequence:
             trials[case, variant] = motion(root / case, density, variant, run,
                                            gamg_estimate_steps=30 if case == "both" else None,
-                                           gamg_guard=case == "guard")
+                                           gamg_guard=case == "guard", automatic_estimates=case == "base")
         for (case, variant), trial in trials.items():
             for control in ("gamg", "global"):
                 fixed_motion.compare_fixed(trial, trials["base", control])
