@@ -1653,7 +1653,7 @@ void bridgeStaticGap(mesh::InstancedMesh &m, int airMaterial)
 // Move the independent drawing's rotor points (including both ends of
 // each arc) before triangulation. Never use candidate nodes or connectivity.
 std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, double dy,
-                                           double angle = 0.)
+                                           double angle = 0., bool spread = false)
 {
     auto p = readConventional(path);
     check(p->LengthUnits == LengthMeters && p->lineproplist.size() == 3 &&
@@ -1668,10 +1668,17 @@ std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, d
         x = std::cos(angle)*u - std::sin(angle)*y + dx;
         y = std::sin(angle)*u + std::cos(angle)*y + dy;
     };
-    for (auto &node : p->nodelist)
-        if (std::hypot(node->x, node->y) < .0575) {
-            move(node->x,node->y);
-        }
+    // For large offsets the two auxiliary circles in the independent
+    // drawing must also move. Each remains circular. Preserve all solid arcs.
+    const auto movePoint = [&](double &x, double &y) {
+        const auto r = std::hypot(x,y);
+        if (spread && r > .056501 && r < .058499) {
+            const double f = (.0585-r)/.002;
+            x += f*dx;
+            y += f*dy;
+        } else if (r < .0575) move(x,y);
+    };
+    for (auto &node : p->nodelist) movePoint(node->x,node->y);
     for (auto &arc : p->arclist)
         if (arc->BoundaryMarker == 2) {
             arc->BoundaryMarker = -1;
@@ -1684,14 +1691,15 @@ std::unique_ptr<FemmProblem> staticDrawing(const std::string &path, double dx, d
             auto air = std::make_unique<CMBlockLabel>();
             air->x = .0575;
             air->y = .00005;
+            if (spread) movePoint(air->x,air->y);
             air->BlockType = 0;
             air->BlockTypeName = "Air";
             air->MaxArea = std::acos(-1.) * .00005 * .00005;
             air->InCircuit = -1;
             base = std::move(air);
             filled = true;
-        } else if (std::hypot(base->x, base->y) < .0575) {
-            move(base->x,base->y);
+        } else if (spread || std::hypot(base->x, base->y) < .0575) {
+            movePoint(base->x,base->y);
             if (!base->isHole()) {
                 auto &label = dynamic_cast<CMBlockLabel &>(*base);
                 if (!label.MagDirFctn.empty()) label.magnetisationOriginMetres = CComplex(dx, dy);
@@ -1776,6 +1784,8 @@ void checkSteel(const tiled::TiledModel &model, const FSolver &solver)
         check(std::abs(steel.GetH(raw.Bdata[i])-raw.Hdata[i].re) < 1.e-7 &&
               steel.slope[i].re > 0., "invalid steel interpolation");
 }
+
+#include "AnnularSweep.h"
 
 // Run each candidate in its own process. N6 exports one coordinate
 // pair. A stator-fixed offset needs a new pair at every position.
@@ -3433,6 +3443,16 @@ int main(int argc, char **argv)
             return 0;
         } catch (const std::exception &e) {
             std::cerr << "N6 benchmark failed: " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (argc == 9 && std::string(argv[2]) == "--annular-sweep") {
+        try {
+            annularSweep(argv[1],argv[3],argv[4],std::stoul(argv[5]),std::stod(argv[6]),
+                         std::stoi(argv[7]),std::stoi(argv[8]));
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << e.what() << std::endl;
             return 1;
         }
     }
