@@ -1,7 +1,7 @@
 # K5 investigation — a conforming mapped strip
 
 [Analytical control](mapped_strip.py) · [raw values](mapped_strip.csv) ·
-[full machine](annular-sweep.md) · [session API](../annular-motion.md)
+[full machine](annular-sweep.md) · [continuous interface experiment](conformal-annulus.md) · [session API](../annular-motion.md)
 
 ## Why investigate a different connection?
 

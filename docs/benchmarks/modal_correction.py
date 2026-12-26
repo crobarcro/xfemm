@@ -81,6 +81,58 @@ def circular_limit():
     np.testing.assert_allclose(.5*(u@apply(u)),np.pi/h,rtol=1.e-10)
 
 
+def metric_control(tri, z, mu, shaft, a, b, depth):
+    """Coenergy and work in the retained P1 bodies of this particular machine."""
+    lo,hi = .056501,.058499
+    width = hi-lo
+    # Invert x = X + w*d, |X| = hi - w*width in the two retained collars.
+    alpha = np.zeros(len(z))
+    inside = abs(z-shaft) <= lo
+    alpha[inside] = 1.
+    mid = (~inside) & (abs(z) < hi)
+    p = width*hi-(z[mid]*shaft.conjugate()).real
+    q = hi*hi-abs(z[mid])**2
+    alpha[mid] = q/(p+np.sqrt(p*p-(width**2-abs(shaft)**2)*q))
+    ref = z-shaft*alpha
+    inner = abs(ref) < (a+b)*.5
+    assert np.all(inner[tri]==inner[tri[:,0], None])
+    moving = np.ptp(alpha[tri],axis=1) > 1.e-12
+    assert np.all(mu[moving]==1.)
+    regions = tri[moving]
+    x = ref[regions]
+    weight = alpha[regions]
+    turn = inner[regions]
+    scale = depth/(4.e-7*np.pi)
+
+    def energy(points, potentials, mur):
+        ab = points[:,1]-points[:,0]
+        ac = points[:,2]-points[:,0]
+        det = np.imag(ab.conj()*ac)
+        assert np.min(det)>0.
+        v = ab*(potentials[:,2]-potentials[:,0])-ac*(potentials[:,1]-potentials[:,0])
+        return .25*scale*np.sum(abs(v)**2/(mur*det))
+
+    def check(field, strip_energy, force, torque_inner):
+        def body(d=0j, angle=0.):
+            return energy(x*np.where(turn,np.exp(1j*angle),1.)+weight*(shaft+d),field[regions],1.)
+        # The load on each rigid body is independent of position in
+        # material coordinates. Differentiate only the stiffness term.
+        def work(d, angle, step):
+            return (body(-d,-angle)-body(d,angle))/(2*step)
+        h = 1.e-7
+        t = 1.e-6
+        fx = work(h,0,h)
+        fy = work(1j*h,0,h)
+        torque = work(0.,t,t)
+        # The analytical inner and outer circles translate by different
+        # fractions of a shaft translation. Only the inner trace spins.
+        total = (b-a)/width*force+complex(fx,fy)
+        volume = energy(z[tri],field[tri],mu)
+        return dict(coenergy=volume+strip_energy,work_x=total.real,work_y=total.imag,
+                    work_torque=torque+torque_inner)
+    return check
+
+
 def correction(path, grids):
     start = perf_counter()
     records = np.genfromtxt(path,delimiter=",",names=True)
@@ -132,6 +184,7 @@ def correction(path, grids):
     (ci,a),(co,b) = circles
     place = np.searchsorted(kept,trace)
     np.testing.assert_array_equal(kept[place],trace)
+    check = metric_control(tri[~strip],z,mu[~strip],shaft,a,b,depth)
     old = (body+air)[free,:][:,free].tocsc()
     factor = splu(old,permc_spec="MMD_AT_PLUS_A",diag_pivot_thresh=0.)
     nfill = factor.L.nnz+factor.U.nnz
@@ -170,11 +223,14 @@ def correction(path, grids):
             lambda q: project(angles[1],q)@solution[split:],
             n,.5,depth,1./(4.e-7*np.pi))
         np.testing.assert_allclose(energy,.5*depth/(4.e-7*np.pi)*(solution@apply(solution)),rtol=1.e-10)
+        corrected = u.copy()
+        corrected[kept] += delta
+        metrics = check(corrected,energy,force,moment)
         moment += ((ci-shaft).conjugate()*force).imag
         yield dict(case=path.stem,nodes=nn,kept=len(kept),fixed=len(fixed),removed=len(interior),
                    trace=len(trace),samples=n,preconditioner_nnz=nfill,iterations=len(steps),
                    relative_residual=residual,strip_energy=energy,fx=force.real,fy=force.imag,
-                   torque_C=moment,setup_s=setup,solve_and_load_s=perf_counter()-start)
+                   torque_C=moment,**metrics,setup_s=setup,solve_and_load_s=perf_counter()-start)
 
 
 if __name__ == "__main__":

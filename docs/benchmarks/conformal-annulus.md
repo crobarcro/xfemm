@@ -124,3 +124,100 @@ ownership. It is a local experiment input, with no new user file format.
    factorization. This deliberately expensive preconditioner tests
    equivalence. It gives no production speed estimate. The test is
    specific to these linear DC bodies and their zero shaft condition.
+
+### Work with moving collars
+
+In this geometry the physical shaft offset is $d_s$. Reference nodes
+$X$ move to $X+w(X)d_s$ with the same ramp $w$ used in the C++
+experiment. Invert the ramp in each retained collar to obtain $X$.
+For a virtual translation, the trace-centre difference changes by
+$(b-a)/(r_2-r_1)$ times the translation. The annulus contribution
+to virtual work is its stress force times that fraction. For a virtual
+spin, rotate only the inner reference coordinates. The annulus
+contribution is its torque about the **inner trace centre**. Add
+minus the partial derivative of the body stiffness energy at fixed
+corrected nodal values. The script uses centred perturbations of
+0.1 µm and 1 µrad. The sources are invariant in material coordinates
+for this particular radial magnet law and fixed coil currents.
+The direct stress comparison is about the **shaft**, so it includes
+the moment arm from that shaft to the inner trace centre. These two
+calculations share the harmonic extension. Their difference measures
+discretisation of the retained bodies and the projection. A separate
+test differences the total corrected coenergy of the two fully solved
+switch poses at unchanged currents.
+
+## Reproduction
+
+Use the [extended build and environment](annular-sweep.md#reproduction).
+Run the following from the repository root with NumPy and SciPy installed.
+Keep the trace and body files together. Binary inputs are temporary and
+depend on local double representation. Use the same build to produce all
+four cases.
+
+```bash
+mkdir -p runs
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 XFEMM_SOLVER_BACKEND=petsc
+export PETSC_OPTIONS='-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000'
+base=mfemm/testing/radial_machine/data/radial_machine
+export_annular_trace() {
+    cfemm/bin/native_machine_g5_5_test "${base}_tiled.json" --annular-sweep \
+      "${base}_sliding_full.fem" "$2" "$3" "$4" "$5" "$5" "runs/trace-$1.csv"
+}
+export_annular_trace minus cold 3 2.74999 45
+export_annular_trace plus cold 3 2.75001 45
+export_annular_trace coarse cold 3 0 95
+export_annular_trace fine fine-warm 5 0 95
+python3 docs/benchmarks/conformal_annulus.py runs/trace-{minus,plus,coarse,fine}.csv \
+  --out runs/conformal-annulus.csv
+python3 docs/benchmarks/modal_correction.py runs/trace-{minus,plus,coarse,fine}.csv \
+  --out runs/modal-correction.csv
+```
+
+Running the first Python command with no trace inputs still runs the
+analytical controls. The second command checks the circular limit
+before the coupled corrections. Use a single process per calculation.
+The Python factorization and quadrature are reference implementations.
+
+## Crossing the angular switch
+
+At 45% offset the two poses straddle 2.75°. Signed values at the finest
+quadrature level follow. Both redraws are exactly at 2.75°. Their angle
+differs from either strip pose by 0.00001°. The purpose of the two close
+strip poses is to resolve a possible numerical jump.
+
+| Field and recovery | Fx N | Fy N | Shaft Nm |
+|---|---:|---:|---:|
+| Old strip, weighted stress before | 855.456 | −2.609 | −1.882693 |
+| Old strip, weighted stress after | 857.431 | +4.748 | −0.447130 |
+| Old field, P1 trace stress before | 861.853 | −2.269 | −1.552316 |
+| Old field, P1 trace stress after | 861.928 | +3.384 | −0.801846 |
+| Coupled P1 projection before | 864.064 | +0.852 | −1.125109 |
+| Coupled P1 projection after | 864.064 | +0.852 | −1.125096 |
+| Independent coarse redraw | 867.841 | +0.207 | −1.061953 |
+| Independent refined redraw | 867.881 | +0.017 | −1.017852 |
+
+The change in shaft moment falls from 1.436 Nm to 0.0000133 Nm.
+The mapped solution still misses the refined moment by 0.107 Nm and
+Fy by 0.834 N. This is substantial for a small signal. Cubic interpolation
+of the old trace data alone leaves a 0.789 Nm jump. The [fixed-trace
+measurements](conformal-annulus.csv) separate interpolation, contour
+and sample count. Only changing the coupled equations addresses the
+source of the step.
+
+At 16,384, 65,536 and 262,144 samples the independent differences
+of **total** corrected coenergy across the switch divided by the
+3.49066e−7 rad step give −1.11651, −1.12421 and −1.12667 Nm. The small
+denominator magnifies both quadrature and linear solve errors. The
+finest value differs from the average stress moment by 0.00157 Nm.
+The fixed-field derivative with both collars gives −1.12499 and
+−1.12497 Nm. The same check gives Fx = 849.10 N and Fy = 0.051 N
+before the switch. The differences from (864.06, 0.852) N by
+stress are substantial. The retained air still deforms under
+translation, whereas only the inner collar changes during spin.
+
+Across the four prescribed P1 traces at 262,144 samples the largest
+change between any checked internal contour and the 75% contour was
+below 3e−11 N and 1e−12 Nm. Between 65,536 and 262,144 samples the
+mid-contour changes were below 0.0014 N and 0.000015 Nm. Increasing
+angular quadrature further cannot fix a poor input field. The
+recorded experiments used NumPy 2.5.5 and SciPy 1.18.1.

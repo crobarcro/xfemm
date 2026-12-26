@@ -91,6 +91,13 @@ gap. The nonlinear columns include excursions beyond the material data.
 | 90 | 1713.29 | 1843.28 | 1840.78 | 1853.29 | 488.09 | 523.22 |
 | 95 | 1764.61 | 1969.64 | 1959.23 | 1980.73 | 505.14 | 561.52 |
 
+![Force against displacement and percentage difference from the two independent redraws](annular-sweep.png)
+
+The [plot](annular_plot.py) uses a logarithmic scale for relative
+differences and omits zero displacement on that axis. Regenerate with
+`python3 docs/benchmarks/annular_plot.py` after collecting the CSV.
+Matplotlib is needed only for the figure.
+
 For this linear excitation, refined Fx agrees to within 0.1% at the
 four nonzero offsets through 45%. Differences grow to 0.27%, 0.68%
 and 1.09% at the last three positions. At 95%, refined Fy is +1.075
@@ -325,6 +332,18 @@ disp([r.Fx])
 disp([r.torqueShaft])
 ```
 
+The [Octave run](annular-session.csv) used legacy packed PCG with the
+MEX built after `1376aa8`. The default loader and the C++ benchmark
+do not request identical mesh sizing. The measured radial forces were
+0, 843.30, 1732.92, 1786.07 and 0 N. All five solves used one ordering.
+Iteration counts were 1435, 1553, 1747, 1786 and 1514. The four repeats
+used the preceding field. Returning to zero changed either force by
+at most 2.01e−9 N. The process took 464.01 s including setup, with
+270 MiB peak RSS under concurrent load. This verifies the actual
+full-ring caller sequence. Use the refined study to assess the force
+error. The full-size example was run locally in Octave. MATLAB CI
+uses the small motion fixture.
+
 ## Reproduction
 
 Use GCC 14.2 Release, Tangle at
@@ -350,6 +369,8 @@ contention, without statistical confidence intervals.
 | Prepared G5.8 drawing | `fec45974bfa8e5ddbecf49d4384f912df051eaf07fbae25c434feccfa9f97b15` |
 | Nonlinear JSON | `e4370c53e86cdd147040233fc5ec9d4c59884b970cde91872b772b1979e8067b` |
 | Ceramic 5 control | `596052ccc30487e6c4dae5df28431ebf8a5ba925cc056e3ad8e59de58ede97b6` |
+| Half-coercivity sensitivity | `a7aa1cf631e2de402046e08267a3738c51aecdb6547f7651000ed8796f6698d8` |
+| Linear Octave input | `6ddac52d32bc52a9b6941970ba068b41e27adb9892d668530756c883eff37f81` |
 
 ```bash
 cmake -S cfemm -B build -DCMAKE_BUILD_TYPE=Release \
