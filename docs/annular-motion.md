@@ -17,6 +17,13 @@ results for a bearing or stiffness calculation.
   `makeConformingGap`. It replaces the coupling in memory and keeps the
   original file and any template cache unchanged. There is no sliding
   element, harmonic gap integral or separate air-gap angle after conversion.
+  Converting the gap also identifies which body's angular magnetisation
+  expressions should follow the shaft. On a mesh supplied with no coupling,
+  translation alone does not attach a new origin to a world-frame
+  expression. Explicit C++ origin points follow the displacement at
+  the point. For a radial `theta` law in a tiled JSON model, use the
+  conversion path so the origin follows the selected moving assembly,
+  especially when the rotor is outside.
 * For combined motion, the optional absolute angle re-pairs the two
   traces and rebuilds the narrow strip only. Treat this as experimental
   for force waveforms. Changing a whole-column pairing can change the
@@ -162,3 +169,24 @@ starts. Keep the production defaults unless opting in.
    Orderings can survive translations. Circuit areas, coordinates,
    loads and numerical operators are refreshed. Weighted stress still
    opens an expanded FPProc snapshot lazily, even with a compressed solver.
+
+## Suggested integration checks
+
+* For a fixed shaft angle use one full-ring session per independent
+  machine. Build body selection points from the reference labels, pass
+  absolute displacements and retain the returned pose diagnostics.
+  The [12-pole example](benchmarks/annular_session.m) visits all four
+  application positions and returns to the original pose.
+* Check the physical surfaces first. Catch an edit exception separately
+  from a failed solve. Make an explicit fresh redraw when the geometry
+  fails or the requested load accuracy lies outside a validated range.
+  Preserve that distinction in the sweep output.
+* At least once per geometry and excitation, include a cold control,
+  a return to zero, a local mesh refinement and two displacement steps.
+  Check both transverse and radial force and the sign and reference
+  point of each moment. At large offsets resolve the **remaining**
+  clearance. A global node target alone is insufficient.
+* Treat 95% as a demonstrated placement on the benchmark machine.
+  The [last 100 µm](benchmarks/annular-sweep.md#resolving-the-last-100-µm-of-motion)
+  show why load gradients and small components need separate checks.
+  No full-ring angular motion law is qualified at this offset.

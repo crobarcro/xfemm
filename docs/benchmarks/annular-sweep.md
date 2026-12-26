@@ -23,7 +23,7 @@ The checked-in 12-pole, 36-slot, 360° machine has six rotor tiles and
 nominal radial clearance. For a positive stator-frame x displacement
 report Fx along the offset and Fy transverse to it. The origin moment is
 $M_O$ and the rotor centre moment is $M_C=M_O-d_x F_y+d_y F_x$.
-Keep a signed absolute difference for small components. A percentage
+Retain signed loads and report absolute errors for small components. A percentage
 relative to a numerical zero is meaningless.
 
 The coarse templates use 15° minimum angle, the fixture's 0.5° trace
@@ -137,7 +137,12 @@ the coarse results are 167.42 N and 186.68 N. A direct cold solve reaches
 trial over all eight positions to 2.221 T. However, Ceramic 5 also has
 its own nonlinear magnet curve ending at 0.39151 T. The scalar peak
 over all isotropic materials cannot establish that the magnet stayed
-inside its own table. These cases are exploratory. The CSV uses
+inside its own table. The refined strip gives 185.67 N at 95%, versus
+187.63 N on the refined redraw. The eight-position refined Gram
+sequence took 3679.62 s and 2418 MiB peak RSS. It retained the
+ordering with seven seeds and no retry, recording 44 symbolic builds,
+1,805 symbolic hits and 1,849 fresh numerical builds. These cases are
+exploratory. The CSV uses
 `unknown` when the combined maximum cannot settle that question.
 
 #### Is the error caused by extrapolation?
@@ -254,6 +259,39 @@ endpoint metric forces to within 0.116 N on every interval. The
 persistent mesh helps control one source of noise. It does not remove
 discretisation error from the tangent stiffness. The apparent change
 of transverse force by 0.749 N between 93 and 94% needs special care.
+
+### Is the variation in the field or in weighted stress recovery?
+
+FPProc's default mask solves for regional weights and thresholds the
+result at 0.5. The `mask-warm` and `mask-redraw` experiments solve the
+same problems again. At each position they apply **two masks to the
+same magnetic field**. The second uses the same regional weighting
+without thresholding. The test uses the two default branches in
+[MakeMask](../../cfemm/fpproc/makemask.cpp), selected by the internal
+values 0 and 5. It requires every continuous weight thresholded at 0.5
+to reproduce the corresponding default bit exactly. The collector also
+checks the original force, shaft torque and coenergy against the previous
+run. This diagnostic changes no production option.
+
+| Offset | Nodes switching mask bit | Strip continuous Fx N | Strip continuous Fy N | Redraw continuous Fy N |
+|---:|---:|---:|---:|---:|
+| 90% | — | 1834.054 | +0.963 | +0.210 |
+| 91% | 60 | 1857.564 | +0.981 | +0.457 |
+| 92% | 88 | 1880.946 | +0.996 | +0.248 |
+| 93% | 85 | 1904.116 | +1.010 | +0.274 |
+| 94% | 86 | 1926.953 | +1.019 | +0.471 |
+| 95% | 80 | 1949.270 | +1.021 | +0.516 |
+
+There is no node correspondence between redraws. The switch counts
+refer to consecutive tiled positions only. On the strip from 93 to
+94% the absolute Fy change falls from 0.749 N to 0.009 N. The moment
+change falls from 0.0479 Nm to 0.00067 Nm. But at 95% the continuous
+mask gives +1.021 N compared with −0.352 N from work, and +0.516 N
+versus −0.221 N on the two redraw masks. The apparently smoother
+series can carry a substantial bias. Keep the existing block integrals
+as the RNFoundry control. Compare signed absolute errors and finite
+differences against work and refinement before changing load recovery.
+No continuous-mask option is exposed to callers.
 
 ## What the persistent session reused
 
@@ -422,7 +460,8 @@ validation and instrumentation. The mapped-work and waveform runs use
 the expanded driver in `e4428e4`. The trace exports and additional
 refinement controls use the code in `96f783b`. The reduced magnet
 controls use `376236b`, which also records isotropic Newton trial
-peaks on the independent redraw. Rerunning the current driver adds
+peaks on the independent redraw. The close-spacing measurements
+used the same executable. The paired masks use `32a0762`. Rerunning the current driver adds
 counters absent from earlier runs. An empty measurement is
 unavailable. Resource measurements are individual processes on a shared
 Xeon Platinum 8573C with four CPUs of quota and 16 GiB. Multiple
@@ -459,7 +498,11 @@ precision, CG with GAMG, relative tolerance 1e−12 and 4,000 iterations
 on PETSc. It bounds each process to 80 minutes with a 30 second kill
 grace and checks peak RSS below 5 GiB. Use GNU time and timeout.
 The exact Newton Gram control explicitly selects the legacy backend.
-The process time and peak KiB repeat on every row of the same case.
+The checked-in CSV comprises 39 processes, 180 solved positions and
+194 placement tests, including 63 rejected placements on the original
+band. The process time and peak KiB repeat on every row of the same case.
+The ordering count is cumulative within each session. The iteration,
+assembly and reuse counters belong to the individual solve.
 The first mesh time includes template setup and bridge installation.
 Assembly and linear times are nested within solve time. Post time
 includes expansion, mask generation and integrals. The end-to-end
