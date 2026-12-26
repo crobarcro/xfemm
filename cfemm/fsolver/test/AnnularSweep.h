@@ -277,6 +277,8 @@ void annularSweep(const std::string &input, const std::string &external,
                   << " symbolic_builds=" << symbolic << " symbolic_hits=" << counters.symbolicHits
                   << " gram_patterns=" << counters.gramPatterns << " h1_reuses=" << accepted.stiffnessReuses
                   << " batches=" << accepted.volumeBatches
-                  << " trial_T=" << attempt.first.peakIsotropicB << std::endl;
+                  << " trial_T=" << (redraw ? stats.peakIsotropicB :
+                      std::max(attempt.first.peakIsotropicB,attempt.coldRetry.peakIsotropicB))
+                  << std::endl;
     }
 }

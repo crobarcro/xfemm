@@ -30,6 +30,10 @@ CASES.update({
     "gram": ("nonlinear-gram-warm", 3, -1, 95),
     "ref-switch": ("redraw", 3, 45, 45),
     "ref-switch-fine": ("redraw", 5, 45, 45),
+    "reduced-gram": ("nonlinear-gram-warm", 3, -1, 95),
+    "reduced-redraw": ("redraw-nonlinear", 3, -1, 95),
+    "reduced-fine-gram": ("fine-nonlinear-gram-warm", 5, 95, 95),
+    "reduced-fine-redraw": ("redraw-nonlinear", 5, 95, 95),
     "ceramic-gram": ("nonlinear-gram-warm", 3, -1, 95),
     "ceramic-fine-gram": ("fine-nonlinear-gram-warm", 5, -1, 95),
     "ceramic-fine-redraw": ("redraw-nonlinear", 5, 95, 95),
@@ -92,13 +96,22 @@ def run(case, args):
              "fine-rotation": "5.0625", "ref-rotation": "5.0625",
              "fine-minus": "2.81249", "fine-plus": "2.81251",
              "switch-minus": "2.74999", "switch-plus": "2.75001"}.get(case, "0")
-    if case in ("ref95", "dense-redraw", "ref-rotation", "ref-switch-fine", "ceramic-fine-redraw"):
+    if case in ("ref95", "dense-redraw", "ref-rotation", "ref-switch-fine",
+                "ceramic-fine-redraw", "reduced-fine-redraw"):
         subprocess.run(["ctest", "--test-dir", args.build, "-R",
                         "^native_machine_g5_8_prepare_independent_fixture$",
                         "--no-tests=error", "--output-on-failure"], check=True)
         drawing = args.build / "fsolver/test/radial_machine_g58_qualification.fem"
     if "nonlinear" in mode:
         raw = recipe()
+        if case.startswith("reduced"):
+            # A sensitivity study, not a library grade. Keep steel and
+            # all winding currents fixed and halve the linear PM source.
+            model = json.loads(raw)
+            magnet = model["materials"][1]
+            assert magnet["name"] == MAGNET and not magnet.get("bh")
+            magnet["Hc"] *= .5
+            raw = json.dumps(model).encode()
         if case.startswith("ceramic"):
             name = "Ceramic 5"
             model = json.loads(raw.decode().replace(MAGNET, name))
@@ -159,14 +172,22 @@ def read(case, path):
                 if not math.isfinite(float(pending[key])):
                     raise ValueError(key)
             if mode.startswith("redraw"):
-                for key in ("ratio", "min_deg", "work_x", "work_y", "trial_T"):
+                if float(pending.get("trial_T", 0)) == 0:
+                    pending.pop("trial_T", None)
+                for key in ("ratio", "min_deg", "work_x", "work_y"):
                     pending.pop(key, None)
             if mode == "thin":
                 for key in ("work_x", "work_y"):
                     pending.pop(key, None)
             if "nonlinear" in mode:
-                pending["over_curve"] = int(max(float(pending.get(k, 0)) for k in
-                                                ("peak_T", "trial_T")) > LIMIT)
+                peak = max(float(pending.get(k, 0)) for k in ("peak_T", "trial_T"))
+                # A single maximum cannot certify two different tables.
+                if case.startswith("ceramic") and peak <= LIMIT:
+                    pending["over_curve"] = "unknown"
+                else:
+                    pending["over_curve"] = int(peak > LIMIT)
+                if case.startswith("reduced") and not float(pending.get("trial_T", 0)):
+                    raise ValueError("missing isotropic trial peak")
             rows.append(pending)
             pending = None
     count = 8 if first == -1 else 9 if "work" in mode else last+1 if "wave" in mode else last-first+1
@@ -189,6 +210,7 @@ def collect(directory, cases, destination):
         "ceramic-gram": "ceramic-redraw-nonlinear",
         "ceramic-nonlinear-warm": "ceramic-redraw-nonlinear",
         "ceramic-fine-gram": "ceramic-fine-redraw",
+        "reduced-gram": "reduced-redraw", "reduced-fine-gram": "reduced-fine-redraw",
     }
     checks = {"main-warm": "main-cold", "main-nonlinear-warm": "main-nonlinear",
               "gram": "main-nonlinear-warm", "ceramic-gram": "ceramic-nonlinear-warm"}
