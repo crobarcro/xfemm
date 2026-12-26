@@ -221,3 +221,59 @@ below 3e−11 N and 1e−12 Nm. Between 65,536 and 262,144 samples the
 mid-contour changes were below 0.0014 N and 0.000015 Nm. Increasing
 angular quadrature further cannot fix a poor input field. The
 recorded experiments used NumPy 2.5.5 and SciPy 1.18.1.
+
+## At 95% displacement
+
+All entries below use the same linear material law and currents as
+the stationary study. The two redraws independently remesh the full
+physical gap. The other rows share the two original body meshes at
+each resolution. The [coupled results](modal-correction.csv) include
+all quadrature levels and timing breakdowns.
+
+| Method | Coarse Fx N | Refined Fx N | Refined Fy N | Refined shaft Nm |
+|---|---:|---:|---:|---:|
+| Conforming strip, weighted stress | 1764.61 | 1959.23 | +1.0749 | +0.05224 |
+| Original P1 traces, harmonic stress | 1854.66 | 1971.67 | −0.0332 | −0.00335 |
+| Corrected field, harmonic stress | 1852.96 | 1974.68 | +0.0624 | +0.00251 |
+| Corrected field, work with retained collars | 1796.67 | 1952.06 | −0.2902 | +0.00288 |
+| Independent redraw, weighted stress | 1969.64 | 1980.73 | −0.2205 | −0.00647 |
+
+The refined harmonic stress agrees with the independent Fx to 0.31%.
+The 22.61 N difference between work and stress on that *same* mapped
+field is larger than the 6.05 N difference from the independent result.
+The corresponding coarse work and stress differ by 56.29 N. This
+experiment cannot certify a sub-percent load or the sign of the small
+components. In particular, retaining deformable collars means this
+calculation still needs acceptable body meshes. A layout that brings
+the two traces closer to the solids could reduce that dependency.
+Check local clearance and trace resolution before adopting one.
+
+### Computational limits
+
+The old linear fields have 103,902 and 318,792 nodes. Removing the old
+strip interiors eliminates 1,440 and 11,520 unknowns. Excluding 360
+fixed nodes gives correction systems of size 102,102 and 306,912 with
+1,440 and 5,760 boundary unknowns respectively. The two switch cases
+took 13 CG iterations each. At 95% the counts were 19 and 16. All
+relative correction residuals were below 5.3e−11. These counts rely on
+a fresh, factored **original** strip problem at each pose.
+
+The script explicitly selects SuperLU COLAMD for the reference
+preconditioner. The four cases, each with three quadrature levels, ran
+in 82.47 s with 1,123 MiB peak RSS after export. These costs exclude
+generating and solving the four original fields. The refined factor
+contains 28,097,644 stored L and U entries. A separate SuiteSparse AMD
+ordering check of the same system gave 15,778,966 entries and the same
+finest Fx to 1e−8 N. Initial SuperLU minimum-degree runs on the symmetric
+pattern were stopped after 30 and 45 minutes without a refined answer.
+Do not use those incomplete trials to estimate a speedup.
+
+The next useful test is to move the mapped term into the residual
+directly and precondition with reusable body blocks. Use independent
+nonmatching trace meshes, covering fractional rotations and wrap,
+a true external-rotor reference and steel data valid through every
+Newton update. Check work and stress as both body and trace resolution
+increase. Until then retain the conforming option at a fixed angle and
+the conventional redraw as a fallback chosen by the caller. The circular
+analytical solution cannot cover arbitrary boundaries or sources
+within the removed annulus.

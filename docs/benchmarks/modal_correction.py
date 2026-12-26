@@ -186,7 +186,7 @@ def correction(path, grids):
     np.testing.assert_array_equal(kept[place],trace)
     check = metric_control(tri[~strip],z,mu[~strip],shaft,a,b,depth)
     old = (body+air)[free,:][:,free].tocsc()
-    factor = splu(old,permc_spec="MMD_AT_PLUS_A",diag_pivot_thresh=0.)
+    factor = splu(old,permc_spec="COLAMD",diag_pivot_thresh=0.)
     nfill = factor.L.nnz+factor.U.nnz
     sub = np.searchsorted(free,kept)
     volume = body[kept,:][:,kept].tocsr()
