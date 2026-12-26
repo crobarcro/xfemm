@@ -94,9 +94,8 @@ void annularSweep(const std::string &input, const std::string &external,
     };
     const std::vector<std::string> modes{"cold","warm","redraw","fine-warm","screen","band","thin",
         "nonlinear","nonlinear-warm","redraw-nonlinear","nonlinear-gram-warm","fine-nonlinear-gram-warm",
-        "gap-warm","fine-gap-warm","redraw-gap","gap-cold","gap-local-warm","gap-local-cold",
-        "gap-input-warm","gap-core-warm","gap-budget-warm","gap-budget-cold",
-        "gap-core-cold","gap-manual-warm","gap-manual-cold",
+        "gap-warm","fine-gap-warm","redraw-gap","gap-local-warm","gap-input-warm",
+        "gap-core-warm","gap-budget-warm","gap-manual-warm","gap-manual-cold","gap-manual-mask",
         "fine-mask-warm","redraw-mask","wave","redraw-wave","work-warm","fine-wave","redraw-refine","fine-work-warm"};
     check(std::find(modes.begin(),modes.end(),mode) != modes.end() &&
           first >= -1 && first <= 100 && last >= 0 && last <= 360,
@@ -265,7 +264,7 @@ void annularSweep(const std::string &input, const std::string &external,
             const auto &strip = session->instancedMesh()->templates.back().localMesh;
             for (int side = 0; side < 2; ++side) {
                 const auto radius = side ? gap.outerRadiusMetres : gap.innerRadiusMetres;
-                const auto fraction = (hi-radius)/(hi-lo);
+                const auto fraction = std::max(0.,std::min(1.,(hi-radius)/(hi-lo)));
                 const double cx = fraction*dx, cy = fraction*dy;
                 std::size_t seen = 0;
                 for (const auto &node : post.meshnode) {

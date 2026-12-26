@@ -4,7 +4,11 @@ Use a complete planar magnetostatic drawing. Each physical rotor and
 stator tile has its own magnetic unknowns, even when its geometry repeats.
 No field periodicity is imposed across a sector. See the
 [measurements and limits](benchmarks/annular-sweep.md) before using the
-results for a bearing or stiffness calculation.
+results for a bearing or stiffness calculation. The
+[targeted gap study](benchmarks/targeted-gap.md) compares pitch, layers,
+slot openings and regional limits at 100 µm clearance. Its explicit
+Tangle sizing is a benchmark configuration. Loading its generated
+JSON alone in a session does not select those mesher options.
 
 ## Choose the connection
 

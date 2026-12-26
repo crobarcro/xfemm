@@ -1,6 +1,7 @@
 # Full-ring displacement and rotation experiments
 
 [Session guide](../annular-motion.md) · [mapped weak form and analytical checks](mapped-strip.md) ·
+[targeted air-gap refinement](targeted-gap.md) ·
 [driver](annular_sweep.py) · [per-position measurements](annular-sweep.csv)
 
 ## What can be used now?
@@ -12,7 +13,9 @@ the ring. A 95% displacement is geometrically possible here. **Mesh
 quality alone does not establish force accuracy.** At 95% the coarse
 tiled result underestimates the independently remeshed linear pull by
 10.4%. With finer arcs and gap resolution on both meshes the difference
-falls to 1.09%. The small transverse force and small torque still change
+falls to 1.09%. A [follow-up sizing study](targeted-gap.md) obtains
+0.91% difference at 143,130 nodes using a different bulk mesh
+and explicit local refinement. The small transverse force and small torque still change
 sign between discretisations. Do not infer a reliable bearing load,
 derivative or vibration spectrum from a single passing placement.
 

@@ -186,6 +186,11 @@ MANUAL.update({
     "matched-base": Mesh(3, minimum=20.),
     "matched-arcs": Mesh(7, .08, .08, minimum=20.),
     "matched-air": Mesh(7, .08, .08, .125, minimum=20.),
+    "no-collar-cap": candidate._replace(air=0.),
+    "no-cap-fine": candidate._replace(air=0., pitch=.0625, face=.0625),
+    "no-cap-six": candidate._replace(air=0., pitch=.0625, face=.0625, layers=6),
+    "no-cap-mouth": candidate._replace(air=0., edge=0., pitch=.0625, face=.0625),
+    "no-cap-arcs": candidate._replace(air=0., edge=0., pitch=.05, face=.05),
     "matched-mouth": candidate._replace(edge=0.),
     "matched-edge": candidate._replace(mouth=0.),
     "layer6": candidate._replace(layers=6),
@@ -207,6 +212,7 @@ CLOSE = {
 }
 
 CASES = {**CONTROLS, **CLOSE,
+         "candidate-mask": ("gap-manual-mask", candidate),
          **{key: ("gap-manual-warm", m) for key, m in MANUAL.items()},
          **{key: ("gap-core-warm", m) for key, m in CORE.items()},
          **{key: ("gap-budget-warm", m) for key, m in BUDGET.items()},
@@ -274,7 +280,7 @@ def check_repeats(index):
         if percent >= 90:
             repeat.append(index["candidate-close", percent])
         if percent == 95:
-            repeat.append(index["manual08-F", percent])
+            repeat.extend([index["manual08-F", percent], index["candidate-mask", percent]])
         for other in repeat:
             for field in ("nodes", "elements", "gap_triangles", "span_um_p50", "aspect_p50"):
                 if warm[field] != other[field]:
