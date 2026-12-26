@@ -847,6 +847,8 @@ void AnalysisSession::setInstanceRegionOverrides(
 {
     if (!m_instanced || instance >= m_instanced->instances.size())
         throw std::out_of_range("invalid instance index");
+    if (m_gapReference && instance + 1 == m_instanced->instances.size() && !overrides.empty())
+        throw std::invalid_argument("the conforming gap must remain current-free air");
     for (const auto &override : overrides) {
         if (override.magnetisationRotationDegrees &&
             !std::isfinite(*override.magnetisationRotationDegrees))
@@ -874,6 +876,8 @@ void AnalysisSession::addInstanceRegionOverride(
         throw std::invalid_argument("current scale must be finite");
     if (override.circuit)
         requireCircuit(CircuitId{*override.circuit});
+    if (m_gapReference && instance + 1 == m_instanced->instances.size())
+        throw std::invalid_argument("the conforming gap must remain current-free air");
     m_instanced->instances[instance].regionOverrides.push_back(override);
     ++m_parameterRevision;
     invalidate(Dirty::MaterialFrames | Dirty::PreparedCircuits | Dirty::Operator | Dirty::RightHandSide);
@@ -1504,6 +1508,8 @@ void AnalysisSession::setInitialState(std::shared_ptr<const AcceptedState> state
 void AnalysisSession::setMaterialProperty(MaterialId id, MaterialProperty property,
                                           const MaterialPropertyValue &value)
 {
+    if (m_gapReference && id.value == m_gapReference->air.value)
+        throw std::invalid_argument("the conforming gap material is fixed for this session");
     if (id.value >= m_model.m_problem->blockproplist.size())
         throw std::out_of_range("invalid material id");
     auto *material = dynamic_cast<CMMaterialProp *>(m_model.m_problem->blockproplist[id.value].get());
