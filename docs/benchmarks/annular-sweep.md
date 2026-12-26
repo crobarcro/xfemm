@@ -140,6 +140,47 @@ over all isotropic materials cannot establish that the magnet stayed
 inside its own table. These cases are exploratory. The CSV uses
 `unknown` when the combined maximum cannot settle that question.
 
+#### Is the error caused by extrapolation?
+
+A sensitivity control halves the coercive field of the linear bonded
+magnet to 222,817 A/m and keeps the 5 A drive, magnet permeability,
+validated nonlinear steel, positions and all geometric settings fixed.
+This is a synthetic half-strength source. It is not a library magnet
+grade or a test of severe saturation. The maximum of the final and
+intermediate isotropic fields is 1.311 T on the coarse strip and
+1.826 T on the fresh redraws. Both stay inside the steel table. The
+coarse radial force bias at 95% persists within this range.
+
+| % | Coarse strip Fx (N) | Redraw Fx (N) | Absolute difference (%) |
+|---:|---:|---:|---:|
+| 0 | 0.000 | 0.039 | — |
+| 5 | 6.352 | 6.420 | 1.06 |
+| 10 | 12.716 | 12.861 | 1.12 |
+| 25 | 32.005 | 32.286 | 0.87 |
+| 45 | 58.627 | 59.318 | 1.17 |
+| 75 | 101.399 | 104.616 | 3.08 |
+| 90 | 122.054 | 130.864 | 6.73 |
+| 95 | 126.350 | 140.475 | 10.06 |
+
+The largest absolute differences were 14.126 N in Fx, 0.094 N in Fy,
+0.00411 Nm about the shaft, 0.000879 Wb-turn in phase 1 linkage,
+0.00595 J in energy and 0.01251 J in coenergy. The eight-pose Gram
+sweep took 269.89 s including 201.92 s solving with seven warm starts.
+Peak RSS was 317 MiB. The independent redraws took 1034.37 s including
+816.32 s solving with 472 MiB peak RSS. Both performed 48 assemblies.
+The solvers, mesh sizes and starting fields differ. A single refined
+cold Gram point at 95% took 618.00 s and 2415 MiB, with 542.10 s in
+linear algebra. The independent refined redraw took 348.18 s and 840 MiB. Choosing Gram or a fine
+full-field solver from coarse results alone can be misleading.
+
+At that refined 95% point the two results stay within the steel table
+throughout, with trial maxima of 1.3874 and 1.7685 T. Fx is 139.720
+versus 141.224 N, a 1.065% difference. Fy is +0.0851 versus −0.0064 N
+and shaft moment is +0.00087 versus −0.00357 Nm. Refinement has a
+similar effect here and in the linear case. This validates the comparison
+for a moderate nonlinear load. A strongly saturated machine needs data
+covering the full local field range.
+
 ### Can an ordinary circular sliding band fit?
 
 The original band fails the geometric test much earlier. Moving both
@@ -187,6 +228,32 @@ weighted stress difference of 7.84 N on x is much smaller than the
 relative to that component. At the refined 95% point the weighted and
 metric x forces are 1959.23 and 1944.01 N. Refinement of the strip
 alone cannot certify the magnet edges, slot tips or auxiliary air regions.
+
+## Resolving the last 100 µm of motion
+
+The `close-warm` and `close-redraw` cases repeat the refined linear
+comparison every 20 µm, from 200 down to 100 µm physical clearance.
+The persistent case starts cold at 90%. Its endpoint forces match the
+longer-step sequence within 1e−7 N. The six-pose processes took 584.56
+and 661.91 s respectively with 790 and 848 MiB peak RSS.
+
+| Offset | Strip Fx N | Redraw Fx N | Strip Fy N | Redraw Fy N | Strip work Fx N | Strip work Fy N |
+|---:|---:|---:|---:|---:|---:|---:|
+| 90% | 1840.776 | 1853.288 | −0.394 | −0.036 | 1832.871 | −0.289 |
+| 91% | 1864.855 | 1879.536 | −0.210 | −0.224 | 1856.051 | −0.305 |
+| 92% | 1888.741 | 1904.623 | −0.061 | −0.328 | 1878.964 | −0.319 |
+| 93% | 1912.363 | 1929.495 | +0.088 | −0.207 | 1901.457 | −0.332 |
+| 94% | 1936.395 | 1955.246 | +0.837 | −0.132 | 1923.280 | −0.343 |
+| 95% | 1959.231 | 1980.726 | +1.075 | −0.221 | 1944.014 | −0.352 |
+
+Successive weighted stress Fx slopes span 1.142–1.204 MN/m on the
+strip and 1.244–1.312 MN/m on the independent redraws. The strip
+metric derivative gives slopes falling from 1.159 to 1.037 MN/m.
+Coenergy differences divided by 20 µm agree with the mean of the
+endpoint metric forces to within 0.116 N on every interval. The
+persistent mesh helps control one source of noise. It does not remove
+discretisation error from the tangent stiffness. The apparent change
+of transverse force by 0.749 N between 93 and 94% needs special care.
 
 ## What the persistent session reused
 

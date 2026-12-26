@@ -24,6 +24,10 @@ CASES.update({
     "switch-minus": ("cold", 3, 45, 45),
     "switch-plus": ("cold", 3, 45, 45),
     "dense-warm": ("fine-warm", 5, -1, 95),
+    "close-warm": ("fine-warm", 5, 90, 95),
+    "close-redraw": ("redraw", 5, 90, 95),
+    "mask-warm": ("fine-mask-warm", 5, 90, 95),
+    "mask-redraw": ("redraw-mask", 5, 90, 95),
     "dense-redraw": ("redraw", 5, -1, 95),
     "thin": ("thin", 3, 95, 95),
     "thin-refined": ("thin", 3, 95, 95),
@@ -96,7 +100,7 @@ def run(case, args):
              "fine-rotation": "5.0625", "ref-rotation": "5.0625",
              "fine-minus": "2.81249", "fine-plus": "2.81251",
              "switch-minus": "2.74999", "switch-plus": "2.75001"}.get(case, "0")
-    if case in ("ref95", "dense-redraw", "ref-rotation", "ref-switch-fine",
+    if case in ("ref95", "dense-redraw", "close-redraw", "mask-redraw", "ref-rotation", "ref-switch-fine",
                 "ceramic-fine-redraw", "reduced-fine-redraw"):
         subprocess.run(["ctest", "--test-dir", args.build, "-R",
                         "^native_machine_g5_8_prepare_independent_fixture$",
@@ -171,6 +175,12 @@ def read(case, path):
             for key in ("fx", "fy", "torque_O", "torque_C", "energy", "coenergy", "flux0", "flux1", "flux2"):
                 if not math.isfinite(float(pending[key])):
                     raise ValueError(key)
+            if "mask" in mode:
+                for key in ("unrounded_fx", "unrounded_fy", "unrounded_torque_C"):
+                    if not math.isfinite(float(pending[key])):
+                        raise ValueError(key)
+                if mode == "fine-mask-warm" and rows and "mask_changes" not in pending:
+                    raise ValueError("missing mask comparison")
             if mode.startswith("redraw"):
                 if float(pending.get("trial_T", 0)) == 0:
                     pending.pop("trial_T", None)
@@ -210,12 +220,19 @@ def collect(directory, cases, destination):
         "ceramic-gram": "ceramic-redraw-nonlinear",
         "ceramic-nonlinear-warm": "ceramic-redraw-nonlinear",
         "ceramic-fine-gram": "ceramic-fine-redraw",
+        "close-warm": "close-redraw", "mask-warm": "mask-redraw",
         "reduced-gram": "reduced-redraw", "reduced-fine-gram": "reduced-fine-redraw",
     }
     checks = {"main-warm": "main-cold", "main-nonlinear-warm": "main-nonlinear",
               "gram": "main-nonlinear-warm", "ceramic-gram": "ceramic-nonlinear-warm"}
     for r in rows:
         case = r["case"]
+        if case.startswith("mask-"):
+            base = index.get((case.replace("mask-", "close-"), float(r["percent"]), float(r["angle"])))
+            if base and (base["nodes"] != r["nodes"] or base["elements"] != r["elements"] or
+                         any(abs(float(base[k])-float(r[k])) > 1.e-5
+                             for k in ("fx", "fy", "torque_C", "coenergy"))):
+                raise ValueError("mask study changed the original solve")
         reference = references.get(case)
         if not reference:
             continue

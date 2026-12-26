@@ -45,7 +45,7 @@ void annularSweep(const std::string &input, const std::string &external,
     };
     const std::vector<std::string> modes{"cold","warm","redraw","fine-warm","screen","band","thin",
         "nonlinear","nonlinear-warm","redraw-nonlinear","nonlinear-gram-warm","fine-nonlinear-gram-warm",
-        "wave","redraw-wave","work-warm","fine-wave","redraw-refine","fine-work-warm"};
+        "fine-mask-warm","redraw-mask","wave","redraw-wave","work-warm","fine-wave","redraw-refine","fine-work-warm"};
     check(std::find(modes.begin(),modes.end(),mode) != modes.end() &&
           first >= -1 && first <= 100 && last >= 0 && last <= 360,
           "unknown annular mode or invalid range");
@@ -123,6 +123,8 @@ void annularSweep(const std::string &input, const std::string &external,
     }
     check(traceFile.empty() || (!redraw && !band && !screen && positions.size()==1),
           "trace export requires a single conforming pose");
+    const bool compareMasks = mode.find("mask") != std::string::npos;
+    std::vector<bool> lastMask;
     for (auto pose : positions) {
         const auto percent = pose.percent;
         angle = pose.degrees;
@@ -250,6 +252,34 @@ void annularSweep(const std::string &input, const std::string &external,
             fy = post.BlockIntegral(19).re;
             torque = post.BlockIntegral(22).re;
         }
+        std::ostringstream maskData;
+        if (compareMasks) {
+            // FPProc::MakeMask uses its default regional coefficients for
+            // both 0 and 5, but thresholds the nodal solution only for 0.
+            // Check that correspondence point by point before comparing.
+            std::vector<bool> cut;
+            for (const auto &node : post.meshnode) cut.push_back(node.msk != 0.);
+            post.WeightingScheme = 5;
+            post.bHasMask = false;
+            check(post.MakeMask() && post.bHasMask,"missing continuous mask");
+            const bool comparable = !redraw && !lastMask.empty();
+            if (comparable)
+                check(lastMask.size()==cut.size() && backend->preparationWork().orderings==1,
+                      "mask comparison requires preserved numbering");
+            std::size_t changes = 0;
+            for (std::size_t j=0; j<cut.size(); ++j) {
+                const double value = post.meshnode[j].msk;
+                check(std::isfinite(value) && cut[j]==(value>.5),"inconsistent thresholded mask");
+                if (comparable && lastMask[j]!=cut[j]) ++changes;
+            }
+            if (comparable) maskData << " mask_changes=" << changes;
+            if (!redraw) lastMask = std::move(cut);
+            const double unroundedX = post.BlockIntegral(18).re;
+            const double unroundedY = post.BlockIntegral(19).re;
+            maskData << std::setprecision(15) << " unrounded_fx=" << unroundedX
+                     << " unrounded_fy=" << unroundedY
+                     << " unrounded_torque_C=" << post.BlockIntegral(22).re-dx*unroundedY+dy*unroundedX;
+        }
         const auto derivative = (redraw || band) ? CComplex(NAN,NAN) : annularWork(post,dx,dy);
         double peak = 0.;
         for (const auto &e : post.meshelem)
@@ -264,7 +294,7 @@ void annularSweep(const std::string &input, const std::string &external,
         std::cout << "load percent=" << percent << " nodes=" << post.meshnode.size()
                   << " elements=" << post.meshelem.size() << " fx=" << fx << " fy=" << fy
                   << " torque_O=" << torque << " torque_C=" << torque-dx*fy+dy*fx
-                  << " work_x=" << derivative.re << " work_y=" << derivative.im
+                  << maskData.str() << " work_x=" << derivative.re << " work_y=" << derivative.im
                   << " energy=" << energy << " coenergy=" << coenergy << " peak_T=" << peak;
         for (int j=0;j<3;++j) std::cout << " flux" << j << "=" << post.GetFluxLinkage(j).re;
         std::cout << " post_s=" << elapsed(start) << " solve_s=" << solve
