@@ -3,10 +3,10 @@
 // Differentiate the discrete coenergy with respect to a translation
 // at fixed currents. In the air layers the only explicit derivative is
 // the metric term. Invert the collar map to obtain each node's velocity.
-CComplex annularWork(const FPProc &post, double dx, double dy)
+CComplex annularWork(const FPProc &post, double dx, double dy, double lo, double hi)
 {
     constexpr double mu0 = 4.*3.14159265358979323846e-7;
-    constexpr double lo = .056501, hi = .058499, width = hi-lo;
+    const double width = hi-lo;
     const double a = width*width-dx*dx-dy*dy;
     std::vector<double> velocity;
     for (const auto &node : post.meshnode) {
@@ -35,6 +35,55 @@ CComplex annularWork(const FPProc &post, double dx, double dy)
     return work;
 }
 
+// Compare a fixed physical sector on both sides of the meshing experiment.
+// This machine's drawn gap is bounded by two circles, even across slot mouths.
+// Use whole air triangles selected by centroid. Areas are not clipped.
+std::string annularGapStatistics(const FPProc &post, double dx)
+{
+    const double pi = std::acos(-1.);
+    double area = 0., minimum = 180.;
+    std::vector<double> spans, shapes, heights;
+    for (const auto &element : post.meshelem) {
+        const auto &p = post.meshnode[element.p[0]];
+        const auto &q = post.meshnode[element.p[1]];
+        const auto &r = post.meshnode[element.p[2]];
+        const double x = (p.x+q.x+r.x)/3., y = (p.y+q.y+r.y)/3.;
+        const double radius = std::hypot(x,y);
+        if (std::abs(std::atan2(y,x)) > pi/18. || radius > .0585 ||
+            std::hypot(x-dx,y) < .0565 ||
+            post.blockproplist.at(post.blocklist.at(element.lbl).BlockType).BlockName != "Air")
+            continue;
+        const double twice = std::abs((q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x));
+        const double a = std::hypot(q.x-p.x,q.y-p.y);
+        const double b = std::hypot(r.x-p.x,r.y-p.y);
+        const double c = std::hypot(r.x-q.x,r.y-q.y);
+        const double longest = std::max({a,b,c});
+        check(twice > 0., "degenerate gap triangle");
+        const auto tangent = [&](const auto &v) { return (x*v.y-y*v.x)/radius; };
+        const double width = std::max({tangent(p),tangent(q),tangent(r)}) -
+                             std::min({tangent(p),tangent(q),tangent(r)});
+        spans.push_back(width*1.e6);
+        shapes.push_back(longest*longest/twice);
+        heights.push_back(twice/longest*1.e6);
+        minimum = std::min(minimum,180./pi*std::asin(std::min(1.,twice/std::max({a*b,a*c,b*c}))));
+        area += .5*twice*1.e6;
+    }
+    check(!spans.empty(), "empty near-clearance window");
+    std::ostringstream out;
+    out << std::setprecision(12) << " gap_triangles=" << spans.size()
+        << " gap_mm2=" << area << " gap_min_deg=" << minimum;
+    const auto describe = [&](const char *name, std::vector<double> &values) {
+        std::sort(values.begin(),values.end());
+        out << ' ' << name << "_p50=" << values[(values.size()-1)/2]
+            << ' ' << name << "_p90=" << values[9*(values.size()-1)/10]
+            << ' ' << name << "_max=" << values.back();
+    };
+    describe("span_um",spans);
+    describe("altitude_um",heights);
+    describe("aspect",shapes);
+    return out.str();
+}
+
 void annularSweep(const std::string &input, const std::string &external,
                   const std::string &mode, unsigned layers, double angle, int first, int last,
                   const std::string &traceFile)
@@ -45,10 +94,17 @@ void annularSweep(const std::string &input, const std::string &external,
     };
     const std::vector<std::string> modes{"cold","warm","redraw","fine-warm","screen","band","thin",
         "nonlinear","nonlinear-warm","redraw-nonlinear","nonlinear-gram-warm","fine-nonlinear-gram-warm",
+        "gap-warm","fine-gap-warm","redraw-gap","gap-cold","gap-local-warm","gap-local-cold",
+        "gap-input-warm","gap-core-warm","gap-budget-warm","gap-budget-cold",
+        "gap-core-cold","gap-manual-warm","gap-manual-cold",
         "fine-mask-warm","redraw-mask","wave","redraw-wave","work-warm","fine-wave","redraw-refine","fine-work-warm"};
     check(std::find(modes.begin(),modes.end(),mode) != modes.end() &&
           first >= -1 && first <= 100 && last >= 0 && last <= 360,
           "unknown annular mode or invalid range");
+    const bool gapStudy = mode.find("gap") != std::string::npos;
+    const bool core = mode.find("core") != std::string::npos;
+    const bool manual = mode.find("gap-manual") == 0;
+    const bool budget = manual || mode.find("gap-budget") == 0;
     const bool gram = mode.find("gram") != std::string::npos;
     const bool thin = mode == "thin";
     const bool band = mode == "band" || thin;
@@ -63,6 +119,10 @@ void annularSweep(const std::string &input, const std::string &external,
     tiled::TiledModel model;
     std::vector<tiled::TiledDiagnostic> errors;
     check(tiled::loadTiledModelJson(readFile(input),model,errors),"missing gap fixture");
+    // The core cases leave up to 25 micrometres of air rigid on
+    // either side. Use the identical map for the virtual work check.
+    const double lo = core ? .056525 : .056501;
+    const double hi = core ? .058475 : .058499;
     model.precision = 1.e-12;
     if (!nonlinear) linearizeSteel(model.materialProps);
     const double amps = nonlinear ? 5. : 1.25;
@@ -74,14 +134,29 @@ void annularSweep(const std::string &input, const std::string &external,
     std::shared_ptr<FSolverAnalysisBackend> backend;
     const char *name = "ID: 2 - gap";
     if (!redraw) {
-        fmesher::TangleMesherBackend mesher;
+        // The budget experiment compares explicit regional limits with
+        // automatic sizing. Change only the temporary mesher input.
+        struct StudyMesher : fmesher::MesherBackend {
+            fmesher::TangleMesherBackend tangle;
+            bool automatic = true;
+            const char *name() const override { return tangle.name(); }
+            mesh::MeshResult mesh(FemmProblem &problem, const mesh::MeshingRequest &request) override
+            {
+                if (!automatic) problem.DoSmartMesh = false;
+                return tangle.mesh(problem,request);
+            }
+        } mesher;
+        mesher.automatic = !manual;
         mesh::MeshingOptions sizing;
         if (fine)
             refineCoggingTileMesh(model,model.minAngle,.125,.0004,.000125);
-        else {
-            model.minAngle = 15.;
-            sizing.defaultElementSize = .001428125;
-            sizing.forceMaximumElementArea = true;
+        else if (mode.find("gap-input") != 0) {
+            if (!budget) model.minAngle = 15.;
+            sizing.defaultElementSize = budget ? .0022 : .001428125;
+            // Tangle's forced global area replaces even smaller label caps.
+            // Preserve the coarse ceiling while allowing local refinement.
+            const bool local = mode.find("gap-local") == 0;
+            sizing.forceMaximumElementArea = !local && !manual;
         }
         auto meshed = fmesher::meshTiledModel(model,mesher,sizing);
         check(meshed.ok,"failed to mesh gap fixture");
@@ -116,6 +191,8 @@ void annularSweep(const std::string &input, const std::string &external,
             positions.push_back({first+h,0.,angle});
             positions.push_back({double(first),h,angle});
         }
+    } else if (gapStudy && first == -1) {
+        for (double p : {0.,45.,75.,90.,95.}) positions.push_back({p,0.,angle});
     } else if (first == -1) {
         for (double p : {0.,5.,10.,25.,45.,75.,90.,95.}) positions.push_back({p,0.,angle});
     } else {
@@ -154,7 +231,7 @@ void annularSweep(const std::string &input, const std::string &external,
                     AnalysisSession::RotorMotion motion{.056501,model.couplings.at(0).innerRadiusMetres-1.e-6};
                     motion.staticX = dx;
                     session->setEccentricPosition(session->model().airGap(name),motion,angle);
-                } else session->setAnnularDisplacement(.056501,.058499,dx,dy,false,warm,angle);
+                } else session->setAnnularDisplacement(lo,hi,dx,dy,false,warm,angle);
             } catch (const std::exception &e) {
                 std::cout << "rejected percent=" << percent << " angle=" << angle << " reason=" << e.what() << std::endl;
                 continue;
@@ -188,7 +265,7 @@ void annularSweep(const std::string &input, const std::string &external,
             const auto &strip = session->instancedMesh()->templates.back().localMesh;
             for (int side = 0; side < 2; ++side) {
                 const auto radius = side ? gap.outerRadiusMetres : gap.innerRadiusMetres;
-                const auto fraction = (.058499-radius)/(.058499-.056501);
+                const auto fraction = (hi-radius)/(hi-lo);
                 const double cx = fraction*dx, cy = fraction*dy;
                 std::size_t seen = 0;
                 for (const auto &node : post.meshnode) {
@@ -280,7 +357,7 @@ void annularSweep(const std::string &input, const std::string &external,
                      << " unrounded_fy=" << unroundedY
                      << " unrounded_torque_C=" << post.BlockIntegral(22).re-dx*unroundedY+dy*unroundedX;
         }
-        const auto derivative = (redraw || band) ? CComplex(NAN,NAN) : annularWork(post,dx,dy);
+        const auto derivative = (redraw || band) ? CComplex(NAN,NAN) : annularWork(post,dx,dy,lo,hi);
         double peak = 0.;
         for (const auto &e : post.meshelem)
             if (post.blockproplist.at(post.blocklist.at(e.lbl).BlockType).BHpoints)
@@ -297,7 +374,9 @@ void annularSweep(const std::string &input, const std::string &external,
                   << maskData.str() << " work_x=" << derivative.re << " work_y=" << derivative.im
                   << " energy=" << energy << " coenergy=" << coenergy << " peak_T=" << peak;
         for (int j=0;j<3;++j) std::cout << " flux" << j << "=" << post.GetFluxLinkage(j).re;
-        std::cout << " post_s=" << elapsed(start) << " solve_s=" << solve
+        const auto postSeconds = elapsed(start);
+        if (gapStudy) std::cout << annularGapStatistics(post,dx);
+        std::cout << " post_s=" << postSeconds << " solve_s=" << solve
                   << " assembly_s=" << stats.assemblySeconds << " linear_s=" << stats.linearSeconds
                   << " iterations=" << stats.iterations << " assemblies=" << stats.assemblies
                   << " orderings=" << backend->preparationWork().orderings

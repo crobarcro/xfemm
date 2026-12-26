@@ -89,8 +89,15 @@ def thin_fixture(refine=False):
     return json.dumps(model)
 
 
+def independent_drawing(build):
+    subprocess.run(["ctest", "--test-dir", build, "-R",
+                    "^native_machine_g5_8_prepare_independent_fixture$",
+                    "--no-tests=error", "--output-on-failure"], check=True)
+    return build / "fsolver/test/radial_machine_g58_qualification.fem"
+
+
 def run(case, args):
-    mode, layers, first, last = CASES[case]
+    mode = CASES[case][0]
     drawing, fixture = DRAWING, FIXTURE
     path = args.dir / case
     if mode == "thin":
@@ -102,10 +109,7 @@ def run(case, args):
              "switch-minus": "2.74999", "switch-plus": "2.75001"}.get(case, "0")
     if case in ("ref95", "dense-redraw", "close-redraw", "mask-redraw", "ref-rotation", "ref-switch-fine",
                 "ceramic-fine-redraw", "reduced-fine-redraw"):
-        subprocess.run(["ctest", "--test-dir", args.build, "-R",
-                        "^native_machine_g5_8_prepare_independent_fixture$",
-                        "--no-tests=error", "--output-on-failure"], check=True)
-        drawing = args.build / "fsolver/test/radial_machine_g58_qualification.fem"
+        drawing = independent_drawing(args.build)
     if "nonlinear" in mode:
         raw = recipe()
         if case.startswith("reduced"):
@@ -126,22 +130,27 @@ def run(case, args):
             raw = json.dumps(model).encode()
         fixture = args.dir / (case+".json")
         fixture.write_bytes(raw)
+    execute(path, args.time, fixture, drawing, CASES[case], angle)
+    read(case, path)
+
+
+def execute(path, timer, fixture, drawing, settings, angle="0"):
+    mode, layers, first, last = settings
     env = dict(os.environ, XFEMM_SOLVER_BACKEND="petsc", OPENBLAS_NUM_THREADS="1",
                OMP_NUM_THREADS="1", XFEMM_LEGACY_PCG_STORAGE="packed",
                PETSC_OPTIONS="-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000")
     if "gram" in mode:
         env["XFEMM_SOLVER_BACKEND"] = "legacy"
-    command = [args.time, "-f", "%e %M", "timeout", "-k", "30s", "80m",
+    command = [timer, "-f", "%e %M", "timeout", "-k", "30s", "80m",
                ROOT / "cfemm/bin/native_machine_g5_5_test", fixture, "--annular-sweep",
                drawing, mode, str(layers), angle, str(first), str(last)]
     with path.open("w") as output:
         subprocess.run(command, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
-    read(case, path)
 
 
-def read(case, path):
+def read(case, path, settings=None, allow_rejections=False):
     rows, pending = [], None
-    mode, layers, first, last = CASES[case]
+    mode, layers, first, last = settings or CASES[case]
     screen = mode in ("screen", "band")
     lines = path.read_text().strip().splitlines()
     if not re.fullmatch(r"[0-9.]+ [0-9]+", lines[-1]):
@@ -151,7 +160,7 @@ def read(case, path):
         raise ValueError(f"{case} exceeded 5 GiB")
     for line in lines:
         if line.startswith("rejected "):
-            if not screen:
+            if not screen and not allow_rejections:
                 raise ValueError(line)
             prefix, reason = line.split(" reason=", 1)
             percent = int(prefix.split()[1].split("=")[1])
@@ -200,7 +209,10 @@ def read(case, path):
                     raise ValueError("missing isotropic trial peak")
             rows.append(pending)
             pending = None
-    count = 8 if first == -1 else 9 if "work" in mode else last+1 if "wave" in mode else last-first+1
+    if first == -1:
+        count = 5 if "gap" in mode else 8
+    else:
+        count = 9 if "work" in mode else last+1 if "wave" in mode else last-first+1
     if pending or len(rows) != count:
         raise ValueError(f"expected {count} records for {case}, found {len(rows)}")
     for row in rows:
