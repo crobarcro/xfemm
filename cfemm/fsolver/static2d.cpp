@@ -24,6 +24,7 @@
 #include "CElement.h"
 #include "linsolve/LinearSystemBackend.h"
 #include "fsolver.h"
+#include <algorithm>
 #include <chrono>
 #include "lua.h"
 #include "LuaInstance.h"
@@ -707,6 +708,7 @@ int FSolver::Static2D(femm::LinearSystemBackend<double> &L)
                     // correction for lengths in cm of 1/0.02
 
                     // find out new mu from saturation curve;
+                    planarStatistics.peakIsotropicB = std::max(planarStatistics.peakIsotropicB, B);
                     blockproplist[k].GetBHProps(B,mu,dv);
                     mu = 1./(muo*mu);
                     meshele[i].mu1 = mu;

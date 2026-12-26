@@ -317,7 +317,16 @@ void FSolverAnalysisBackend::synchronizeNative(
         m_previousPartition.reset();
     if (m_blockCache && (topologyChanged || !m_nativeMode))
         m_blockCache.emplace();
-    if (topologyChanged || seedGeometryChanged || !m_nativeMode || (rebuilt & invalidatesSeed) != Dirty::None)
+    // Only carry the initial iterate through an explicitly requested,
+    // committed conforming displacement. No matrix or constitutive state
+    // is imported. The checked solve still owns residuals and cold retry.
+    const auto unsafe = Dirty::Mesh | Dirty::PreparedMaterials | Dirty::InitialState |
+                        Dirty::NativeWarmStart | Dirty::RegionAssignment | Dirty::MaterialFrames;
+    const bool mappedSeed = (rebuilt & Dirty::AnnularSeed) != Dirty::None &&
+        (rebuilt & unsafe) == Dirty::None && view->airGaps().empty() &&
+        m_nativeView && m_nativeView->airGaps().empty();
+    if (topologyChanged || !m_nativeMode ||
+        (!mappedSeed && (seedGeometryChanged || (rebuilt & invalidatesSeed) != Dirty::None)))
         m_nativeSeed.clear();
     configure(model, parameters, prepared);
     m_nativeLabelBases = labelBases;

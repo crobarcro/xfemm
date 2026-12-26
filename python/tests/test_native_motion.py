@@ -185,3 +185,52 @@ def test_machine_outputs_and_direct_newton():
         s.setCircuit("slot", "current", 32)
         with pytest.raises(RuntimeError):
             s.machineOutputs()
+
+
+@pytest.mark.parametrize("outer", [False, True])
+def test_conforming_gap(outer):
+    with FemmSession(MODEL) as s:
+        s.setNativeInstanced(True)
+        s.setNativeWarmStart(True)
+        s.setCircuit("field", "current", 60.)
+        s.setCircuit("armature", "current", 36.)
+        s.setCircuit("slot", "current", 31.)
+        with pytest.raises(ValueError):
+            s.makeConformingGap("band", "steel", 2)
+        s.makeConformingGap("band", "air", 2, outer)
+        inner, outside = .04001, .04790
+        s.setAnnularDisplacement(inner, outside, 0., 0., outer)
+        s.solve()
+        before = s.result()["A"].copy()
+        s.setAnnularDisplacement(inner, outside, .0003, -.0002, outer, True)
+        with pytest.raises(SessionStateError):
+            s.result()
+        assert s.solve()["warmStartUsed"]
+        actual = s.result()["A"].copy()
+        assert np.max(abs(actual-before)) > 1.e-7
+        info = s.instancedInfo()
+        assert info["minimumClearanceMetres"] == pytest.approx(outside-inner-np.hypot(.0003, .0002))
+        assert info["nativeOrderingBuildCount"] == 1
+        for theta in np.arange(4)*np.pi/2+np.pi/4:
+            for r in (.0275, .0375):
+                s.selectblock(r*np.cos(theta)+(0 if outer else .0003),
+                              r*np.sin(theta)-(0 if outer else .0002))
+        load = [s.blockintegral(i).real for i in (18, 19, 22)]
+        assert np.all(np.isfinite(load)) and abs(load[2]) > 1.
+        with pytest.raises(RuntimeError, match="clearance"):
+            s.setAnnularDisplacement(inner, outside, .009, 0., outer, True, 7.)
+        assert s.instancedInfo()["movementRejected"]
+        assert s.blockintegral(18).real == load[0]
+        np.testing.assert_array_equal(s.result()["A"], actual)
+        s.setAnnularDisplacement(inner, outside, 0., 0., outer, True, 7.)
+        assert not s.solve()["warmStartUsed"]
+        s.setAnnularDisplacement(inner, outside, 0., 0., outer, False, 0.)
+        s.solve()
+        np.testing.assert_allclose(s.result()["A"], before, atol=1.e-8)
+        with pytest.raises(ValueError):
+            s.setCartesianDisplacements([[0]+[0]*8])
+        rows = [[i+1, .001]+[0]*7 for i in range(info["instanceCount"])]
+        s.setCartesianDisplacements(rows)
+        s.solve()
+        np.testing.assert_allclose(s.result()["A"], before, atol=1.e-8)
+        s.setCartesianDisplacements([])

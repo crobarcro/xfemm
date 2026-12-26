@@ -2,6 +2,51 @@ function Test_femmsession_motion (expectedCholmod)
 %TEST_FEMMSESSION_MOTION Check native motion and trial lifetime on a full ring.
     root = fileparts (mfilename ('fullpath'));
     file = fullfile (root, 'tiled_motion.json');
+    % A conforming connection has ordinary air elements and no AGE.
+    b = xfemm.femmsession (file);
+    cleanupGap = onCleanup (@() delete (b)); %#ok<NASGU>
+    b.setNativeInstanced (true);
+    b.setNativeWarmStart (true);
+    b.setCircuit ('field', 'current', 60);
+    b.setCircuit ('armature', 'current', 36);
+    b.setCircuit ('slot', 'current', 31);
+    mustFail (@() b.makeConformingGap ('band', 'steel', 2));
+    b.makeConformingGap ('band', 'air', 2);
+    b.setAnnularDisplacement (0.04001, 0.04790, 0, 0);
+    b.solve ();
+    base = b.result ();
+    b.setAnnularDisplacement (0.04001, 0.04790, 0.0003, -0.0002, false, true);
+    mustFail (@() b.result ());
+    status = b.solve ();
+    assert (status.warmStartUsed);
+    for theta = pi/4 + (0:3) * pi/2
+        for radius = [0.0275, 0.0375]
+            b.selectblock (radius*cos(theta) + 0.0003, radius*sin(theta) - 0.0002);
+        end
+    end
+    forces = [b.blockintegral(18), b.blockintegral(19), b.blockintegral(22)];
+    assert (all (isfinite (forces)) && abs (forces(3)) > 1);
+    mustFail (@() b.setAnnularDisplacement (0.04001, 0.04790, 0.009, 0, false, true, 7));
+    check = b.instancedInfo ();
+    assert (check.movementRejected && check.nativeOrderingBuildCount == 1);
+    assert (abs (check.minimumClearanceMetres - (0.00789 - hypot (0.0003,0.0002))) < 1e-12);
+    assert (b.blockintegral(18) == forces(1));
+    b.setAnnularDisplacement (0.04001, 0.04790, 0, 0, false, true, 7);
+    status = b.solve ();
+    assert (~status.warmStartUsed);
+    b.setAnnularDisplacement (0.04001, 0.04790, 0, 0, false, false, 0);
+    b.solve ();
+    restored = b.result ();
+    assert (norm (base.A - restored.A, inf) < 1e-8);
+    rows = zeros (check.instanceCount, 9);
+    rows(:,1) = (1:check.instanceCount)';
+    rows(:,2) = 0.001;
+    b.setCartesianDisplacements (rows);
+    b.solve ();
+    moved = b.result ();
+    assert (norm (base.A - moved.A, inf) < 1e-8);
+    b.setCartesianDisplacements ([]);
+
     source = fileread (file);
     motion = struct ('rotorRadius', 0.04001, 'fixedRadius', 0.04299, ...
                      'dynamicX', 0.0003, 'staticY', -0.0002, ...

@@ -114,6 +114,38 @@ public:
     void setNativeVolumeBatching(bool enabled) { m_solver->setNativeVolumeBatching(enabled); }
     void setNativeMultigrid(bool enabled) { m_solver->setNativeMultigrid(enabled); }
 
+    void makeConformingGap(const std::string &gap, const std::string &air, unsigned layers,
+                           bool outer, double degrees, const std::array<double,3> &limits)
+    {
+        m_session->makeConformingGap(m_session->model().airGap(gap),m_session->model().material(air),
+                                     layers,outer,degrees,{limits[0],limits[1],limits[2]});
+        reject();
+    }
+
+    void setAnnularDisplacement(double inner, double outer, double dx, double dy,
+                                bool movingOuter, bool seed, std::optional<double> degrees)
+    {
+        m_session->setAnnularDisplacement(inner,outer,dx,dy,movingOuter,seed,degrees);
+        reject();
+    }
+
+    void setCartesianDisplacements(const std::vector<std::array<double,9>> &rows)
+    {
+        femm::mesh::Displacements fields;
+        const auto &mesh = m_session->instancedMesh();
+        for (const auto &row : rows) {
+            if (!mesh || !(row[0] >= 1 && row[0] <= mesh->instances.size() && std::floor(row[0]) == row[0]))
+                throw std::invalid_argument("expected one-based instance numbers");
+            femm::mesh::Displacement2D field;
+            std::copy_n(row.begin()+1,4,field.dx.begin());
+            std::copy_n(row.begin()+5,4,field.dy.begin());
+            if (!fields.emplace(static_cast<std::size_t>(row[0])-1,field).second)
+                throw std::invalid_argument("duplicate instance number");
+        }
+        m_session->setDisplacements(std::move(fields));
+        reject();
+    }
+
     void setEccentricPosition(const std::string &name, double angle,
                               const std::map<std::string, double> &values)
     {
@@ -392,6 +424,9 @@ PYBIND11_MODULE(_xfemm, module)
         .def("set_native_multigrid", &PythonSession::setNativeMultigrid)
         .def("set_native_solver", &PythonSession::setNativeSolver)
         .def("set_template_ordering", &PythonSession::setTemplateOrdering)
+        .def("make_conforming_gap", &PythonSession::makeConformingGap)
+        .def("set_annular_displacement", &PythonSession::setAnnularDisplacement)
+        .def("set_cartesian_displacements", &PythonSession::setCartesianDisplacements)
         .def("set_eccentric_position", &PythonSession::setEccentricPosition)
         .def("set_native_instanced", &PythonSession::setNativeInstanced)
         .def("set_native_warm_start", &PythonSession::setNativeWarmStart)

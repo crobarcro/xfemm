@@ -42,6 +42,9 @@ classdef femmsession < fpproc
 %     setFrequency     - set analysis frequency
 %     setTime          - set the evaluation time
 %     setRotationalInstances - mesh one tile and repeat it by rotation
+%     makeConformingGap - replace a circular coupling by triangular air
+%     setAnnularDisplacement - absolute translation across deformable air
+%     setCartesianDisplacements - per-instance world displacement fields
 %     setEccentricPosition - apply an absolute rotor pose and shape
 %     machineOutputs   - read native DC machine scalars without expansion
 %     setNativeSolver  - choose a qualified native method and partition
@@ -192,6 +195,35 @@ classdef femmsession < fpproc
         function setTemplateOrdering(this, enabled)
             %SETTEMPLATEORDERING Choose template ordering before the first native solve.
             session_interface_mex('templateordering', this.sessionHandle, enabled);
+        end
+
+        function makeConformingGap(this, gap, air, layers, movingOuter, degrees, limits)
+        % Replace a centred full circular coupling by conforming air.
+        % Limits specify minimum area ratio, angle (deg) and collar width (m).
+            if nargin < 5, movingOuter = false; end
+            if nargin < 6, degrees = 0; end
+            if nargin < 7, limits = [1e-6, 1e-4, 0]; end
+            session_interface_mex('bridge', this.sessionHandle, gap, air, layers, ...
+                                  movingOuter, degrees, limits);
+            this.isdocopen = false;
+        end
+
+        function setAnnularDisplacement(this, inner, outer, dx, dy, movingOuter, seed, degrees)
+        % Absolute translation in world axes (metres). Omit degrees to keep
+        % the current angle. Set both translations to zero to undo a shift.
+            if nargin < 6, movingOuter = false; end
+            if nargin < 7, seed = false; end
+            if nargin < 8, degrees = []; end
+            session_interface_mex('annular', this.sessionHandle, inner, outer, dx, dy, ...
+                                  movingOuter, seed, degrees);
+            this.isdocopen = false;
+        end
+
+        function setCartesianDisplacements(this, rows)
+        % Rows give one-based instance then four coefficients for each of
+        % dx and dy in the basis [1 x y x*y] in metres. [] resets all fields.
+            session_interface_mex('cartesian', this.sessionHandle, rows);
+            this.isdocopen = false;
         end
 
         function setEccentricPosition(this, gap, mechanicalDegrees, motion)

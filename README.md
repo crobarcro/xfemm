@@ -175,6 +175,13 @@ See the [performance report](docs/benchmarks/performance-guide.md) for
 matched coarse and dense sector, full-ring and eccentric machine timings,
 iteration counts and peak memory.
 
+For full-ring eccentric rotor force sweeps see the
+[conforming air and session examples](docs/annular-motion.md) and
+[large-displacement measurements](docs/benchmarks/annular-sweep.md).
+These distinguish physical clearance from element quality and force
+convergence. Use a fixed mechanical angle for a conforming displacement
+sweep. Reconnecting the strip during rotation can introduce torque steps.
+
 Start with `setNativeInstanced(true)` and the default `ordinary` method.
 Use `setNativeSolver` to select an alternative for this session.
 

@@ -1,5 +1,7 @@
 # Native motion and solver options (N5)
 
+For meshed air without an AGE see [full-ring force sweeps](annular-motion.md).
+
 Start with the ordinary solver. The additional methods below are
 **opt-in per session** for planar magnetostatics. They share one C++
 implementation across C++, Python, MATLAB and GNU Octave. Selecting

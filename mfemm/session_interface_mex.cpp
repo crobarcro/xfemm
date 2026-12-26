@@ -56,6 +56,12 @@ bool booleanValue(const mxArray *value)
     return number == 1;
 }
 
+double realScalar(const mxArray *value, const char *name)
+{
+    if (mxIsComplex(value)) throw std::invalid_argument(std::string(name) + " must be real");
+    return scalarValue(value,name);
+}
+
 class SessionGateway {
 public:
     void backend(const std::string &name)
@@ -441,6 +447,50 @@ try {
         else if (command == "nativestiffnesscache") gateway->setNativeStiffnessCache(enabled);
         else if (command == "nativevolumebatching") gateway->setNativeVolumeBatching(enabled);
         else gateway->setNativeMultigrid(enabled);
+    } else if (command == "bridge") {
+        if (nrhs != 8 || nlhs || !mxIsDouble(prhs[7]) || mxIsComplex(prhs[7]) ||
+            mxIsSparse(prhs[7]) || mxGetNumberOfElements(prhs[7]) != 3)
+            throw std::invalid_argument("expected gap, air, layers, moving side, angle and three limits");
+        const double layers = realScalar(prhs[4],"layers");
+        if (!(layers >= 1 && layers <= 256 && layers == std::floor(layers)))
+            throw std::invalid_argument("expected 1..256 whole layers");
+        const double *limits = mxGetPr(prhs[7]);
+        session.makeConformingGap(session.model().airGap(stringValue(prhs[2],"gap")),
+                                  session.model().material(stringValue(prhs[3],"air")),
+                                  static_cast<unsigned>(layers),booleanValue(prhs[5]),
+                                  realScalar(prhs[6],"angle"),{limits[0],limits[1],limits[2]});
+        gateway->reject();
+    } else if (command == "annular") {
+        if (nrhs != 9 || nlhs) throw std::invalid_argument("invalid annular arguments");
+        std::optional<double> angle;
+        if (!mxIsEmpty(prhs[8])) angle = realScalar(prhs[8],"angle");
+        session.setAnnularDisplacement(realScalar(prhs[2],"inner radius"),realScalar(prhs[3],"outer radius"),
+                                       realScalar(prhs[4],"dx"),realScalar(prhs[5],"dy"),
+                                       booleanValue(prhs[6]),booleanValue(prhs[7]),angle);
+        gateway->reject();
+    } else if (command == "cartesian") {
+        if (nrhs != 3 || nlhs || !mxIsDouble(prhs[2]) || mxIsComplex(prhs[2]) ||
+            mxIsSparse(prhs[2]) || mxGetNumberOfDimensions(prhs[2]) != 2 ||
+            (mxGetM(prhs[2]) && mxGetN(prhs[2]) != 9))
+            throw std::invalid_argument("expected rows of one index and eight real coefficients");
+        const auto &mesh = session.instancedMesh();
+        femm::mesh::Displacements fields;
+        const auto n = mxGetM(prhs[2]);
+        const auto *values = mxGetPr(prhs[2]);
+        for (mwSize i=0; i<n; ++i) {
+            const auto id = values[i];
+            if (!mesh || !(id >= 1 && id <= mesh->instances.size() && std::floor(id) == id))
+                throw std::invalid_argument("expected one-based instance numbers");
+            femm::mesh::Displacement2D field;
+            for (int j=0; j<4; ++j) {
+                field.dx[j] = values[i+(j+1)*n];
+                field.dy[j] = values[i+(j+5)*n];
+            }
+            if (!fields.emplace(static_cast<std::size_t>(id)-1,field).second)
+                throw std::invalid_argument("duplicate instance number");
+        }
+        session.setDisplacements(std::move(fields));
+        gateway->reject();
     } else if (command == "eccentric") {
         if (nrhs != 5 || nlhs || !mxIsStruct(prhs[4]) || mxGetNumberOfElements(prhs[4]) != 1 ||
             mxIsComplex(prhs[3]))

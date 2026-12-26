@@ -218,6 +218,8 @@ public:
         std::size_t assemblies = 0;
         std::size_t linearSolves = 0;
         std::size_t iterations = 0;
+        // Largest trial field passed to an isotropic planar B-H lookup (tesla).
+        double peakIsotropicB = 0.;
     } planarStatistics;
     int Static2D(femm::LinearSystemBackend<double> &L);
     /**
