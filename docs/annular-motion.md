@@ -22,7 +22,9 @@ results for a bearing or stiffness calculation.
   for force waveforms. Changing a whole-column pairing can change the
   discrete energy. Never differentiate across that switch without
   quantifying its effect. Use the ordinary or linear full-field method
-  for changes of angle.
+  for changes of angle. In the coarse full machine the measured moment
+  step reached 1.44 Nm. The [continuous mapping study](benchmarks/conformal-annulus.md)
+  is a separate research calculation with no public solver option.
 * For an unrelated smooth map use `setCartesianDisplacements(rows)`.
   Each row contains a one-based instance number followed by four
   coefficients for each of dx and dy in the world basis (1, x, y, xy)
@@ -84,6 +86,9 @@ mask for the moving body. Force components are in stator axes. Project
 onto the unit offset and its counterclockwise normal to obtain radial and
 transverse components. At zero offset report signed x and y values.
 
+The [full-machine example](benchmarks/annular_session.m) and
+[input preparation](benchmarks/annular-sweep.md#full-machine-language-example)
+exercise the displacement sequence and restore zero in one session.
 For the 12-pole fixture the corresponding names are `ID: 2 - gap` and
 `Air`. The tested radii are 0.056501 and 0.058499 m. The physical pole
 and tooth tips lie at 0.0565 and 0.0585 m. Use winding labels, materials,
@@ -122,7 +127,9 @@ starts. Keep the production defaults unless opting in.
 1. Start with a zero-angle, origin-centred periodic circular gap, two
    closed assemblies and equal, uniform angular node counts. The bridge
    uses 1 to 256 radial layers of current-free isotropic air. Install
-   before selecting a specialised solver. Use a fresh session to switch
+   before selecting a specialised solver. Keep the strip material fixed.
+   Material edits to its shared air record and overrides on the generated
+   strip are rejected. Use a fresh session to switch
    back to the circular formulation. The operation is opt-in.
 2. Choose positive increasing radii r1 and r2 in air. Inside r1 and
    outside r2 the two translations are constant. In between they vary

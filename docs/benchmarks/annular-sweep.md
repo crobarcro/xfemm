@@ -73,6 +73,91 @@ like-for-like speedup. Compare warm and cold on identical tiled meshes.
   defaults. None of them relax the previous [J7](static-offset.md)
   acceptance limits of 15°, 0.5 and 0.4 mm for its smaller offsets.
 
+## Force versus displacement
+
+All values below are signed Fx in newtons. Independent redraws use
+their own meshes at each position. The warm path starts from zero
+displacement. Percentages refer to displacement divided by nominal
+gap. The nonlinear columns include excursions beyond the material data.
+
+| % | Linear strip | Redraw | Refined strip | Refined redraw | Nonlinear strip | Nonlinear redraw |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.00 | 0.58 | 0.00 | 0.04 | 0.00 | 0.14 |
+| 5 | 91.79 | 92.81 | 92.68 | 92.67 | 25.44 | 25.70 |
+| 10 | 183.71 | 185.86 | 185.52 | 185.57 | 50.94 | 51.50 |
+| 25 | 461.72 | 465.98 | 466.71 | 466.81 | 128.19 | 129.30 |
+| 45 | 842.40 | 852.90 | 854.41 | 854.93 | 234.76 | 237.51 |
+| 75 | 1439.35 | 1488.05 | 1489.26 | 1493.32 | 405.74 | 418.57 |
+| 90 | 1713.29 | 1843.28 | 1840.78 | 1853.29 | 488.09 | 523.22 |
+| 95 | 1764.61 | 1969.64 | 1959.23 | 1980.73 | 505.14 | 561.52 |
+
+For this linear excitation, refined Fx agrees to within 0.1% at the
+four nonzero offsets through 45%. Differences grow to 0.27%, 0.68%
+and 1.09% at the last three positions. At 95%, refined Fy is +1.075
+versus −0.221 N and shaft torque is +0.05224 versus −0.00647 Nm.
+That sign uncertainty matters in a mechanical model. Even with a
+monotone pull, the final secant slope between 90 and 95% is 0.513
+MN/m on the coarse strip and 1.185 MN/m on the refined strip. The
+corresponding redraws give 1.264 and 1.274 MN/m. Fit stiffness only
+after checking both mesh and step-size sensitivity. A smooth curve
+can have a biased derivative.
+
+Maximum absolute strip versus redraw differences over the eight poses
+are below. The CSV includes both reference centres and all three phase
+linkages. Energy includes the magnets and the air gap.
+
+| Excitation | Fx N | Fy N | Shaft Nm | Phase 1 Wb-turn | Energy J | Coenergy J |
+|---|---:|---:|---:|---:|---:|---:|
+| Linear | 205.03 | 1.2901 | 0.04082 | 0.00024030 | 0.14538 | 0.14583 |
+| Linear refined | 21.50 | 1.2955 | 0.05872 | 0.00003827 | 0.00707 | 0.00713 |
+| Nonlinear | 56.39 | 0.3566 | 0.01345 | 0.00088017 | 0.03385 | 0.04036 |
+
+### Nonlinear material range
+
+The maximum tabulated steel induction is 2.4130442 T. The ordinary
+bonded-magnet warm path stays inside it. In the independent redraws,
+the accepted peak reaches 2.425 T at 10%, 2.560 T at 45%, 2.631 T at
+75%, 2.683 T at 90% and 2.644 T at 95%. The discrete peak is sensitive
+to corner refinement. Thus the 505.14 and 561.52 N values at 95% are
+diagnostic results with a material-range problem. The independent run
+took 2456.99 s, including 239.98 s of meshing, 2029.75 s solving and
+184.57 s postprocessing, with a 451 MiB peak. Do not extrapolate the
+steel table to claim agreement.
+
+A separate control replaces the magnet with library Ceramic 5. At 95%
+the coarse results are 167.42 N and 186.68 N. A direct cold solve reaches
+5.196 T during iteration. Continuation reduces the largest measured
+trial over all eight positions to 2.221 T. However, Ceramic 5 also has
+its own nonlinear magnet curve ending at 0.39151 T. The scalar peak
+over all isotropic materials cannot establish that the magnet stayed
+inside its own table. These cases are exploratory. The CSV uses
+`unknown` when the combined maximum cannot settle that question.
+
+### Can an ordinary circular sliding band fit?
+
+The original band fails the geometric test much earlier. Moving both
+traces to radii 58.44 and 58.47 mm leaves 38 µm of usable moving collar,
+a 30 µm band and 30 µm of stationary air at 95%. At 0.04° pitch
+there are 9,000 columns, roughly 41 µm apart. The circular formulation
+then fits even at 95%, without modifying any solid. These forces are
+from the circular harmonic output. The strip and redraw use weighted
+stress. The comparison therefore includes recovery differences.
+
+| 95% linear | Nodes | Min angle | Min area ratio | Fx N | Fy N | Origin Nm |
+|---|---:|---:|---:|---:|---:|---:|
+| Shifted band | 129,246 | 0.259° | 0.01662 | 1830.44 | −6.27 | 0.0372 |
+| Finer adjacent regions | 160,170 | 0.288° | 0.01387 | 1880.99 | −0.53 | 0.1036 |
+| Refined redraw | 274,175 | — | — | 1980.73 | −0.22 | −0.0069 |
+
+The two band results fall 7.6% and 5.0% short of the refined redraw.
+A geometrically feasible band still has a severe mesh-resolution
+requirement. Redistributing deformation through the gap has a larger
+margin. A further alternative is to keep both meshed bodies rigid,
+locally remesh just the air to a size proportional to local clearance
+and transfer only compatible body unknowns. This would need new
+interface topology checks, reordering and a noise study for every
+reconnection. No timing or accuracy credit is assigned to this proposal.
+
 ## Fixed-current virtual work
 
 The coarse 95% linear result gives a useful diagnostic of numerical
@@ -96,6 +181,150 @@ relative to that component. At the refined 95% point the weighted and
 metric x forces are 1959.23 and 1944.01 N. Refinement of the strip
 alone cannot certify the magnet edges, slot tips or auxiliary air regions.
 
+## What the persistent session reused
+
+All four matched sequences below used 103,902 nodes and 206,292
+triangles at the same eight displacements. Each built one ordering.
+Warm sequences started cold and used seven initial guesses with zero
+cold retries. Times are seconds. Peak RSS includes FPProc, reported in
+MiB from the separate process measurements. Linear time is part of solve
+time and includes linear algebra for successive nonlinear corrections.
+
+| PETSc path | Linear iterations | Assemblies | Assembly | Linear | Solve | Post | Process | Peak MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Linear cold | 704 | 8 | 6.67 | 121.69 | 131.76 | 65.10 | 220.95 | 301 |
+| Linear warm | 645 | 8 | 4.58 | 91.90 | 98.83 | 55.41 | 170.93 | 301 |
+| Nonlinear cold | 4,016 | 82 | 100.96 | 1134.35 | 1243.43 | 118.10 | 1390.86 | 308 |
+| Nonlinear warm | 2,281 | 53 | 53.57 | 486.96 | 545.61 | 79.84 | 651.51 | 311 |
+
+The useful evidence under varying CPU contention is a reduction of 8.4%
+in linear iterations, 43.2% in nonlinear runs' linear iterations and
+35.4% in nonlinear assemblies. Maximum warm/cold component differences
+were 2.77e−9 N and 4.21e−11 N respectively. Maximum rotor-centre moment
+differences were 9.74e−11 and 1.27e−12 Nm. A checked initial guess only
+changes the starting field. It cannot correct the force bias of a coarse
+mesh. The cold nonlinear trials at 75, 90 and 95% reached 2.551, 2.553
+and 2.534 T. The accepted fields stayed below 2.327 T. All warm-path
+iterations stayed below 2.328 T. The out-of-table cold trials preclude
+claiming strict material qualification of those controls.
+
+The exact `newton-gram` control used the same eight nonlinear poses,
+postprocessing, mesh and loads. It completed 53 assemblies, seven seeded
+solves, one ordering and zero cold retries. It built 43 symbolic patterns
+for the 42 tiles and one bridge, then recorded 1,892 symbolic hits and
+1,935 numerical builds with zero numerical hits. This includes reuse
+within and across solves. There were 7,526,524 H1 stiffness reuses.
+The largest force discrepancy from ordinary warm was below 6e−11 N.
+Observed solve, post and process times were 474.96, 96.80 and 628.08 s,
+with 318 MiB peak RSS. Zero Krylov iterations in this row means direct
+interface solves. Use the [existing solver guide](../native-session-options.md)
+for build requirements. Keep solver choice explicit.
+
+| State | Dependence and observed behaviour |
+|---|---|
+| Bodies and connectivity | Generate the compressed templates once. A pure displacement changes only parameters and the checked geometry snapshot. Overlap checks use temporary expanded scratch. Re-pairing can change incidence and ordering. |
+| Stiffness and assembly | H1 checks actual welded element metrics. H2 groups compatible contributions within each solve. Neither caches all element matrices across different placements. Air Jacobians, sources, expression origins and circuit areas must follow each accepted configuration. |
+| Linear algebra | Preserve the permutation with the same ordering identity. The native PETSc backend creates a system per attempt. GAMG interpolation may be reused within the nonlinear solve. There is no claim of persistent PETSc sparsity allocation or of reusing a complete preconditioner after moving nodes. |
+| Subdomain solves | Symbolic data can survive unchanged connectivity. Changes in permeability, geometry or retained coupling require fresh verification of numerical equality. The Gram experiment demonstrates the symbolic benefit and no numerical factor reuse. |
+| Initial field | Explicit opt-in on a consecutive checked translation with a clean solved session. Changing the backend, method or ordering, replacing the mesh or changing angle invalidates eligibility. The caller can always ask for cold. |
+| Postprocessing | Reopen at the new geometry, reselect the moving body and rebuild the WST mask. Do not reuse a mask from another pose. Native circular gap outputs are inapplicable after conversion. |
+
+### Further measured costs
+
+Totals in seconds for eight offsets or 13 angles. The node ranges and
+process memory matter when comparing these different discretisations.
+These measurements include concurrent work. The geometry checks and
+weighted stress can be substantial even after reducing the solver cost.
+
+| Linear path | Nodes | Mesh | Edit | Assembly | Solve | Post | Process | Peak MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Strip warm | 103,902 | 0.64 | 15.11 | 4.58 | 98.83 | 55.41 | 170.93 | 301 |
+| Redraw | 134,955–136,607 | 167.63 | — | 20.47 | 353.66 | 97.51 | 619.64 | 432 |
+| Refined strip warm | 318,792 | 36.70 | 223.95 | 62.15 | 1001.26 | 479.61 | 1744.94 | 798 |
+| Refined redraw | 273,396–274,175 | 652.93 | — | 78.35 | 957.94 | 352.21 | 1965.96 | 854 |
+| Angular strip | 103,902 | 4.40 | 81.42 | 35.32 | 538.13 | 211.64 | 838.12 | 301 |
+| Angular redraw | 135,295–135,528 | 447.70 | — | 51.82 | 842.14 | 316.79 | 1609.49 | 430 |
+
+For long sweeps first validate the required force and derivative
+resolution. Then measure whether restricting overlap tests to changed
+regions and extending native output recovery to the stress mask are
+worthwhile. Both need independent controls. The same rigid geometry
+can carry a different field and the mask itself depends on the air mesh.
+
+## Rotation and sampling
+
+A 13-position coarse linear sequence at 45% eccentricity samples 0
+through 30° mechanical every 2.5°. The stator-frame offset remains
+(+0.9, 0) mm. Against 13 fresh full drawings, the maximum absolute
+differences were 10.563 N in Fx, 0.638 N in Fy and 0.173 Nm in rotor
+moment. RMS differences were 9.555 N, 0.340 N and 0.106 Nm. The
+maximum relative Fx discrepancy was 1.24%. Peak absolute redraw Fy
+was only 0.471 N. The moment discrepancy is significant against a
+1.216 Nm peak. The largest differences in coenergy and circuit 1
+linkage were 0.08473 J and 0.000239 Wb-turn. Each change of angle
+required another ordering in this sequence. There was no body remesh.
+The 2.5° sampling happens to span whole column pitches and masks a
+problem at fractional pitches.
+
+At 2.74999° and 2.75001°, on opposite sides of a half-pitch, the
+coarse connection changed Fx from 855.46 to 857.43 N, Fy from −2.61
+to +4.75 N and the shaft moment from −1.883 to −0.447 Nm. Coenergy
+jumped by 0.000856 J in just 3.49e−7 rad. **Do not use the re-paired
+strip as a continuous mechanical force law.** A small time step can
+make a differentiated error much worse. Preserve the fixed angle for
+a displacement sweep, or use a verified circular coupling when it fits.
+
+With the refined traces the corresponding switch at 2.81249° and
+2.81251° changed shaft moment from −1.00422 to −0.97048 Nm, Fx from
+867.490 to 867.507 N and Fy from −0.0394 to +0.0540 N. The coenergy
+jump fell to about 5.24 µJ. The angles of these switches differ because
+the column pitches differ. At 95% and 5.0625°, the refined strip and
+redraw give 2019.81 and 2052.88 N in x, with +0.2403 and −0.0013 Nm
+about the shaft. More resolution helps but does not remove the switch.
+
+The [coupled eccentric annulus experiment](conformal-annulus.md)
+avoids rematching. On opposite sides of the coarse switch the change
+in recovered moment falls to 0.0000133 Nm. This result requires solving
+the changed field equations. Simply reinterpreting the old field in
+the new coordinates leaves a large step.
+
+## Full-machine language example
+
+The optional [MATLAB and Octave example](annular_session.m) uses the
+checked-in rotor label points and the same linear material law as the
+main linear experiment. Prepare an input in a scratch directory.
+The public tiled-file loader uses its normal mesh sizing. The C++
+benchmark also passes explicit mesher options. Compare forces only
+after checking mesh settings and convergence.
+
+```bash
+mkdir -p runs
+python3 - <<'PY'
+from pathlib import Path
+import json
+model = json.loads(Path("mfemm/testing/radial_machine/data/radial_machine_tiled.json").read_text())
+model["problem"].update(minAngle=15, precision=1e-12)
+assert model["materials"][2]["name"] == "1117 Steel"
+del model["materials"][2]["bh"]
+Path("runs/linear.json").write_text(json.dumps(model))
+PY
+```
+
+After rebuilding the session MEX, run the following from the repository
+root. The example uses the standard Tangle-enabled build and the native
+linear solver. The force selection points and terminal assertions are
+specific to this fixture. For another machine use its own interior points
+and mechanical acceptance criteria.
+
+```matlab
+addpath('mfemm')
+mfemm_setup('RunTests',false)
+addpath('docs/benchmarks')
+r = annular_session('runs/linear.json');
+disp([r.Fx])
+disp([r.torqueShaft])
+```
+
 ## Reproduction
 
 Use GCC 14.2 Release, Tangle at
@@ -104,8 +333,11 @@ CHOLMOD and METIS. The experiments started from xfemm
 `7adf6e827f9cdf3e4f71ed7fca9ffbe11db2a0b2`. The initial stationary
 runs used the development implementation before additional annulus
 validation and instrumentation. The mapped-work and waveform runs use
-the expanded driver in `e4428e4`. Rerunning the current driver also
-records counters absent from earlier runs. An empty measurement is
+the expanded driver in `e4428e4`. The trace exports and additional
+refinement controls use the code in `96f783b`. The reduced magnet
+controls use `376236b`, which also records isotropic Newton trial
+peaks on the independent redraw. Rerunning the current driver adds
+counters absent from earlier runs. An empty measurement is
 unavailable. Resource measurements are individual processes on a shared
 Xeon Platinum 8573C with four CPUs of quota and 16 GiB. Multiple
 experiments and builds overlapped. Report timings as observations under

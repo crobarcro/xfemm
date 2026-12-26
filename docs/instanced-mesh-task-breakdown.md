@@ -691,9 +691,12 @@ the failed element, seam or clearance check.
   limitation of K2. Require a separate weak form, post-processing design
   and circular-limit and independent convergence tests before use.
   The [matched strip study](benchmarks/mapped-strip.md) supplies the
-  P1 formulation and analytical controls. Still qualify mesh refinement
-  through angular pairing changes, small signed loads and nonmatching
-  traces before general release.
+  P1 formulation and analytical controls. Re-pairing produces a torque
+  step. The [conformal annulus experiment](benchmarks/conformal-annulus.md)
+  couples a Fourier trace operator to linear machine fields without
+  that switch. Still qualify physical load convergence, repeated
+  rotation, nonmatching machine meshes and nonlinear magnetic bodies
+  before general release.
 - [x] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
   Compare force components, moments about specified centres and fixed-current
   virtual work over refinements, including a zero-offset control.

@@ -285,7 +285,9 @@ references. Keep the two traces algebraically distinct. Exercise fractional
 steps, negative angles and wraparound. If no circular band fits, use a
 validated meshed-air case or report the limitation. The [K5 strip study](benchmarks/mapped-strip.md)
 derives a mapped weak form, integration weights and force recovery for
-matching counts. A general nonmatching sliding interface remains open. Substituting a
+matching counts. A [conformal mapping](benchmarks/conformal-annulus.md)
+provides a separate circular, source-free Fourier experiment. A general
+nonmatching sliding interface remains open. Substituting a
 local gap width into the circular coefficient is insufficient.
 
 ## Physics and verification

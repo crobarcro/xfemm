@@ -705,7 +705,9 @@ an undersized collar. The 95% displacement use case exceeds the original
 collar. A [mapped conforming strip](benchmarks/mapped-strip.md) now
 covers matched full traces. [Session calls](annular-motion.md) allow
 absolute translation and discrete angle changes. Keep general K5 open
-for nonmatching traces and convergence through angular re-pairing.
+for nonmatching machine traces and convergence under rotation.
+The [continuous annulus experiment](benchmarks/conformal-annulus.md)
+tests a linear Fourier coupling to avoid the observed torque step.
 Use the [measured envelope](benchmarks/annular-sweep.md) to distinguish
 a solvable displacement from a converged load.
 

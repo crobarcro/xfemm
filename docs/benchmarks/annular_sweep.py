@@ -142,8 +142,8 @@ def read(case, path):
     lines = path.read_text().strip().splitlines()
     if not re.fullmatch(r"[0-9.]+ [0-9]+", lines[-1]):
         raise ValueError(f"{path} has no successful resource record")
-    elapsed, peak = lines[-1].split()
-    if int(peak) >= 5*1024**2:
+    elapsed, rss = lines[-1].split()
+    if not 0 < int(rss) < 5*1024**2:
         raise ValueError(f"{case} exceeded 5 GiB")
     for line in lines:
         if line.startswith("rejected "):
@@ -195,7 +195,7 @@ def read(case, path):
         raise ValueError(f"expected {count} records for {case}, found {len(rows)}")
     for row in rows:
         row.update(case=case, layers="" if mode.startswith("redraw") or mode in ("band", "thin") else layers,
-                   process_s=elapsed, peak_KiB=peak)
+                   process_s=elapsed, peak_KiB=rss)
     return rows
 
 
