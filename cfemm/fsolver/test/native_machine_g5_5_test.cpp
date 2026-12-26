@@ -3446,10 +3446,10 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc == 9 && std::string(argv[2]) == "--annular-sweep") {
+    if ((argc == 9 || argc == 10) && std::string(argv[2]) == "--annular-sweep") {
         try {
             annularSweep(argv[1],argv[3],argv[4],std::stoul(argv[5]),std::stod(argv[6]),
-                         std::stoi(argv[7]),std::stoi(argv[8]));
+                         std::stoi(argv[7]),std::stoi(argv[8]),argc == 10 ? argv[9] : "");
             return 0;
         } catch (const std::exception &e) {
             std::cerr << e.what() << std::endl;

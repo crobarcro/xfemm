@@ -36,19 +36,20 @@ CComplex annularWork(const FPProc &post, double dx, double dy)
 }
 
 void annularSweep(const std::string &input, const std::string &external,
-                  const std::string &mode, unsigned layers, double angle, int first, int last)
+                  const std::string &mode, unsigned layers, double angle, int first, int last,
+                  const std::string &traceFile)
 {
     using Clock = std::chrono::steady_clock;
     const auto elapsed = [](Clock::time_point t) {
         return std::chrono::duration<double>(Clock::now()-t).count();
     };
     const std::vector<std::string> modes{"cold","warm","redraw","fine-warm","screen","band","thin",
-        "nonlinear","nonlinear-warm","redraw-nonlinear","nonlinear-gram-warm",
+        "nonlinear","nonlinear-warm","redraw-nonlinear","nonlinear-gram-warm","fine-nonlinear-gram-warm",
         "wave","redraw-wave","work-warm","fine-wave","redraw-refine","fine-work-warm"};
     check(std::find(modes.begin(),modes.end(),mode) != modes.end() &&
           first >= -1 && first <= 100 && last >= 0 && last <= 360,
           "unknown annular mode or invalid range");
-    const bool gram = mode == "nonlinear-gram-warm";
+    const bool gram = mode.find("gram") != std::string::npos;
     const bool thin = mode == "thin";
     const bool band = mode == "band" || thin;
     const bool wave = mode.find("wave") != std::string::npos;
@@ -120,6 +121,8 @@ void annularSweep(const std::string &input, const std::string &external,
     } else {
         for (int p=first; p<=last; ++p) positions.push_back({double(p),0.,angle});
     }
+    check(traceFile.empty() || (!redraw && !band && !screen && positions.size()==1),
+          "trace export requires a single conforming pose");
     for (auto pose : positions) {
         const auto percent = pose.percent;
         angle = pose.degrees;
@@ -175,6 +178,53 @@ void annularSweep(const std::string &input, const std::string &external,
         else {
             check(post.OpenNativeDocument(session->model().problem(),*backend),"opening bridge solution");
             if (nonlinear) checkSteel(model,solver);
+        }
+        if (!traceFile.empty()) {
+            std::ofstream file(traceFile);
+            file << "side,angle,A,radius,cx,cy,dx,dy,depth\n" << std::setprecision(17);
+            const auto &gap = model.couplings.at(0);
+            const auto &strip = session->instancedMesh()->templates.back().localMesh;
+            for (int side = 0; side < 2; ++side) {
+                const auto radius = side ? gap.outerRadiusMetres : gap.innerRadiusMetres;
+                const auto fraction = (.058499-radius)/(.058499-.056501);
+                const double cx = fraction*dx, cy = fraction*dy;
+                std::size_t seen = 0;
+                for (const auto &node : post.meshnode) {
+                    if (std::abs(std::hypot(node.x-cx,node.y-cy)-radius) > 1.e-11) continue;
+                    file << side << ',' << std::atan2(node.y-cy,node.x-cx) << ',' << node.A.re << ','
+                         << radius << ',' << cx << ',' << cy << ',' << dx << ',' << dy << ','
+                         << post.Depth << '\n';
+                    ++seen;
+                }
+                check(seen*(layers+1)==strip.nodes.size(),"ambiguous circular trace");
+            }
+            file.close();
+            check(bool(file),"writing potential traces");
+            if (!nonlinear) {
+                // Native-endian temporary file for the independent linear
+                // interface experiment. No mesh is retained by the session.
+                std::ofstream body(traceFile+".p1",std::ios::binary);
+                const auto record = [&](std::initializer_list<double> values) {
+                    body.write(reinterpret_cast<const char *>(values.begin()),
+                               values.size()*sizeof(double));
+                };
+                record({double(post.meshnode.size()),double(post.meshelem.size()),dx,dy,post.Depth});
+                for (const auto &node : post.meshnode)
+                    record({node.x,node.y,node.A.re});
+                std::size_t removed = 0;
+                for (const auto &e : post.meshelem) {
+                    const auto &mat = post.blockproplist.at(post.blocklist.at(e.lbl).BlockType);
+                    // The DC wire model uses unit permeability (native_static2d).
+                    check(!mat.BHpoints && mat.LamFill == 1. && mat.mu_x == mat.mu_y &&
+                          (mat.LamType == 0 || (mat.LamType == 3 && mat.mu_x == 1.)),
+                          "modal export requires linear isotropic regions");
+                    const bool air = std::size_t(e.lbl)+1 == post.blocklist.size();
+                    removed += air;
+                    record({double(e.p[0]),double(e.p[1]),double(e.p[2]),mat.mu_x,double(air)});
+                }
+                body.close();
+                check(body && removed == strip.elements.size(),"incorrect strip ownership");
+            }
         }
         check(post.agelist.size() == (band ? 1u : 0u),"unexpected sliding elements");
         for (auto &b : post.blocklist) b.IsSelected = true;

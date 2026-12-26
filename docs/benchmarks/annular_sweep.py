@@ -19,12 +19,20 @@ CASES.update({
     "firstfine": ("fine-warm", 5, 95, 95),
     "fine-rotation": ("fine-warm", 5, 95, 95),
     "ref-rotation": ("redraw", 5, 95, 95),
+    "fine-minus": ("fine-warm", 5, 45, 45),
+    "fine-plus": ("fine-warm", 5, 45, 45),
     "switch-minus": ("cold", 3, 45, 45),
     "switch-plus": ("cold", 3, 45, 45),
     "dense-warm": ("fine-warm", 5, -1, 95),
     "dense-redraw": ("redraw", 5, -1, 95),
     "thin": ("thin", 3, 95, 95),
+    "thin-refined": ("thin", 3, 95, 95),
     "gram": ("nonlinear-gram-warm", 3, -1, 95),
+    "ref-switch": ("redraw", 3, 45, 45),
+    "ref-switch-fine": ("redraw", 5, 45, 45),
+    "ceramic-gram": ("nonlinear-gram-warm", 3, -1, 95),
+    "ceramic-fine-gram": ("fine-nonlinear-gram-warm", 5, -1, 95),
+    "ceramic-fine-redraw": ("redraw-nonlinear", 5, 95, 95),
     "ref95": ("redraw", 3, 95, 95),
     "work-warm": ("work-warm", 3, 95, 95),
     "wave": ("wave", 3, 45, 12),
@@ -34,7 +42,7 @@ CASES.update({
 })
 
 
-def thin_fixture():
+def thin_fixture(refine=False):
     """Move auxiliary circular traces outwards without changing any solids."""
     model = json.loads(FIXTURE.read_text())
     gap = model["couplings"][0]
@@ -58,6 +66,17 @@ def thin_fixture():
         for arc in geometry["arcs"]:
             if arc.get("boundary") == gap["boundary"]:
                 arc["maxSegDegrees"] = .04
+            elif refine:
+                start = geometry["nodes"][arc["n0"]]
+                if .049 < math.hypot(start["x"], start["y"]) < .061:
+                    arc["maxSegDegrees"] = min(arc["maxSegDegrees"], .0625)
+        if refine:
+            for label in geometry["labels"]:
+                r = math.hypot(label["x"], label["y"])
+                if .048 < r < .060 and "material" in label:
+                    diameter = .000125 if "Air" == label["material"] else .0004
+                    area = math.pi*(diameter/2)**2
+                    label["maxArea"] = min(label["maxArea"],area) if label["maxArea"] > 0 else area
         gap[key] = radius
     return json.dumps(model)
 
@@ -66,12 +85,14 @@ def run(case, args):
     mode, layers, first, last = CASES[case]
     drawing, fixture = DRAWING, FIXTURE
     path = args.dir / case
-    if case == "thin":
-        fixture = args.dir / "thin.json"
-        fixture.write_text(thin_fixture())
-    angle = {"fine-rotation": "5.0625", "ref-rotation": "5.0625",
+    if mode == "thin":
+        fixture = args.dir / (case+".json")
+        fixture.write_text(thin_fixture(case == "thin-refined"))
+    angle = {"ref-switch": "2.75", "ref-switch-fine": "2.75",
+             "fine-rotation": "5.0625", "ref-rotation": "5.0625",
+             "fine-minus": "2.81249", "fine-plus": "2.81251",
              "switch-minus": "2.74999", "switch-plus": "2.75001"}.get(case, "0")
-    if case in ("ref95", "dense-redraw", "ref-rotation"):
+    if case in ("ref95", "dense-redraw", "ref-rotation", "ref-switch-fine", "ceramic-fine-redraw"):
         subprocess.run(["ctest", "--test-dir", args.build, "-R",
                         "^native_machine_g5_8_prepare_independent_fixture$",
                         "--no-tests=error", "--output-on-failure"], check=True)
@@ -91,7 +112,7 @@ def run(case, args):
     env = dict(os.environ, XFEMM_SOLVER_BACKEND="petsc", OPENBLAS_NUM_THREADS="1",
                OMP_NUM_THREADS="1", XFEMM_LEGACY_PCG_STORAGE="packed",
                PETSC_OPTIONS="-pc_type gamg -ksp_rtol 1e-12 -ksp_max_it 4000")
-    if case == "gram":
+    if "gram" in mode:
         env["XFEMM_SOLVER_BACKEND"] = "legacy"
     command = [args.time, "-f", "%e %M", "timeout", "-k", "30s", "80m",
                ROOT / "cfemm/bin/native_machine_g5_5_test", fixture, "--annular-sweep",
@@ -140,6 +161,9 @@ def read(case, path):
             if mode.startswith("redraw"):
                 for key in ("ratio", "min_deg", "work_x", "work_y", "trial_T"):
                     pending.pop(key, None)
+            if mode == "thin":
+                for key in ("work_x", "work_y"):
+                    pending.pop(key, None)
             if "nonlinear" in mode:
                 pending["over_curve"] = int(max(float(pending.get(k, 0)) for k in
                                                 ("peak_T", "trial_T")) > LIMIT)
@@ -157,12 +181,22 @@ def read(case, path):
 def collect(directory, cases, destination):
     rows = [row for case in cases for row in read(case, directory / case)]
     index = {(r["case"], float(r["percent"]), float(r["angle"])): r for r in rows}
+    references = {
+        "main-warm": "main-redraw", "main-nonlinear-warm": "main-redraw-nonlinear",
+        "dense-warm": "dense-redraw", "wave": "redraw-wave", "firstfine": "ref95",
+        "fine-rotation": "ref-rotation", "gram": "main-redraw-nonlinear",
+        "thin": "ref95", "thin-refined": "ref95",
+        "ceramic-gram": "ceramic-redraw-nonlinear",
+        "ceramic-nonlinear-warm": "ceramic-redraw-nonlinear",
+        "ceramic-fine-gram": "ceramic-fine-redraw",
+    }
+    checks = {"main-warm": "main-cold", "main-nonlinear-warm": "main-nonlinear",
+              "gram": "main-nonlinear-warm", "ceramic-gram": "ceramic-nonlinear-warm"}
     for r in rows:
         case = r["case"]
-        if case not in ("main-warm", "main-nonlinear-warm", "dense-warm", "wave"):
+        reference = references.get(case)
+        if not reference:
             continue
-        reference = {"main-warm": "main-redraw", "main-nonlinear-warm": "main-redraw-nonlinear",
-                     "dense-warm": "dense-redraw", "wave": "redraw-wave"}[case]
         key = float(r["percent"]), float(r["angle"])
         redraw = index.get((reference, *key))
         if redraw:
@@ -171,15 +205,15 @@ def collect(directory, cases, destination):
                 r["abs_error_"+name] = f"{abs(error):.10g}"
                 if name == "fx" and key[0] != 0 and float(redraw[name]) != 0:
                     r["fx_error_pct"] = f"{abs(100*error/float(redraw[name])):.8g}"
-        if case == "wave":
-            continue
-        cold = index.get((case.replace("nonlinear-warm","nonlinear").replace("warm","cold"), *key))
-        if cold:
-            if cold["nodes"] != r["nodes"] or cold["elements"] != r["elements"] or int(cold["seeded"]):
-                raise ValueError("unmatched cold control")
+        control = index.get((checks.get(case), *key))
+        if control:
+            if control["nodes"] != r["nodes"] or control["elements"] != r["elements"]:
+                raise ValueError("unmatched control")
+            if case != "gram" and int(control["seeded"]):
+                raise ValueError("expected cold control")
             for name in ("fx", "fy", "torque_O", "torque_C", "energy", "coenergy", "flux0", "flux1", "flux2"):
-                if abs(float(r[name])-float(cold[name])) > 1.e-5:
-                    raise ValueError("cold and warm solutions differ")
+                if abs(float(r[name])-float(control[name])) > 1.e-5:
+                    raise ValueError(f"{case} and {checks[case]} differ on {name}")
     keys = dict.fromkeys(["case", "percent", "angle", "dy_m", "layers", "nodes", "elements"])
     for row in rows:
         keys.update(row)
