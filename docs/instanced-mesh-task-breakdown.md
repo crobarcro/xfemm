@@ -60,8 +60,10 @@ physics. [J7](benchmarks/static-offset.md) checks the stationary ring
 with conforming air against an independent redraw.
 [K1–K4 and K6](benchmarks/eccentric-machine.md) qualify rotating
 eccentric machines with a circular band. [N1–N6](benchmarks/motion-cost.md)
-cover combined qualification and session delivery. K5, M8 and O
-remain optional.
+cover combined qualification and session delivery. The
+[matched K5 study](benchmarks/mapped-strip.md) and
+[session API](annular-motion.md) extend J7 to wider motion. General K5,
+M8 and O remain optional.
 The [stage plan](instanced-mesh-implementation-plan.md#extension-roadmap)
 explains how the geometry and solver work can proceed in parallel.
 
@@ -688,14 +690,22 @@ the failed element, seam or clearance check.
 - [ ] **K5** Optional mapped interface. Depends on K6 and a documented
   limitation of K2. Require a separate weak form, post-processing design
   and circular-limit and independent convergence tests before use.
+  The [matched strip study](benchmarks/mapped-strip.md) supplies the
+  P1 formulation and analytical controls. Re-pairing produces a torque
+  step. The [conformal annulus experiment](benchmarks/conformal-annulus.md)
+  couples a Fourier trace operator to linear machine fields without
+  that switch. Still qualify physical load convergence, repeated
+  rotation, nonmatching machine meshes and nonlinear magnetic bodies
+  before general release.
 - [x] **K6** Qualify unbalanced magnetic pull and torque. Depends on K4.
   Compare force components, moments about specified centres and fixed-current
   virtual work over refinements, including a zero-offset control.
 
 **Exit check.** K1–K4 and K6 pass the [eccentric-machine checks](circuit-verification.md#eccentric-machine-checks).
 The [K6 evidence](benchmarks/eccentric-machine.md) covers ordinary
-full-field solves. K5 remains deferred while the specified operating
-range admits a fixed circular band.
+full-field solves. The [large-offset study](benchmarks/annular-sweep.md)
+documents where the fixed band stops fitting. The existing acceptance
+tests and defaults remain in force.
 
 ## Milestone L — Linear subdomain condensation
 

@@ -701,8 +701,15 @@ air, and apply static, dynamic and mixed offsets and rotor-fixed harmonics.
 [K6](benchmarks/eccentric-machine.md) compares pull and torque with
 conforming redraws, stress and fixed-current virtual work. Keep physical
 clearance, mesh quality and room for the band as separate checks. Reject
-an undersized collar. Defer K5 until a required geometry cannot be
-resolved with this layout.
+an undersized collar. The 95% displacement use case exceeds the original
+collar. A [mapped conforming strip](benchmarks/mapped-strip.md) now
+covers matched full traces. [Session calls](annular-motion.md) allow
+absolute translation and discrete angle changes. Keep general K5 open
+for nonmatching machine traces and convergence under rotation.
+The [continuous annulus experiment](benchmarks/conformal-annulus.md)
+tests a linear Fourier coupling to avoid the observed torque step.
+Use the [measured envelope](benchmarks/annular-sweep.md) to distinguish
+a solvable displacement from a converged load.
 
 ### Stage 9 subdomain solves
 

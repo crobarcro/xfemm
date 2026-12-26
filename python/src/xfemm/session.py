@@ -116,6 +116,28 @@ class FemmSession:
         """Select template ordering before the first native solve."""
         self._require_open().set_template_ordering(enabled)
 
+    def makeConformingGap(self, gap: str, air: str, layers: int, movingOuter: bool = False,
+                          degrees: float = 0., limits=(1.e-6, 1.e-4, 0.)) -> None:
+        """Replace a centred full circular coupling with welded air triangles.
+
+        Limits are minimum area ratio, angle in degrees and remaining collar
+        width in metres. Configure before choosing a specialised solver.
+        """
+        self._require_open().make_conforming_gap(gap, air, layers, movingOuter, degrees, limits)
+
+    def setAnnularDisplacement(self, inner: float, outer: float, dx: float, dy: float,
+                               movingOuter: bool = False, seed: bool = False,
+                               degrees: float | None = None) -> None:
+        """Absolute world displacement in metres. An angle re-pairs the strip."""
+        self._require_open().set_annular_displacement(inner, outer, dx, dy, movingOuter, seed, degrees)
+
+    def setCartesianDisplacements(self, rows) -> None:
+        """Replace world fields. Rows give one-based instance, then four
+        coefficients each for dx, dy in the basis (1, x, y, xy) in metres.
+        An empty list clears all displacements.
+        """
+        self._require_open().set_cartesian_displacements(rows)
+
     def setEccentricPosition(self, name: str, mechanicalDegrees: float,
                               motion: dict[str, float]) -> None:
         """Replace the rotor pose. Lengths are metres, angles are degrees.
