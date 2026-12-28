@@ -199,6 +199,7 @@ public:
      * \endinternal
      */
     bool loadPreviousSolution(bool loadAprev);
+    const std::vector<double> &previousPotentials() const { return Aprev; }
     //bool LoadMeshFromPrevSolution(bool loadAprev);
     bool LoadMeshNodesFromSolution(bool loadA, FILE* fp);
     bool LoadMeshElementsFromSolution(FILE* fp);

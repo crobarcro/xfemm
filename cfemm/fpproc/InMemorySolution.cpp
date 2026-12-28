@@ -40,11 +40,15 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
                                    const double *nodalPotential,
                                    std::size_t nodeCount)
 {
-    if (nodeCount != static_cast<std::size_t>(solver.NumNodes) ||
+    if (nodeCount != solver.meshnode.size() || nodeCount != static_cast<std::size_t>(solver.NumNodes) ||
         (nodeCount && !nodalPotential))
         throw std::invalid_argument("nodal potential and solver node counts differ");
     if (static_cast<std::size_t>(solver.NumCircPropsOrig) != problem.circproplist.size())
         throw std::invalid_argument("problem and solver original circuit counts differ");
+
+    const auto &previous = solver.previousPotentials();
+    if (problem.PrevType && previous.size() != nodeCount)
+        throw std::invalid_argument("incremental or frozen solution requires one previous potential per node");
 
     NewDocument();
     Frequency = solver.Frequency;
@@ -74,9 +78,9 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
     for (const auto &source : solver.blockproplist) {
         blockproplist.push_back(static_cast<const femm::CMMaterialProp &>(source));
         auto &item = blockproplist.back();
-        // MuMax also acts as the DC incremental-permeability flag, so clear it
-        // for ordinary problems after copying the complete material state.
-        item.MuMax = problem.PrevType ? source.MuMax : 0.;
+        // DC uses MuMax as an incremental flag only for nonlinear curves.
+        item.MuMax = problem.PrevType && item.BHpoints
+            ? (Frequency == 0. ? 1. : source.MuMax) : 0.;
         // GetSlopes corrects the B-H data in place for lamination and frequency.
         // Keep the solver's slopes, so that it leaves a prepared curve alone.
         item.GetSlopes(2. * std::acos(-1.) * Frequency);
@@ -101,6 +105,7 @@ bool FPProc::openDocumentPotentials(const femm::FemmProblem &problem,
         meshnode[i].x = solver.meshnode[i].x / coordinateScale;
         meshnode[i].y = solver.meshnode[i].y / coordinateScale;
         meshnode[i].A = nodalPotential[i];
+        meshnode[i].Aprev = bIncremental ? previous[i] : 0.;
     }
 
     meshelem.resize(solver.meshele.size());

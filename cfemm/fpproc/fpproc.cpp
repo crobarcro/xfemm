@@ -72,6 +72,14 @@ using namespace femmsolver;
 // FPProc construction/destruction
 
 namespace {
+// The permeability tensor is relative. Convert both components to A/m.
+void fieldFromRelativePermeability(CMPointVals &u)
+{
+    const CComplex denominator = muo * (u.mu1 * u.mu2 - u.mu12 * u.mu12);
+    u.H1 = (u.B1 * u.mu2 - u.B2 * u.mu12) / denominator;
+    u.H2 = (u.B2 * u.mu1 - u.B1 * u.mu12) / denominator;
+}
+
 double sqr(double x)
 {
     return x*x;
@@ -285,6 +293,8 @@ bool FPProc::NewDocument()
     bHasMask = false;
     extRo = extRi = extZo = 0;
     Depth = -1;
+    PrevSoln.clear();
+    PrevType = bIncremental = 0;
 
     return true;
 }
@@ -477,41 +487,15 @@ bool FPProc::OpenDocument(string pathname)
                 }
             }
 
-            PrevSoln=v;
-			if(PrevSoln.empty ())
-            {
-                bIncremental = MS_LEGACY_FALSE;
-            }
-			else
-            {
-                // prevType can be 0, 1 or 2, 1 or 2 will evaluate to true
-                bIncremental = PrevType;
-//                switch (PrevType)
-//                {
-//                    case 0:
-//                    {
-//                        bIncremental=false;
-//                        break;
-//                    }
-//                    case 1:
-//                    {
-//                        bIncremental=true;
-//                        break;
-//                    }
-//                    case 2:
-//                    {
-//                        bIncremental=true;
-//                        break;
-//                    }
-//
-//                }
-            }
+            PrevSoln = v;
+            bIncremental = PrevSoln.empty() ? 0 : PrevType;
             q[0]= '\0';
         }
 
 		if (_strnicmp(q, "[prevtype]", 10) == 0) {
 			v = StripKey(s);
 			sscanf(v, "%i", &PrevType);
+            bIncremental = PrevSoln.empty() ? 0 : PrevType;
 			q[0] = '\0';
 			// 0 == None
 			// 1 == Incremental
@@ -904,7 +888,7 @@ bool FPProc::OpenDocument(string pathname)
                     MProp.slope.shrink_to_fit();
 
                     // set a flag for DC incremental permeability problems
-                    if ((bIncremental == MS_LEGACY_TRUE) && (Frequency==0)) MProp.MuMax = 1;
+                    if (Frequency == 0) MProp.MuMax = 1;
 
                     // second time through is to get the DC curve
                     MProp.GetSlopes(0);
@@ -1217,7 +1201,7 @@ bool FPProc::OpenDocument(string pathname)
                 {
                     int bc;
 
-                    sscanf(s,"%lf\t%lf\t%lf\t%lf\t%i\t%lf",
+                    sscnt = sscanf(s,"%lf\t%lf\t%lf\t%lf\t%i\t%lf",
                            &mnode.x,
                            &mnode.y,
                            &mnode.A.re,
@@ -1328,12 +1312,12 @@ bool FPProc::OpenDocument(string pathname)
             }
             else
             {
-                sscanf(s,"%i	%i	%i	%i	%lf",&elm.p[0],&elm.p[1],&elm.p[2],&elm.lbl,&elm.Jprev);
-
-#ifdef DEBUG_FPPROC
-                printf("s: %s\n", s);
-                //getchar();
-#endif // DEBUG_FPPROC
+                // Extended element records carry three edge markers before Jprev.
+                sscnt = sscanf(s, "%i%i%i%i%*i%*i%*i%lf", &elm.p[0], &elm.p[1],
+                               &elm.p[2], &elm.lbl, &elm.Jprev);
+                if (sscnt != 5)
+                    sscnt = sscanf(s, "%i%i%i%i%lf", &elm.p[0], &elm.p[1],
+                                   &elm.p[2], &elm.lbl, &elm.Jprev);
                 if (sscnt != 5)
                 {
                     std::string msg = "An error occured while reading mesh nodes section of file, wrong number of inputs ("
@@ -2610,8 +2594,7 @@ bool FPProc::GetPointValues(double x, double y, int k, CMPointVals &u)
 				u.mu12 = 0;
 			}
 
-			u.H1 = (u.B2*u.mu12 - u.B1*u.mu2) / (u.mu12*u.mu12 - u.mu1*u.mu2);
-			u.H2 = (u.B2*u.mu1 - u.B1*u.mu12) / (u.mu1*u.mu2 - u.mu12*u.mu12);
+            fieldFromRelativePermeability(u);
 		}
 
 
@@ -2771,10 +2754,18 @@ bool FPProc::GetPointValues(double x, double y, int k, CMPointVals &u)
 			B2p=meshelem[k].B2p;
 			B=sqrt(B1p*B1p + B2p*B2p);
 
-			GetMu(B1p,B2p,muinc,murel,k);
-			if (B==0)
-			{
-				u.mu1=murel;
+            auto &material = blockproplist[meshelem[k].blk];
+            if (material.BHpoints > 0) {
+                material.incrementalPermeability(B, 2. * PI * Frequency, muinc, murel);
+                const double correction = AECF(k);
+                muinc /= correction;
+                murel /= correction;
+            } else {
+                GetMu(B1p, B2p, muinc, murel, k);
+            }
+            if (B == 0 || PrevType == 2)
+            {
+                u.mu1=murel;
 				u.mu2=murel;
 				u.mu12 = 0;
 			}
@@ -2784,8 +2775,7 @@ bool FPProc::GetPointValues(double x, double y, int k, CMPointVals &u)
 				u.mu2  = (B2p*B2p*muinc + B1p*B1p*murel)/(B*B);
 			}
 
-			u.H1 = (u.B2*u.mu12 - u.B1*u.mu2)/(u.mu12*u.mu12 - u.mu1*u.mu2);
-			u.H2 = (u.B2*u.mu1 - u.B1*u.mu12)/(u.mu1*u.mu2 - u.mu12*u.mu12);
+            fieldFromRelativePermeability(u);
 		}
 
         u.Js=blockproplist[meshelem[k].blk].J;
@@ -3189,6 +3179,7 @@ void FPProc::GetElementB(femmpostproc::CPostProcMElement &elm)
     {
         elm.B1=0;
         elm.B2=0;
+        elm.B1p = elm.B2p = 0.;
         for(i=0; i<3; i++)
         {
             elm.B1 += meshnode[n[i]].A * c[i] / (da * LengthConv[LengthUnits]);

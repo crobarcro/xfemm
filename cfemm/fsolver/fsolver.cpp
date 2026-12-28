@@ -108,10 +108,7 @@ FSolver::~FSolver()
 void FSolver::CleanUp()
 {
     FEASolver_type::CleanUp();
-    //delete[] meshnode;
-    //meshnode = NULL;
-    //delete []Aprev;
-    //Aprev = nullptr;
+    Aprev.clear();
 }
 
 void FSolver::getPrevAxiB(int k, double &B1p, double &B2p) const
@@ -189,11 +186,13 @@ void FSolver::getPrev2DB(int k, double &B1p, double &B2p) const
 
     B1p=0;
     B2p=0;
+    // Solver coordinates have already been converted to centimetres.
+    da *= LengthConvMeters[LengthCentimeters];
 
     for(int i=0;i<3;i++)
     {
-        B1p+=Aprev[n[i]]*c[i]/(da*LengthConvMeters[LengthUnits]);
-        B2p-=Aprev[n[i]]*b[i]/(da*LengthConvMeters[LengthUnits]);
+        B1p+=Aprev[n[i]]*c[i]/da;
+        B2p-=Aprev[n[i]]*b[i]/da;
     }
 }
 
@@ -440,6 +439,7 @@ LoadMeshErr readLegacyMesh(const std::string &path, femm::LengthUnit units,
 
 LoadMeshErr FSolver::LoadMesh(const femm::mesh::SolverMesh &mesh)
 {
+    Aprev.clear();
     const std::size_t nodeCount = mesh.nodes.size();
     meshnode.clear(); meshnode.reserve(nodeCount);
     for (const auto &source : mesh.nodes) {
@@ -624,8 +624,8 @@ bool FSolver::LoadMeshNodesFromSolution(bool loadAprev, FILE* fp)
     char s[1024];
 
     // read in nodes
-    fgets(s,1024,fp);
-    sscanf(s,"%i",&NumNodes);
+    if (!fgets(s, sizeof(s), fp) || sscanf(s, "%i", &NumNodes) != 1 || NumNodes <= 0)
+        return false;
 
     Aprev.clear();
     Aprev.shrink_to_fit();
@@ -641,8 +641,10 @@ bool FSolver::LoadMeshNodesFromSolution(bool loadAprev, FILE* fp)
     CNode node;
     for(int i=0;i<NumNodes;i++)
     {
-        fgets(s,1024,fp);
-        sscanf(s,"%lf   %lf     %lf     %i\n",&node.x,&node.y,&tmpAprev,&node.BoundaryMarker);
+        if (!fgets(s, sizeof(s), fp) ||
+            sscanf(s, "%lf%lf%lf%i", &node.x, &node.y, &tmpAprev, &node.BoundaryMarker) != 4 ||
+            !std::isfinite(node.x) || !std::isfinite(node.y) || !std::isfinite(tmpAprev))
+            return false;
 
         // convert all lengths to centimeters (better conditioning this way...)
         node.x *= 100 * LengthConvMeters[LengthUnits];
@@ -876,7 +878,10 @@ bool FSolver::loadPreviousSolution(bool loadAprev)
     ///////////////////////////
 
     // read in nodes
-    LoadMeshNodesFromSolution(loadAprev, fp);
+    if (!LoadMeshNodesFromSolution(loadAprev, fp)) {
+        fclose(fp);
+        return false;
+    }
 
     // read elements
     LoadMeshElementsFromSolution(fp);
@@ -1180,6 +1185,7 @@ void FSolver::SortNodes (std::vector<int> newnum)
             int j = newnum[i];
             swap(newnum[i],newnum[j]);
             swap(meshnode[i],meshnode[j]);
+            if (!Aprev.empty()) swap(Aprev[i], Aprev[j]);
         }
     }
 }
